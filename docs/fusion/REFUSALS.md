@@ -87,11 +87,11 @@ exits 0. Run it with a data folder of the test's own (`XDG_DATA_HOME=out/sc-data
    (`.no-corners`), and one of the two edges alone builds. On a flat plate of 2 mm the
    same steps build. The sample: a surface of revolution thickened by 2 mm, two corners
    rounded with 13.5 mm, then the faces of its rim picked for a round of 1 mm; the words
-   there are another failure of the same step. **Ours in the sample too**: a fillet of a
-   picked face is given every edge of that face, and four of the 18 are the smooth edges
-   where the corner rounds end, which SolidCraft refuses one by one ("is smooth: its faces
-   meet tangentially, so there is nothing to round"); with those left out the fillet
-   fails as before. No design of our own shows it possible.
+   there are another failure of the same step. Not the cause: a fillet of a picked face is
+   given every edge of that face, and four of the 18 are the smooth edges where the corner
+   rounds end; SolidCraft passes over a smooth edge among sharp ones
+   (`docs/WORKING-NOTES.md`), and with those left out the fillet fails as before. No
+   design of our own shows it possible.
 
 ## Not reproduced, reading not checked beyond the words
 

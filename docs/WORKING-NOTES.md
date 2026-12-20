@@ -350,6 +350,12 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
     are saved as `{"type": "curves", "loops": [[ids]]}`.
   - It refuses ("SMLib loft: SMLib failed (status 1001)") two rectangles whose planes stand at a
     right angle (`holder1.ipt`).
+- A fillet whose `edges` hold a smooth edge (its faces meet tangentially: where an earlier
+  round ends on a face) beside sharp ones builds, the smooth one passed over, with and
+  without `tangent_chain`; a set of smooth edges alone is refused ("is smooth: its faces meet
+  tangentially, so there is nothing to round"). So the edges of a picked face are given as
+  they are (Fusion's "edges-of-faces"), the smooth ones with them. Measured on a plate with
+  one corner rounded.
 - Closed surface results (a full Surface Revolve, closed Surface Sweep, Loft, ...) stay surface
   bodies ("Stitch it into a solid first").
 - Surface features, as the Fusion importer writes them (`surface_revolve`, `split_face`,
