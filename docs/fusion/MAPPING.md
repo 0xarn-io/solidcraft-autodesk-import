@@ -900,6 +900,23 @@ component stays its solids):
   points (FORMAT.md "Revolve", "The side of the angle"). The axis no longer follows the
   sketch line, the axis or the edge it was picked as: loss `revolve-axis-fixed`
   (degraded), counted by revolves. Body names as for an extrude.
+- **Pipe** → SolidCraft's `pipe` (FORMAT.md "Pipe"): `path_sketch` the sketch of its path,
+  `path` the ids of the path's curves in that sketch's tables, in the file's order (each
+  found by the curve's number, `crv_primary_id`), `diameter` the SectionSize parameter's
+  name and `wall` the SectionThickness parameter's (the lengths in mm when the parameters
+  are not written), the operation `new_body`, `join` or `cut`. It follows its sketch's
+  curves, so it loses nothing. Read only as the one pipe seen stands, anything else is
+  refused: `pipe-header` (class version not 2, a layout that is not read), `pipe-operation`
+  (3), `pipe-kind` (the byte in front of the operation not 0, the two behind it not `01
+  01`, the null reference set, no object `9414C87F`: where the section's shape stands is
+  not known, and a square pipe must not come in round), `pipe-extent` (shares of the path
+  other than 0 and 1), `pipe-section` (sizes not read, a wall that leaves no bore),
+  `pipe-path` (no path, edges of a body, curves of several sketches or of another
+  component, a sketch that is not read before it, a curve the sketch does not hold). A
+  body a pipe makes gets no name here: a Combine that names it is refused (`combine-body`).
+  **Not proved by a stored solid**:
+  the design it was read from is refused for other features; SolidCraft builds its first
+  six features into one body whose end is where the file has the pipe's rim.
 - **Cylinder** → SolidCraft's `cylinder`: `base` the origin of the file's frame, `axis` its z,
   `radius` `(NAME) / 2` with the Diameter parameter's name, `height` the Height parameter's
   name with the sign it has (a negative one runs against the axis in both).
