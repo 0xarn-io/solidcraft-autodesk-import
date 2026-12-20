@@ -125,6 +125,13 @@ them, and whether our reading is right was not looked at; they are not ready for
   their faces' surfaces by more than N mm" 12 / 10, "healed SMLib's check failures: N curve
   pieces of no length cut out" 3 / 3, "needs repair before it can be modelled" 2 / 2.
 
+- Outside the corpus, `private-b.f3d` (on 0.68.0), the only feature of its history that
+  does not build: a fillet of 13.5 mm on the two edges across a wall 3 mm thick, at the
+  upper corners of a thickened surface of revolution whose upper rim is slanted ("Fillet
+  Surface Computation Failure", at one of the two edges; the other, its mirror image,
+  builds alone). 14 mm and 5 mm build, 12 and 13 mm fail the same way, 10 mm is refused
+  as "the blend would cut the part in pieces; it builds at a radius of 6.57199 mm". The
+  same without the wall's seam at the sketch's plane. No design of our own yet.
 - Outside the corpus, `private-a.f3d` (on 0.68.0): a fillet of 5 mm on ten edges where a
   thickened wall meets the disc it is joined to, "no corner where its rounds meet could be
   built at this size". It comes behind the two fillets of cases 5 and 6, which do not

@@ -2481,7 +2481,7 @@ struct PipeHeader {
     lead: u8,
     /// As an extrude's: 4 a new body, 1 join, 2 cut, 3 not proved.
     operation: u32,
-    /// The two bytes behind the operation: `01 01` in the one pipe seen, a hollow one.
+    /// The two bytes behind the operation: `01 01` in the pipes seen, which are solid.
     flags: [u8; 2],
     /// The items of the shares of the path it runs over, against and along it.
     against: Option<u64>,
@@ -6971,12 +6971,10 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 return no("pipe-extent", "a part of the path", "runs over a part of its path");
             }
             let length = |item: Option<u64>, role: &str| item.and_then(|i| by_item.get(&i).copied()).filter(|p| p.role == role && p.value.is_finite() && p.value * MM > 1e-7);
-            let (Some(size), Some(wall)) = (length(header.size, "SectionSize"), length(header.thickness, "SectionThickness")) else {
+            // solid: the pipes seen hold a thickness and have no bore (FORMAT.md "Pipe")
+            let Some(size) = length(header.size, "SectionSize") else {
                 return no("pipe-section", "sizes not read", "has a section whose sizes are not read");
             };
-            if 2.0 * wall.value >= size.value {
-                return no("pipe-section", "wall as thick as the pipe", "has a wall that leaves no bore");
-            }
             // its path: holder -> selections of whole curves of one sketch earlier in the list
             let Some(holder) = header.path else {
                 return no("pipe-path", "no path", "has no path");
@@ -7010,12 +7008,10 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 };
                 path.push(curve_id(&sketch.curves, at));
             }
-            for p in [size, wall] {
-                if !wanted.iter().any(|w| std::ptr::eq(*w, p)) {
-                    wanted.push(p);
-                }
+            if !wanted.iter().any(|w| std::ptr::eq(*w, size)) {
+                wanted.push(size);
             }
-            pipes.push((out.features.len(), size, Some(wall)));
+            pipes.push((out.features.len(), size, None));
             out.features.push(Feature::Pipe { name: unique(named(d, "Pipe", place)), sketch: sketch.place, path, diameter: String::new(), wall: None, operation });
             continue;
         }
