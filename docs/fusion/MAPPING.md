@@ -646,6 +646,17 @@ component stays its solids):
   75 are only pastes and Moves. All 121 have the pasted bodies' own bodies stored; 14 of their
   230 bodies, in two components of `PrintNC-V3.0.f3d`, have an edge not used by two faces
   (not looked at). The 121 are an upper bound: the self-check has not run on them.
+- **Loft** through sketch profiles with nothing to guide it → `loft` (FORMAT.md "Loft"):
+  `sections` in the file's order, each `{sketch, profiles}` with one point inside **every
+  region within the profile's outer loops, its holes too**: a section is its outline, and
+  SolidCraft takes regions that share an edge, a ring and its disc, as one filled outline
+  and refuses sections of different numbers of holes. The operation `join` or `cut`. Which
+  corner goes to which is SolidCraft's own pairing: the file's four points of a section
+  are not written. Refused (`loft`): any record but the one seen (rails, a centre line,
+  end conditions), other settings, a new body or an intersection, a section that is no
+  one profile of a sketch of its own component read before it. **Not proved by a stored
+  solid**: SolidCraft builds it (one wall for each curve of the longer outline), and the
+  design it was read from is refused for features behind it.
 - **Patch** on one whole circle of a body's edges → `patch` (FORMAT.md "Patch and
   RemoveBody"): `body` the body's name, `edges` a point of the circle, `profiles` `all`,
   `body_names` the surface body by its record. Refused (`patch`): any record but the one

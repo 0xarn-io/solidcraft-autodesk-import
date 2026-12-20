@@ -39,6 +39,10 @@ const EXTRUDE: &str = "DD405BC2";
 const REVOLVE: &str = "E3849A15";
 const PIPE: &str = "73615646";
 const REVERSE_NORMAL: &str = "693D6578";
+const LOFT: &str = "B6678572";
+/// A section of a Loft, and the object a Loft holds in front of its sections.
+const LOFT_SECTION: &str = "2F3200BA";
+const LOFT_PART: &str = "B0387387";
 const PATCH: &str = "BF77AE1A";
 const SPLIT: &str = "65CA3206";
 const REMOVE_BODY: &str = "4A782808";
@@ -473,6 +477,15 @@ pub enum Feature {
     },
     /// Bodies taken out of the design from here on.
     Remove { name: String, bodies: Vec<String> },
+    /// A solid through the profiles of two or more sketches, in order, with nothing to
+    /// guide it between them.
+    Loft {
+        name: String,
+        /// Each section: its sketch feature, by its place among the features, and one point
+        /// inside each region of its profile, sketch coordinates in mm.
+        sections: Vec<(usize, Vec<V2>)>,
+        operation: &'static str,
+    },
     /// A Combine: the tools joined to the target or cut from it.
     Combine {
         name: String,
@@ -679,6 +692,12 @@ impl History {
                 for f in &mut self.features {
                     let places = match f {
                         Feature::Extrude { sketch, .. } | Feature::Revolve { sketch, .. } | Feature::Pipe { sketch, .. } | Feature::SurfaceRevolve { sketch, .. } => std::slice::from_mut(sketch),
+                        Feature::Loft { sections, .. } => {
+                            for (place, _) in sections.iter_mut().filter(|s| s.0 > at) {
+                                *place -= 1;
+                            }
+                            continue;
+                        }
                         Feature::Circular { features, .. } | Feature::Mirror { features, .. } => features.as_mut_slice(),
                         _ => continue,
                     };
@@ -836,7 +855,7 @@ impl History {
                     *angle = swapped(angle);
                 }
                 Feature::Offset { distance, .. } => *distance = swapped(distance),
-                Feature::Combine { .. } | Feature::Base { .. } | Feature::Move { .. } | Feature::Mirror { .. } | Feature::Thread { .. } | Feature::SplitFace { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Patch { .. } | Feature::SplitBody { .. } | Feature::Remove { .. } => {}
+                Feature::Combine { .. } | Feature::Base { .. } | Feature::Move { .. } | Feature::Mirror { .. } | Feature::Thread { .. } | Feature::SplitFace { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Patch { .. } | Feature::SplitBody { .. } | Feature::Remove { .. } | Feature::Loft { .. } => {}
             }
         }
         let mut first: Vec<(&String, &String)> = new.iter().collect();
@@ -907,6 +926,10 @@ impl History {
                         feature["body_names"] = json!(bodies);
                     }
                     feature
+                }
+                Feature::Loft { name, sections, operation } => {
+                    let sections: Vec<Value> = sections.iter().map(|(sketch, points)| json!({ "sketch": first + *sketch as u64, "profiles": { "type": "points", "points": points } })).collect();
+                    json!({ "type": "loft", "id": id, "name": name, "sections": sections, "operation": operation, "component": component })
                 }
                 Feature::Patch { name, body, edges, made } => json!({
                     "type": "patch", "id": id, "name": name, "body": body, "edges": edges, "profiles": { "type": "all" }, "body_names": [made], "component": component,
@@ -2189,12 +2212,21 @@ fn chain_of(records: &[&Record], curves: &[usize], sketch: &Sketch, tol: f64) ->
 
 /// One point inside each region of the profile the pieces object `pieces` holds.
 fn profile(design: &Design, pieces: u64, sketch: &Sketch) -> Result<Vec<V2>, Refusal> {
+    profile_of(design, pieces, sketch, false)
+}
+
+/// As [`profile`]; `filled`: of everything inside the profile's outer loops, its holes too
+/// (a loft's section is its outline: docs/fusion/FORMAT.md "Loft").
+fn profile_of(design: &Design, pieces: u64, sketch: &Sketch, filled: bool) -> Result<Vec<V2>, Refusal> {
     let entries = outlines(design, pieces)
         .ok_or_else(|| refusal("profile-pieces", "", format!("the profile's pieces (object {pieces}) are not read")))?;
     let size = sketch.curves.iter().flat_map(|c| [c.piece.at(0.0), c.piece.at(0.5)]).flatten().fold(1.0, |m: f64, v| m.max(v.abs()));
     let tol = 1e-6 * size;
     let mut loops: Vec<Loop> = Vec::new();
     for (outer, records) in entries.iter().flatten() {
+        if filled && !*outer {
+            continue;
+        }
         if records.is_empty() {
             return Err(refusal("profile-open", "", "a loop of the profile holds no curve".into()));
         }
@@ -2357,6 +2389,28 @@ fn surface_lead<'a>(design: &Design<'a>, id: u64) -> Option<Cursor<'a>> {
         _ => return None,
     }
     Some(c)
+}
+
+/// A Loft's record (docs/fusion/FORMAT.md "Loft"): its four settings, its operation, its
+/// sections in order and the holders of the bodies it acts on.
+fn loft_record(design: &Design, id: u64) -> Option<([u8; 4], u32, Vec<u64>, Vec<u64>)> {
+    let mut c = surface_lead(design, id)?;
+    let settings: [u8; 4] = c.take(4)?.try_into().ok()?;
+    let operation = c.u32()?;
+    // nothing that guides it: what stands here in the one seen
+    if c.u8()? != 0 || c.take(4)? != [0xff; 4] || c.take(19)? != [0; 19] || c.u8()? != 1 {
+        return None;
+    }
+    c.u32()?;
+    design.reference(&mut c)?.id().filter(|o| design.group(*o) == LOFT_PART)?;
+    let n = c.count(11)?;
+    let sections: Vec<u64> = (0..n).map(|_| design.reference(&mut c)?.id()).collect::<Option<_>>()?;
+    if c.take(4)? != [0xff; 4] || c.take(26)? != [0; 26] {
+        return None;
+    }
+    let [bodies] = &lists_at(design, &mut c)?[..] else { return None };
+    let known = sections.iter().all(|s| design.group(*s) == LOFT_SECTION) && bodies.iter().all(|h| design.group(*h) == PROFILE);
+    known.then(|| (settings, operation, sections, bodies.clone()))
 }
 
 /// The whole circle the copy `copy` of an edge is: its centre, the normal of its plane, a
@@ -5811,7 +5865,7 @@ fn read_past(meta_stream: &[u8], bulk: &[u8], faces: &dyn Fn() -> Vec<StoredFace
 /// a hole, a Combine, a Move, a Mirror, a rectangular or circular pattern, a thread, an
 /// OffsetFaces or a base feature.
 fn is_read(group: &str) -> bool {
-    [SKETCH_FEATURE, EXTRUDE, REVOLVE, PIPE, REVERSE_NORMAL, UNSTITCH, STITCH, THICKEN, PATCH, SPLIT, REMOVE_BODY, BOX, CYLINDER, FILLET, CHAMFER, HOLE, COMBINE, BASE_FEATURE, DERIVED, MOVE, MIRROR, PATTERN, CIRCULAR, THREAD, OFFSET_FACES].contains(&group)
+    [SKETCH_FEATURE, EXTRUDE, REVOLVE, PIPE, LOFT, REVERSE_NORMAL, UNSTITCH, STITCH, THICKEN, PATCH, SPLIT, REMOVE_BODY, BOX, CYLINDER, FILLET, CHAMFER, HOLE, COMBINE, BASE_FEATURE, DERIVED, MOVE, MIRROR, PATTERN, CIRCULAR, THREAD, OFFSET_FACES].contains(&group)
 }
 
 /// Whether the class `group` is a base feature's: a plain one or a derived one.
@@ -6909,6 +6963,49 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             });
             continue;
         }
+        if design.group(f) == LOFT {
+            let me = |what: &str| format!("the Loft {} (object {f}) {what}", named(d, "Loft", place));
+            let no = |code: &'static str, what: &str, why: &str| Err(refusal(code, what, me(why)));
+            let Some((settings, operation, sections, _)) = loft_record(design, f).filter(|_| design.class_version(f) == 9) else {
+                return no("loft", "record not read", "has a record that is not read (rails, a centre line or end conditions, or another layout)");
+            };
+            // what the one seen has; a new body would need a name for what follows
+            if settings != [1, 1, 1, 0] || sections.len() < 2 {
+                return no("loft", "a setting not known", "has a setting that is not understood");
+            }
+            let operation = match operation {
+                1 => "join",
+                2 => "cut",
+                _ => return no("loft", "an operation not written", "makes a new body or intersects, which is not written yet"),
+            };
+            let mut read = Vec::with_capacity(sections.len());
+            for section in sections {
+                let [holder] = design.refs_of(section, PROFILE)[..] else {
+                    return no("loft", "section not read", "has a section that is not read");
+                };
+                if transform(design, holder).is_some_and(|t| !alike(&t, &IDENTITY)) {
+                    return no("profile-sketch", "of another component", "has a section of another component");
+                }
+                let chosen = design.refs_of(holder, SELECTION);
+                let [selection] = chosen[..] else {
+                    return no("loft", "section that is no sketch profile", "has a section that is not one profile of a sketch (a face, an edge, a point)");
+                };
+                let (Some(object), [pieces]) = (selection_sketch(design.bytes(selection)), &design.refs_of(selection, PIECES)[..]) else {
+                    return no("profile-sketch", "sketch not named", "has a section whose sketch is not named");
+                };
+                let Some(sketch) = sketches.get(&object) else {
+                    let (what, why) = sketch_missing(design, shared, component, object);
+                    return no("profile-sketch", what, &format!("has a section of the sketch {object}, which {why}"));
+                };
+                let named = |mut r: Refusal| {
+                    r.message = me(&format!("has a section that is not read: {}", r.message));
+                    r
+                };
+                read.push((sketch.place, profile_of(design, *pieces, sketch, true).map_err(named)?));
+            }
+            out.features.push(Feature::Loft { name: unique(named(d, "Loft", place)), sections: read, operation });
+            continue;
+        }
         if design.group(f) == PATCH {
             let me = |what: &str| format!("the Patch {} (object {f}) {what}", named(d, "Patch", place));
             let no = |what: &str, why: &str| Err(refusal("patch", what, me(why)));
@@ -7688,7 +7785,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             Feature::Extrude { distance, .. } => *distance = length,
             Feature::Fillet { radius, .. } => *radius = length,
             Feature::Chamfer { distance, .. } => *distance = length,
-            Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Pipe { .. } | Feature::SurfaceRevolve { .. } | Feature::SplitFace { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Thicken { .. } | Feature::Patch { .. } | Feature::SplitBody { .. } | Feature::Remove { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Move { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::Thread { .. } => {}
+            Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Pipe { .. } | Feature::SurfaceRevolve { .. } | Feature::SplitFace { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Thicken { .. } | Feature::Patch { .. } | Feature::SplitBody { .. } | Feature::Remove { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Move { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::Thread { .. } => {}
         }
     }
     // with its sign: both programs count along the outward normal
@@ -9484,6 +9581,60 @@ mod tests {
             })
         );
         assert_eq!(written[2], json!({ "type": "remove", "id": 6, "name": "RemoveBody1", "bodies": ["Body 30 (rest)"], "component": 2 }));
+    }
+
+    #[test]
+    fn a_loft_gives_its_operation_its_sections_and_is_written_by_their_profiles() {
+        use crate::structure::tests::{plain, s16, streams};
+        let v = 8;
+        let record = |guided: bool| {
+            let mut loft = [vec![0u8, 1], 0u32.to_le_bytes().to_vec(), vec![1, 1, 1, 0], 1u32.to_le_bytes().to_vec(), vec![0]].concat();
+            loft.extend(if guided { [0u8; 4] } else { [0xff; 4] });
+            loft.extend([0; 19]);
+            loft.push(1);
+            loft.extend(4u32.to_le_bytes());
+            loft.extend(plain(40, v));
+            loft.extend(2u32.to_le_bytes());
+            loft.extend([plain(20, v), plain(21, v)].concat());
+            loft.extend([0xff; 4]);
+            loft.extend([0; 26]);
+            loft.extend(1u32.to_le_bytes());
+            loft.extend(plain(30, v));
+            loft.extend(s16("00000000-0000-0000-0000-000000000000"));
+            loft.extend([0; 3]);
+            loft
+        };
+        let class = |group: &str| format!("{group}-0000-0000-0000-000000000000");
+        let names = [LOFT, LOFT_SECTION, PROFILE, LOFT_PART].map(class);
+        let read = |guided: bool| {
+            let objects = [
+                (names[0].as_str(), 10, "", record(guided)),
+                (names[1].as_str(), 20, "", vec![0, 0]),
+                (names[1].as_str(), 21, "", vec![0, 0]),
+                (names[2].as_str(), 30, "", vec![0, 0]),
+                (names[3].as_str(), 40, "", vec![0, 0]),
+            ];
+            let (meta, bulk) = streams(v, &objects, &[]);
+            let meta = structure::meta(&meta).unwrap();
+            loft_record(&Design::new(&meta, &bulk).unwrap(), 10)
+        };
+        assert_eq!(read(false), Some(([1, 1, 1, 0], 1, vec![20, 21], vec![30])));
+        // something where the one seen has nothing that guides it
+        assert_eq!(read(true), None);
+        let h = History {
+            features: vec![Feature::Loft { name: "Loft1".into(), sections: vec![(1, vec![[0.0, 0.0], [5.0, 5.0]]), (0, vec![[1.0, 2.0]])], operation: "join" }],
+            ..History::default()
+        };
+        assert_eq!(
+            h.written(4, 2)[0],
+            json!({
+                "type": "loft", "id": 4, "name": "Loft1", "operation": "join", "component": 2,
+                "sections": [
+                    { "sketch": 5, "profiles": { "type": "points", "points": [[0.0, 0.0], [5.0, 5.0]] } },
+                    { "sketch": 4, "profiles": { "type": "points", "points": [[1.0, 2.0]] } },
+                ],
+            })
+        );
     }
 
     #[test]
