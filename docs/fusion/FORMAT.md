@@ -582,6 +582,7 @@ the first group; the classes are of the modules `Fusion`, `MSketch` and `Geometr
 | pipe | `73615646`; the object a selection of a sketch curve names `E2CEFD18` | |
 | ReverseNormal, Unstitch, Stitch, Thicken | `693D6578`, `8DA2F4A9`, `16722593`, `BCE0AD0E` | |
 | Patch, Split, RemoveBody | `BF77AE1A`, `65CA3206`, `4A782808` | |
+| loft; its section | `B6678572`; `2F3200BA` | |
 | box, cylinder | `F193B033`, `6AA4C36C`; their definitions `CAA90BED`, `92112554` | |
 | fillet | `A07D5F17` | |
 | a fillet's edge set | `4A557CE2` → holder `2CA5A1CD` → one selection `5662F619` for each edge | |
@@ -2235,6 +2236,41 @@ then its name.
   faces together; a Thicken of some faces of a body, to both sides, or joined to a body;
   the order of an Unstitch's records and the meaning of the recipe's last entry on a
   revolve of unequal angles (a sample would settle both).
+
+#### Loft
+
+`B6678572`, 83 in the feature lists of 53 designs of the corpus, none of them walked. **One
+sample only, outside the corpus**: object 2213 of `private-c.f3d` (stream 8, class version 9,
+428 bytes): a loft between the profiles of two sketches 10 mm apart, joined to the one body.
+What is said below is that object; nothing is counted.
+
+- **The record**, from offset 19: `00`, a byte 1 and u32 0 (no named values); four bytes
+  `01 01 01 00` (not known); **u32 1, the operation by its place and its value** (join: the
+  loft makes no body record, the design has one body before and after); `00`; `ff ff ff
+  ff`; 19 zero bytes; `01`; u32 4; a reference to an object `B0387387` (130 bytes: a
+  reference to the loft, u32 1, a reference to a face copy `C46D3EEB`); **u32 2 and the
+  sections `2F3200BA`, in order**; `ff ff ff ff`; 26 zero bytes; u32 1 and the holder of a
+  body selection `9716F783` of the body it joins; then the GUID and the parts. Where rails,
+  a centre line or end conditions would stand is not known: the two `ff ff ff ff` and the
+  zeros are what a loft without them has.
+- **A section** `2F3200BA` (359 bytes): u32 4 and four points (12 f64, cm, the component's
+  coordinates); u32 4 and for each point an f64 (0.556 in one section, 0.785 and 0.698 in
+  the other), u32 1, u32 3, a u64 that is the `crv_primary_id` of a curve of its sketch,
+  and 28 bytes; a reference to the loft; **a reference to its holder `2CA5A1CD`**, which
+  lists one selection `4BD53E5A` with its pieces `0D57BD2F`, as an extrude's profile; u32 2.
+- **The four points are the corners of the section's outline**, one on each of its four
+  corner arcs (the section at y = −13 mm: (±29.31, −13, ±29.31), the middle of each
+  rounding of 4 mm of a square of 60.96 mm), and the curve named beside each is that arc:
+  where the sections are joined to each other, by the look.
+- **A section is its outline, whatever holes its profile has**: the pieces of the section
+  at y = −3 mm are one outer loop of 24 curves and five loops of one circle each (holes
+  drilled before), those of the other one outline with no hole, and each section has four
+  points, on its outer loop. Inferred; the stored solid will say once the features behind
+  the loft are read (a Shell and a Sweep stand between).
+- **Open**: the four settings bytes, the u32 4, the object `B0387387`; rails, a centre
+  line, end conditions, more than two sections, a section that is a face, an edge or a
+  point; a loft that makes a body; whether the points are used when the two outlines have
+  different numbers of curves (here 24 and 12).
 
 #### Patch and RemoveBody
 
