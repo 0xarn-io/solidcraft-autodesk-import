@@ -2126,13 +2126,15 @@ tool/`), the four of `Design 10 v1.f3d` and object 267 of `Design 18 v1.f3d`
 
 `73615646`, 69 in the feature lists of 24 designs of the corpus, none of them walked. **One
 sample only, outside the corpus**: object 689 of `private-a.f3d` (stream 8, class version 2,
-446 bytes; `Tubería2`, a hollow round pipe along one sketch spline, joined to the body of the
-first extrude). What is said below is that one object; nothing is counted.
+446 bytes; `Tubería2`, a solid round pipe along one sketch spline, joined to the body of the
+first extrude), and the same object of `private-b.f3d`, that design with other sizes (the
+pipe 20 mm, the Thicken 3 mm, three fillets fewer). What is said below is those two;
+nothing is counted.
 
 - **Header**, from offset 19: `00`; a byte 1 and a u32 0 (the named values of an extrude,
   none); a byte `00`; **u32 1, the operation by its place and its value** (join: the pipe
   makes no body record and its last list of bodies names the first extrude's body);
-  two bytes `01 01` (not known: the pipe is hollow and has a round section).
+  two bytes `01 01` (not known: the pipe is solid and has a round section).
 - **Seven references**: the **AgainstDistance** item, the **AlongDistance** item, an object
   `9414C87F`, the **SectionSize** item, the **SectionThickness** item, null, **the holder
   `2CA5A1CD` of the path**. Then four zero bytes.
@@ -2158,11 +2160,17 @@ first extrude). What is said below is that one object; nothing is counted.
   (−0.3162, 0.9487, 0), the spline's direction there. SolidCraft's `solid.pipe` of the
   first six features gives one body whose box ends at y = 103.2136 mm, which is 101 +
   7 × 0.3162.
+- **The pipe is solid, though it holds a SectionThickness**, proved by the stored solid of
+  `private-b.f3d` (57532.097 mm³): its whole history built in SolidCraft, the pipe solid
+  and the one fillet SolidCraft refuses at 13.5 mm built at 14 and at 14.5 mm, gives
+  57525.683 and 57515.714 mm³, which is 57528.9 at 13.5 mm by the rounds' areas (0.006 %
+  from the stored solid, the box's top at y = 101.5693 mm as stored). With a wall of
+  the 3.5 mm the item holds, the solid is 8751 mm³ short, the bore of 13 mm over the pipe's
+  length outside the body, and its top is at 100.844. That run is also what stands for
+  the surface features below: the same solid has the thickened surface in it.
 - **Open**:
-  - **The thickness as the wall is not proved**: no stored solid shows the pipe alone (the
-    design's body goes on through features that are not read).
   - Where the section's shape stands (Fusion has round, square and triangular sections),
-    whether a pipe that is not hollow has a null thickness item, what the byte in front of
+    where a hollow pipe says that it is one, what the byte in front of
     the operation and the two behind it say, what the null reference is (a second path, or
     the section's orientation, by its place).
   - The object `9414C87F` (130 bytes): a reference to the pipe, u32 1, a reference to an
