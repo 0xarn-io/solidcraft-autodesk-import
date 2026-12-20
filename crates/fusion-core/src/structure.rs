@@ -702,6 +702,8 @@ impl Structure {
         let used_up = crate::history::used_up(&meta, bulk);
         // and so is a body that was moved into a new component, which stores its own
         let moved_out = crate::history::moved_out(&meta, bulk);
+        // and one a RemoveBody took away
+        let removed = crate::history::removed(&meta, bulk);
         for _ in 0..crate::history::joints(&meta, bulk) {
             lose(losses, "joints", "the timeline's joints, as-built joints, grounds, motion links and geometric relationships are not imported: every occurrence stands where the file places it, and all are held there together");
         }
@@ -724,7 +726,11 @@ impl Structure {
                     if moved {
                         lose(losses, "body-moved", "a body moved into a new component is in that component only, not in the one it was taken from");
                     }
-                    !gone && !moved
+                    let taken = !gone && !moved && removed.contains(body);
+                    if taken {
+                        lose(losses, "body-removed", "a body the timeline's RemoveBody took away is not in the design");
+                    }
+                    !gone && !moved && !taken
                 });
                 let component = container
                     .id()

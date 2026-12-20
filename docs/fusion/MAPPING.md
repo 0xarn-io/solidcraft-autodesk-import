@@ -646,6 +646,35 @@ component stays its solids):
   75 are only pastes and Moves. All 121 have the pasted bodies' own bodies stored; 14 of their
   230 bodies, in two components of `PrintNC-V3.0.f3d`, have an edge not used by two faces
   (not looked at). The 121 are an upper bound: the self-check has not run on them.
+- **Patch** on one whole circle of a body's edges → `patch` (FORMAT.md "Patch and
+  RemoveBody"): `body` the body's name, `edges` a point of the circle, `profiles` `all`,
+  `body_names` the surface body by its record. Refused (`patch`): any record but the one
+  seen, a boundary that is not one whole circle.
+- **A Split by a flat patch on a circle** → `split`: `body`, `tool` the patch's body with
+  the circle's centre as the point on its face, `tool_plane` true, `keep_name_at`,
+  `body_names`. **The cut is at the plane of the patch's face**, not by the patch as it is:
+  with `tool_sheet` `body` SolidCraft's kernel refuses its own result on the one design seen
+  (edges off their faces by up to 0.0003 mm), and the plane gives both stored solids
+  exactly. A body that the plane meets elsewhere comes out in more pieces, and the check
+  finds the body count different. **The names go the other way round**: the file gives the
+  new record to the piece on the side the circle's normal points to, and the one point
+  known to lie in a piece is just inside the rim on that side (0.01 mm in from the circle
+  and 0.01 mm along the normal), which is where SolidCraft leaves the body's name. So that
+  piece, the file's new record, keeps the name `Body N` of the body split, and the other,
+  which keeps the record in the file, is `Body N (rest)`. From there on only a RemoveBody
+  finds either by its record; any other feature that names one is refused. Refused
+  (`split`): a plane, a face or a sketch curve as the tool (below, not implemented), a
+  surface that is no flat patch on a circle, a tool extended, several tools, bodies or
+  pieces.
+- **RemoveBody** → `remove` with the body's name. **A body a RemoveBody of the feature
+  list took away is in no design written**, on either route and with or without history:
+  its record says gone, and the blob stores it as it last was (`body-removed`, info:
+  nothing of the design is missing). Before, such a body came in beside the design's own.
+- **Proved by a stored solid**: a tube of our own, split by a patch, one piece removed, is
+  rebuilt exactly (71779.11 mm³). On a private design with the same features on a base
+  feature's body the check refuses that body's solid as SolidCraft reads it ("needs repair
+  before it can be modelled": `docs/fusion/REFUSALS.md`, base-feature
+  solids), so the component stays its exact solid.
 - **Not implemented, proposed: a Split is SolidCraft's `split`** (FORMAT.md "Split"), for one
   body, one plane or one planar face as the tool, and one new piece: `body` the body's name,
   `body_names` one name for the body of the record the Split made, `plane` `{"type": "custom",

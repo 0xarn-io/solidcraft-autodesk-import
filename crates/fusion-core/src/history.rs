@@ -39,6 +39,11 @@ const EXTRUDE: &str = "DD405BC2";
 const REVOLVE: &str = "E3849A15";
 const PIPE: &str = "73615646";
 const REVERSE_NORMAL: &str = "693D6578";
+const PATCH: &str = "BF77AE1A";
+const SPLIT: &str = "65CA3206";
+const REMOVE_BODY: &str = "4A782808";
+/// The objects a Patch holds beside its boundary.
+const PATCH_PARTS: [&str; 2] = ["7A1DDA31", "E17B013D"];
 const UNSTITCH: &str = "8DA2F4A9";
 const STITCH: &str = "16722593";
 const THICKEN: &str = "BCE0AD0E";
@@ -170,7 +175,7 @@ const CURVES_NOT_READ: [(&str, &str); 6] = [
 /// (FORMAT.md "Splines", "Ellipses"): the handle of a spline, an axis of an ellipse.
 const HELPER_LINES: [&str; 2] = ["AE42BAB6", "58751243"];
 /// The feature kinds a refusal names (FORMAT.md "Kinds in the feature lists").
-const KINDS: [(&str, &str); 66] = [
+const KINDS: [(&str, &str); 67] = [
     ("54F9ACE8", "component made or placed"),
     ("D7015B81", "BaseFeature"),
     ("8DFDD543", "Joint"),
@@ -209,6 +214,7 @@ const KINDS: [(&str, &str); 66] = [
     (UNSTITCH, "Unstitch"),
     (STITCH, "Stitch"),
     (THICKEN, "Thicken"),
+    (PATCH, "Patch"),
     ("99F6967E", "base mesh feature"),
     ("02E8AA49", "JointOrigin"),
     ("D45FD6C4", "Scale"),
@@ -444,6 +450,29 @@ pub enum Feature {
         thickness: String,
         made: Vec<String>,
     },
+    /// A flat surface body on a closed loop of a body's edges.
+    Patch {
+        name: String,
+        /// The body whose edges bound it.
+        body: String,
+        /// A point on each edge, the component's coordinates in mm.
+        edges: Vec<[f64; 3]>,
+        made: String,
+    },
+    /// A body cut in two at the plane of a flat surface body.
+    SplitBody {
+        name: String,
+        body: String,
+        /// The surface body and a point on its face, mm.
+        tool: String,
+        at: [f64; 3],
+        /// A point inside the piece that keeps the body's name in SolidCraft, mm, and the
+        /// name of the other piece.
+        keep: [f64; 3],
+        made: String,
+    },
+    /// Bodies taken out of the design from here on.
+    Remove { name: String, bodies: Vec<String> },
     /// A Combine: the tools joined to the target or cut from it.
     Combine {
         name: String,
@@ -807,7 +836,7 @@ impl History {
                     *angle = swapped(angle);
                 }
                 Feature::Offset { distance, .. } => *distance = swapped(distance),
-                Feature::Combine { .. } | Feature::Base { .. } | Feature::Move { .. } | Feature::Mirror { .. } | Feature::Thread { .. } | Feature::SplitFace { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } => {}
+                Feature::Combine { .. } | Feature::Base { .. } | Feature::Move { .. } | Feature::Mirror { .. } | Feature::Thread { .. } | Feature::SplitFace { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Patch { .. } | Feature::SplitBody { .. } | Feature::Remove { .. } => {}
             }
         }
         let mut first: Vec<(&String, &String)> = new.iter().collect();
@@ -879,6 +908,17 @@ impl History {
                     }
                     feature
                 }
+                Feature::Patch { name, body, edges, made } => json!({
+                    "type": "patch", "id": id, "name": name, "body": body, "edges": edges, "profiles": { "type": "all" }, "body_names": [made], "component": component,
+                }),
+                // by the plane of the tool's flat face (the sheet as it is, `tool_sheet` `body`,
+                // SolidCraft's kernel refuses on the one design seen); the other plane is
+                // there as SolidCraft saves a split by a tool
+                Feature::SplitBody { name, body, tool, at, keep, made } => json!({
+                    "type": "split", "id": id, "name": name, "body": body, "tool": { "body": tool, "point": at }, "tool_plane": true,
+                    "keep_name_at": keep, "plane": { "type": "origin", "name": "XY" }, "body_names": [made], "component": component,
+                }),
+                Feature::Remove { name, bodies } => json!({ "type": "remove", "id": id, "name": name, "bodies": bodies, "component": component }),
                 // the surface features as SolidCraft saves them
                 Feature::SurfaceRevolve { name, sketch, curves, origin, direction, angle, second, body } => {
                     let mut feature = json!({
@@ -2317,6 +2357,49 @@ fn surface_lead<'a>(design: &Design<'a>, id: u64) -> Option<Cursor<'a>> {
         _ => return None,
     }
     Some(c)
+}
+
+/// The whole circle the copy `copy` of an edge is: its centre, the normal of its plane, a
+/// direction to a point of it (unit vectors) and its radius, mm.
+fn circle_copy(design: &Design, copy: u64) -> Option<([f64; 3], [f64; 3], [f64; 3], f64)> {
+    let e = design.bytes(copy);
+    let mut c = Cursor { d: e, p: structure::header(e, copy)?.1 };
+    if design.group(copy) != CIRCULAR_EDGE || c.take(2)? != [0, 0] {
+        return None;
+    }
+    let v: [f64; 12] = f64s(&mut c)?;
+    let (normal, x) = ([v[3], v[4], v[5]], [v[6], v[7], v[8]]);
+    let unit = |a: [f64; 3]| (dot(a, a) - 1.0).abs() < 1e-9;
+    let whole = unit(normal) && unit(x) && dot(normal, x).abs() < 1e-9 && v[9] * MM > 1e-7 && (v[11] - v[10] - TAU).abs() < 1e-9;
+    whole.then(|| ([v[0] * MM, v[1] * MM, v[2] * MM], normal, x, v[9] * MM))
+}
+
+/// A Patch's operation, as an extrude's (docs/fusion/FORMAT.md "Patch").
+fn patch_operation(design: &Design, id: u64) -> Option<u32> {
+    let mut c = surface_lead(design, id)?;
+    (c.take(7)? == [0; 7]).then(|| c.u32())?
+}
+
+/// A Split's record (docs/fusion/FORMAT.md "Split"): the byte in front of its lists, the
+/// holders of its tool, the body records it made, the holders of the bodies split.
+fn split_record(design: &Design, id: u64) -> Option<(u8, Vec<u64>, Vec<u64>, Vec<u64>)> {
+    let mut c = surface_lead(design, id)?;
+    let extend = c.u8()?;
+    if c.u32()? != 1 {
+        return None;
+    }
+    design.reference(&mut c)?;
+    c.take(8)?;
+    let [tools, second, made, fourth, bodies] = &lists_at(design, &mut c)?[..] else { return None };
+    let holders = |l: &[u64]| l.iter().all(|h| design.group(*h) == PROFILE);
+    let known = second.is_empty() && fourth.is_empty() && holders(tools) && holders(bodies) && made.iter().all(|r| design.group(*r) == BODY_RECORD);
+    known.then(|| (extend, tools.clone(), made.clone(), bodies.clone()))
+}
+
+/// The holder of the body a RemoveBody takes away (docs/fusion/FORMAT.md "RemoveBody").
+fn remove_record(design: &Design, id: u64) -> Option<u64> {
+    let mut c = surface_lead(design, id)?;
+    design.reference(&mut c)?.id().filter(|h| design.group(*h) == PROFILE)
 }
 
 /// The holders a ReverseNormal lists (docs/fusion/FORMAT.md "ReverseNormal").
@@ -5728,7 +5811,7 @@ fn read_past(meta_stream: &[u8], bulk: &[u8], faces: &dyn Fn() -> Vec<StoredFace
 /// a hole, a Combine, a Move, a Mirror, a rectangular or circular pattern, a thread, an
 /// OffsetFaces or a base feature.
 fn is_read(group: &str) -> bool {
-    [SKETCH_FEATURE, EXTRUDE, REVOLVE, PIPE, REVERSE_NORMAL, UNSTITCH, STITCH, THICKEN, BOX, CYLINDER, FILLET, CHAMFER, HOLE, COMBINE, BASE_FEATURE, DERIVED, MOVE, MIRROR, PATTERN, CIRCULAR, THREAD, OFFSET_FACES].contains(&group)
+    [SKETCH_FEATURE, EXTRUDE, REVOLVE, PIPE, REVERSE_NORMAL, UNSTITCH, STITCH, THICKEN, PATCH, SPLIT, REMOVE_BODY, BOX, CYLINDER, FILLET, CHAMFER, HOLE, COMBINE, BASE_FEATURE, DERIVED, MOVE, MIRROR, PATTERN, CIRCULAR, THREAD, OFFSET_FACES].contains(&group)
 }
 
 /// Whether the class `group` is a base feature's: a plain one or a derived one.
@@ -5975,6 +6058,11 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     let mut surfaces: BTreeSet<u64> = BTreeSet::new();
     // those a revolve turned to both sides of its sketch: a point of the sketch's plane and its normal
     let mut two_sided: HashMap<u64, ([f64; 3], [f64; 3])> = HashMap::new();
+    // the flat patches on one circle: the circle, by the patch's body record
+    let mut discs: HashMap<u64, ([f64; 3], [f64; 3], [f64; 3], f64)> = HashMap::new();
+    // the pieces of a Split whose names SolidCraft has the other way round: the name of
+    // each, by its body record
+    let mut alias: HashMap<u64, String> = HashMap::new();
     // the boxes and cylinders, and the offsets of boxes that are a plain zero
     let mut primitives: Vec<Standing> = Vec::new();
     let mut zero_offsets = 0;
@@ -6001,7 +6089,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     // the body records each feature made, when a Combine, a Move, a Mirror or a pattern has
     // to find bodies
     let mut records: HashMap<u64, Vec<u64>> = HashMap::new();
-    if list.iter().any(|f| matches!(design.group(*f), COMBINE | MOVE | MIRROR | PATTERN | CIRCULAR | REVERSE_NORMAL | UNSTITCH | STITCH | THICKEN)) {
+    if list.iter().any(|f| matches!(design.group(*f), COMBINE | MOVE | MIRROR | PATTERN | CIRCULAR | REVERSE_NORMAL | UNSTITCH | STITCH | THICKEN | PATCH | SPLIT | REMOVE_BODY)) {
         for r in design.of(BODY_RECORD) {
             if let Some((_, maker, _)) = body_record(design, r) {
                 records.entry(maker).or_default().push(r);
@@ -6821,6 +6909,95 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             });
             continue;
         }
+        if design.group(f) == PATCH {
+            let me = |what: &str| format!("the Patch {} (object {f}) {what}", named(d, "Patch", place));
+            let no = |what: &str, why: &str| Err(refusal("patch", what, me(why)));
+            // what the one seen has: a new body on one whole circle of a body's edges
+            let parts = PATCH_PARTS.iter().all(|g| design.refs_of(f, g).len() == 1);
+            if design.class_version(f) != 7 || patch_operation(design, f) != Some(4) || !parts {
+                return no("record not read", "has a record that is not read");
+            }
+            let ([holder], [made]) = (&design.refs_of(f, PROFILE)[..], records.get(&f).map(Vec::as_slice).unwrap_or_default()) else {
+                return no("record not read", "has several boundaries or makes several bodies");
+            };
+            let Some([selection]) = held(design, *holder).as_deref().map(|l| <[u64; 1]>::try_from(l).ok()).flatten() else {
+                return no("boundary of several edges", "has a boundary of several edges");
+            };
+            let circle = match selection_copies(design, selection, false).as_deref() {
+                Some([copy]) if design.group(selection) == FACES_PROFILE => circle_copy(design, *copy),
+                _ => None,
+            };
+            let Some(circle) = circle else {
+                return no("boundary that is no whole circle", "has a boundary that is not one whole circle");
+            };
+            let [of] = design.refs_of(selection, BODY_RECORD)[..] else {
+                return no("body not found", "has a boundary whose body is not found");
+            };
+            let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned };
+            let body = known.named(design, &[of], &mut out.features).map_err(|(what, why)| refusal("patch", &what, me(&why)))?.remove(0);
+            let on = [0, 1, 2].map(|k| num(circle.0[k] + circle.3 * circle.2[k]));
+            surfaces.insert(*made);
+            discs.insert(*made, circle);
+            out.features.push(Feature::Patch { name: unique(named(d, "Patch", place)), body, edges: vec![on], made: format!("Body {made}") });
+            continue;
+        }
+        if design.group(f) == SPLIT {
+            let me = |what: &str| format!("the Split {} (object {f}) {what}", named(d, "Split", place));
+            let no = |what: &str, why: &str| Err(refusal("split", what, me(why)));
+            let Some((extend, tools, made, bodies)) = split_record(design, f).filter(|_| design.class_version(f) == 0) else {
+                return no("record not read", "has a record that is not read");
+            };
+            let ([tool], [made], [holder]) = (&tools[..], &made[..], &bodies[..]) else {
+                return no("several tools, bodies or pieces", "has several tools, splits several bodies or makes several pieces");
+            };
+            // by a flat patch on a circle, as it is: the one tool whose sides are told
+            let Some(sheet) = held_body(design, *tool).filter(|r| surfaces.contains(r)) else {
+                let what = match listed(design, *tool).unwrap_or_default().first().map(|s| design.group(*s)) {
+                    Some(PLANE_SELECTION) => "tool is a plane or a sketch curve",
+                    Some(FACES_PROFILE) => "tool is a face",
+                    _ => "tool is a body that is no surface read before it",
+                };
+                return no(what, "is cut by a tool that is not written yet");
+            };
+            let Some((centre, normal, x, radius)) = discs.get(&sheet).copied().filter(|_| extend == 0) else {
+                return no("tool whose sides are not told", "is cut by a surface whose sides are not told, or by one extended");
+            };
+            let Some(record) = held_body(design, *holder) else {
+                return no("body not found", "splits a body that is not found");
+            };
+            let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned };
+            let body = known.named(design, &[record], &mut out.features).map_err(|(what, why)| refusal("split", &what, me(&why)))?.remove(0);
+            // the new piece is on the side the circle's normal points to (FORMAT.md "Split"):
+            // a point just inside the rim there. It keeps the body's name in SolidCraft, so
+            // the two records go by each other's names from here on
+            let keep = [0, 1, 2].map(|k| num(centre[k] + (radius - 0.01) * x[k] + 0.01 * normal[k]));
+            let rest = format!("Body {record} (rest)");
+            alias.insert(*made, body.clone());
+            alias.insert(record, rest.clone());
+            out.features.push(Feature::SplitBody { name: unique(named(d, "Split", place)), body, tool: format!("Body {sheet}"), at: centre.map(num), keep, made: rest });
+            // neither is found by its own name any more: only a RemoveBody takes one
+            gone.insert(record);
+            continue;
+        }
+        if design.group(f) == REMOVE_BODY {
+            let me = |what: &str| format!("the RemoveBody {} (object {f}) {what}", named(d, "RemoveBody", place));
+            let no = |what: &str, why: &str| Err(refusal("remove-body", what, me(why)));
+            let Some(record) = remove_record(design, f).filter(|_| design.class_version(f) == 0).and_then(|h| held_body(design, h)) else {
+                return no("record not read", "has a record that is not read, or names no one body");
+            };
+            let body = match alias.remove(&record) {
+                Some(name) => name,
+                None if surfaces.contains(&record) => format!("Body {record}"),
+                None => {
+                    let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned };
+                    known.named(design, &[record], &mut out.features).map_err(|(what, why)| refusal("remove-body", &what, me(&why)))?.remove(0)
+                }
+            };
+            surfaces.remove(&record);
+            gone.insert(record);
+            out.features.push(Feature::Remove { name: unique(named(d, "RemoveBody", place)), bodies: vec![body] });
+            continue;
+        }
         if design.group(f) == REVERSE_NORMAL {
             let me = |what: &str| format!("the ReverseNormal {} (object {f}) {what}", named(d, "ReverseNormal", place));
             let no = |what: &str, why: &str| Err(refusal("reverse-normal", what, me(why)));
@@ -7511,7 +7688,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             Feature::Extrude { distance, .. } => *distance = length,
             Feature::Fillet { radius, .. } => *radius = length,
             Feature::Chamfer { distance, .. } => *distance = length,
-            Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Pipe { .. } | Feature::SurfaceRevolve { .. } | Feature::SplitFace { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Thicken { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Move { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::Thread { .. } => {}
+            Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Pipe { .. } | Feature::SurfaceRevolve { .. } | Feature::SplitFace { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Thicken { .. } | Feature::Patch { .. } | Feature::SplitBody { .. } | Feature::Remove { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Move { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::Thread { .. } => {}
         }
     }
     // with its sign: both programs count along the outward normal
@@ -7706,6 +7883,20 @@ pub(crate) fn used_up(meta: &Meta, bulk: &[u8]) -> BTreeSet<u64> {
         let Some(c) = combine_record(&design, f).filter(|c| !c.keep) else { continue };
         let records = c.tools.iter().filter_map(|h| held_body(&design, *h));
         out.extend(records.filter_map(|r| body_record(&design, r)).filter(|b| b.2).map(|b| b.0));
+    }
+    out
+}
+
+/// The body objects the RemoveBody features of the design's feature list took away, when
+/// the body's record says it is gone (docs/fusion/FORMAT.md "RemoveBody"). The blob still
+/// stores such a body as it last was.
+pub(crate) fn removed(meta: &Meta, bulk: &[u8]) -> BTreeSet<u64> {
+    let mut out = BTreeSet::new();
+    let Ok(design) = Design::new(meta, bulk) else { return out };
+    let Ok(list) = feature_list(&design) else { return out };
+    for &f in list.iter().filter(|f| design.group(**f) == REMOVE_BODY) {
+        let record = remove_record(&design, f).and_then(|h| held_body(&design, h));
+        out.extend(record.and_then(|r| body_record(&design, r)).filter(|b| b.2).map(|b| b.0));
     }
     out
 }
@@ -9210,6 +9401,89 @@ mod tests {
             written[5],
             json!({ "type": "thicken", "id": 15, "name": "Thicken1", "bodies": ["Body 33"], "thickness": "-2 mm", "symmetric": false, "operation": "new_body", "body_names": ["Body 34"], "component": 2 })
         );
+    }
+
+    /// A Patch 10, a Split 11 of the holder 21's body by the holder 20's into the record 31,
+    /// and a RemoveBody 12 of the holder 22's body, whose record 30 says it is gone and
+    /// names the body 60 (FORMAT.md "Patch", "Split", "RemoveBody"); 70 is the copy of a
+    /// whole circle.
+    fn split_streams() -> (Vec<u8>, Vec<u8>) {
+        use crate::structure::tests::{plain, s16, streams};
+        let v = 8;
+        let lead = || [vec![0u8, 1], 0u32.to_le_bytes().to_vec()].concat();
+        let list = |ids: &[u64]| {
+            let mut out = (ids.len() as u32).to_le_bytes().to_vec();
+            ids.iter().for_each(|id| out.extend(plain(*id, v)));
+            out
+        };
+        let end = || [s16("00000000-0000-0000-0000-000000000000"), vec![0; 3]].concat();
+        let patch = [lead(), vec![0; 7], 4u32.to_le_bytes().to_vec()].concat();
+        let split = [lead(), vec![0], 1u32.to_le_bytes().to_vec(), plain(50, v), 305u64.to_le_bytes().to_vec(), list(&[20]), list(&[]), list(&[31]), list(&[]), list(&[21]), end()].concat();
+        let remove = [lead(), plain(22, v), end()].concat();
+        let record = |gone: u8, body: u64, maker: u64| [vec![0, 0], s16("00000000-0000-0000-0000-000000000000"), vec![gone, 1], plain(body, v), plain(maker, v)].concat();
+        let selection = |record: u64| [vec![0, 0], plain(record, v)].concat();
+        let holder = |selection: u64| [vec![0, 0], 1u32.to_le_bytes().to_vec(), plain(selection, v)].concat();
+        let mut circle = vec![0u8, 0];
+        for x in [1.0, 2.0, 3.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.2, 0.0, TAU] {
+            circle.extend(f64::to_le_bytes(x));
+        }
+        circle.extend([0; 5]);
+        let class = |group: &str| format!("{group}-0000-0000-0000-000000000000");
+        let names = [PATCH, SPLIT, REMOVE_BODY, PROFILE, BODY_RECORD, BODY_SELECTION, "2E3AC990", BODY, CIRCULAR_EDGE, FEATURES].map(class);
+        let object = |c: usize, id: u64, fields: Vec<u8>| (names[c].as_str(), id, "", fields);
+        let listed = [vec![0, 0], plain(99, v), 3u32.to_le_bytes().to_vec(), plain(10, v), plain(11, v), plain(12, v)].concat();
+        let objects = [
+            object(0, 10, patch), object(1, 11, split), object(2, 12, remove),
+            object(3, 20, vec![0, 0]), object(3, 21, vec![0, 0]), object(3, 22, holder(42)),
+            object(4, 30, record(1, 60, 10)), object(4, 31, record(0, 61, 11)),
+            object(5, 42, selection(30)),
+            object(6, 50, vec![0, 0]), object(7, 60, vec![0, 0]), object(7, 61, vec![0, 0]), object(8, 70, circle),
+            object(9, 90, listed),
+        ];
+        streams(v, &objects, &[])
+    }
+
+    #[test]
+    fn a_patch_a_split_and_a_removed_body_give_their_records() {
+        let (meta, bulk) = split_streams();
+        let meta = structure::meta(&meta).unwrap();
+        let design = Design::new(&meta, &bulk).unwrap();
+        assert_eq!(patch_operation(&design, 10), Some(4));
+        assert_eq!(split_record(&design, 11), Some((0, vec![20], vec![31], vec![21])));
+        assert_eq!(remove_record(&design, 12), Some(22));
+        assert_eq!(held_body(&design, 22), Some(30));
+        // a whole circle: its centre, its plane's normal, a direction to a point of it, mm
+        assert_eq!(circle_copy(&design, 70), Some(([10.0, 20.0, 30.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], 12.0)));
+        assert_eq!(circle_copy(&design, 60), None);
+        // the body a RemoveBody of the feature list took away, when its record says gone
+        assert_eq!(removed(&meta, &bulk).into_iter().collect::<Vec<u64>>(), [60]);
+        // one is not read as another
+        assert!(split_record(&design, 12).is_none() && remove_record(&design, 10).is_none());
+    }
+
+    #[test]
+    fn a_patch_a_split_and_a_remove_are_written_as_solidcraft_saves_them() {
+        let h = History {
+            features: vec![
+                Feature::Patch { name: "Patch1".into(), body: "Body 30".into(), edges: vec![[22.0, 20.0, 30.0]], made: "Body 32".into() },
+                Feature::SplitBody { name: "Split1".into(), body: "Body 30".into(), tool: "Body 32".into(), at: [10.0, 20.0, 30.0], keep: [21.99, 20.01, 30.0], made: "Body 30 (rest)".into() },
+                Feature::Remove { name: "RemoveBody1".into(), bodies: vec!["Body 30 (rest)".into()] },
+            ],
+            ..History::default()
+        };
+        let written = h.written(4, 2);
+        assert_eq!(
+            written[0],
+            json!({ "type": "patch", "id": 4, "name": "Patch1", "body": "Body 30", "edges": [[22.0, 20.0, 30.0]], "profiles": { "type": "all" }, "body_names": ["Body 32"], "component": 2 })
+        );
+        assert_eq!(
+            written[1],
+            json!({
+                "type": "split", "id": 5, "name": "Split1", "body": "Body 30", "tool": { "body": "Body 32", "point": [10.0, 20.0, 30.0] }, "tool_plane": true,
+                "keep_name_at": [21.99, 20.01, 30.0], "plane": { "type": "origin", "name": "XY" }, "body_names": ["Body 30 (rest)"], "component": 2,
+            })
+        );
+        assert_eq!(written[2], json!({ "type": "remove", "id": 6, "name": "RemoveBody1", "bodies": ["Body 30 (rest)"], "component": 2 }));
     }
 
     #[test]

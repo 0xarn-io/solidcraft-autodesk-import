@@ -37,6 +37,7 @@ pub struct Loss {
 const INFO: &[&str] = &[
     structure::USED_UP,
     "body-moved",
+    "body-removed",
     "blob-unnamed",
     "component-unnamed",
     "component-without-body-not-placed",
