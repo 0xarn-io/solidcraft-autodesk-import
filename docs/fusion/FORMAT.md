@@ -579,6 +579,7 @@ the first group; the classes are of the modules `Fusion`, `MSketch` and `Geometr
 | extrude | `DD405BC2` | `3FED63D9` |
 | an extrude's profile | `2CA5A1CD` → selection `4BD53E5A` → pieces `0D57BD2F`; `5662F619` (a profile that is not sketch curves) | |
 | record of a body a feature makes | `D26351F0` | |
+| pipe | `73615646`; the object a selection of a sketch curve names `E2CEFD18` | |
 | box, cylinder | `F193B033`, `6AA4C36C`; their definitions `CAA90BED`, `92112554` | |
 | fillet | `A07D5F17` | |
 | a fillet's edge set | `4A557CE2` → holder `2CA5A1CD` → one selection `5662F619` for each edge | |
@@ -2107,6 +2108,56 @@ tool/`), the four of `Design 10 v1.f3d` and object 267 of `Design 18 v1.f3d`
     solid is the profile's region turned (5528.67 mm³, by hand 5528.65) and the stored one
     is 6213.20 mm³ in the same box: something beside the component's own features adds
     685 mm³; not looked for.
+
+#### Pipe
+
+`73615646`, 69 in the feature lists of 24 designs of the corpus, none of them walked. **One
+sample only, outside the corpus**: object 689 of `private-a.f3d` (stream 8, class version 2,
+446 bytes; `Tubería2`, a hollow round pipe along one sketch spline, joined to the body of the
+first extrude). What is said below is that one object; nothing is counted.
+
+- **Header**, from offset 19: `00`; a byte 1 and a u32 0 (the named values of an extrude,
+  none); a byte `00`; **u32 1, the operation by its place and its value** (join: the pipe
+  makes no body record and its last list of bodies names the first extrude's body);
+  two bytes `01 01` (not known: the pipe is hollow and has a round section).
+- **Seven references**: the **AgainstDistance** item, the **AlongDistance** item, an object
+  `9414C87F`, the **SectionSize** item, the **SectionThickness** item, null, **the holder
+  `2CA5A1CD` of the path**. Then four zero bytes.
+- **The tail** as an extrude's ("The bodies an extrude or a revolve acts on"): four lists
+  (three empty, the fourth the holder of one body selection `9716F783`, whose body record
+  `D26351F0` is the body of `Extruir1`), s16 a GUID of zeros, `00 00 00`, u32 9 and the
+  feature's nine parts (the two holders, the body selection, the path's selection, the
+  four items, the object `9414C87F`), then the name (s16 `Tubería`, u64 2).
+- **The parameters** are items `D91D429C` by role: `AlongDistance` 1 and `AgainstDistance`
+  0, both without a unit (**shares of the path's length by the look**: the pipe runs over
+  the whole spline); `SectionSize` 14 mm; `SectionThickness` 3.5 mm.
+- **The path**: the holder lists one selection `5A1BF548`, laid out as a revolve's axis
+  ("Revolve", "The axis"): `00 00`; a reference to an object `E2CEFD18` (45 bytes: **u64 at
+  29 the sketch object, u64 at 37 the curve's `crv_primary_id`**: 361 and 112, the spline
+  392 of `Boceto3`); u32 1; two s16 GUIDs; u32 2, 0, 1; a reference to the copy. The copy
+  is `2319971D` (780 bytes): the spline in the component's coordinates, cm (degree 5, 21
+  knots, 15 control points from (−0.3, 2.2, 0) to (0.6775, 10.1, 0): the sketch spline's
+  own, the sketch standing on the origin's XY plane). The holder's transform `2DF7DA30` is
+  24 bytes, none.
+- **SectionSize is the outer diameter**, proved by a later feature's copy of an edge:
+  `Empalme7` (fillet 1570) rounds the rim of the pipe's far end, and its selection's copy
+  is a circle of radius 0.7 cm about (0.6775, 10.1, 0), the spline's end, with the normal
+  (−0.3162, 0.9487, 0), the spline's direction there. SolidCraft's `solid.pipe` of the
+  first six features gives one body whose box ends at y = 103.2136 mm, which is 101 +
+  7 × 0.3162.
+- **Open**:
+  - **The thickness as the wall is not proved**: no stored solid shows the pipe alone (the
+    design's body goes on through features that are not read).
+  - Where the section's shape stands (Fusion has round, square and triangular sections),
+    whether a pipe that is not hollow has a null thickness item, what the byte in front of
+    the operation and the two behind it say, what the null reference is (a second path, or
+    the section's orientation, by its place).
+  - The object `9414C87F` (130 bytes): a reference to the pipe, u32 1, a reference to an
+    object `C46D3EEB` (190 bytes: the number 20, two GUIDs, the ones the path's selection
+    holds, u32 2; no geometry), then the end every part of a feature has. Not understood.
+  - A path of several curves, of edges of a body (the selection would be `5662F619`), a
+    part of the path (shares other than 0 and 1), class versions other than 2, a pipe that
+    makes a body: no sample.
 
 #### Box and Cylinder
 
