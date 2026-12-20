@@ -6608,6 +6608,11 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 2 => "cut",
                 _ => return Err(refusal("revolve-operation", "", me("has the operation 3, whose meaning is not proved"))),
             };
+            // a surface: single sketch curves turned, the third setting 0 (FORMAT.md "Revolve")
+            let curves = header.profiles.iter().any(|h| !design.refs_of(*h, PLANE_SELECTION).is_empty());
+            if curves && matches!(header.settings[..], [_, _, 0, _, _]) {
+                return Err(refusal("revolve-kind", "a surface", me("makes a surface: it turns single sketch curves, which bound no region")));
+            }
             if header.against.is_some() {
                 return Err(refusal("revolve-extent", "two angles", me("has an angle to each side")));
             }

@@ -899,7 +899,9 @@ component stays its solids):
   the sketch's normal points to in the file as in SolidCraft, whichever way the axis
   points (FORMAT.md "Revolve", "The side of the angle"). The axis no longer follows the
   sketch line, the axis or the edge it was picked as: loss `revolve-axis-fixed`
-  (degraded), counted by revolves. Body names as for an extrude.
+  (degraded), counted by revolves. Body names as for an extrude. A revolve of single
+  sketch curves whose third setting is 0 makes a surface and is refused (`revolve-kind`, a
+  surface), before its angles are looked at: the importer writes no surface features.
 - **Pipe** → SolidCraft's `pipe` (FORMAT.md "Pipe"): `path_sketch` the sketch of its path,
   `path` the ids of the path's curves in that sketch's tables, in the file's order (each
   found by the curve's number, `crv_primary_id`), `diameter` the SectionSize parameter's
