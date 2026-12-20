@@ -581,6 +581,7 @@ the first group; the classes are of the modules `Fusion`, `MSketch` and `Geometr
 | record of a body a feature makes | `D26351F0` | |
 | pipe | `73615646`; the object a selection of a sketch curve names `E2CEFD18` | |
 | ReverseNormal, Unstitch, Stitch, Thicken | `693D6578`, `8DA2F4A9`, `16722593`, `BCE0AD0E` | |
+| Patch, Split, RemoveBody | `BF77AE1A`, `65CA3206`, `4A782808` | |
 | box, cylinder | `F193B033`, `6AA4C36C`; their definitions `CAA90BED`, `92112554` | |
 | fillet | `A07D5F17` | |
 | a fillet's edge set | `4A557CE2` → holder `2CA5A1CD` → one selection `5662F619` for each edge | |
@@ -2235,6 +2236,43 @@ then its name.
   the order of an Unstitch's records and the meaning of the recipe's last entry on a
   revolve of unequal angles (a sample would settle both).
 
+#### Patch and RemoveBody
+
+**A design of our own**, from plain shapes: a tube 8 mm high (r 9 and 15 mm) with a wider
+one of 42 mm on it (r 9 and 25), a Patch on the outer circle where the two meet, a Split of the
+body by that patch, a RemoveBody of the lower piece and one of the patch. Objects 371, 401,
+435, 447 (stream 8). One private design has the same records on another shape; nothing is
+counted.
+
+- **Patch** `BF77AE1A` (class version 7, 396 bytes; s16 `ParcheDeSuperficie`): `00`, a byte 1
+  and u32 0 (no named values); seven zero bytes; **u32 4, the operation by its place** (a
+  new body); u32 1, u32 1 and a reference to an object `7A1DDA31` (105 bytes: it holds
+  a reference to the boundary's holder); further on a reference to an
+  object `E17B013D`, and u32 1 with **the body record it makes** (400: a body that is not
+  closed). The fields between are not read. **The boundary** is the one holder `2CA5A1CD`
+  among its parts: one selection `5662F619` of the body's record with the copy of an
+  edge, here `B0B3FA59`, a whole circle (centre (0, 0, 0.8) cm, normal (0, 0, 1), radius
+  1.5 cm).
+- **RemoveBody** `4A782808` in a feature list (class version 0; s16
+  `QuitarCuerpo`, the user's name `QuitarCuerpo-Cuerpo1`): `00`, then a byte 0, or a byte 1 and u32 0, then
+  **a reference to the holder of the body**, one body selection `9716F783` of its record
+  (435 the first body's, 274; 447 the patch's, 400); then the GUID and the parts. It makes
+  no record. **The record's first byte says gone** for both (`01 01 01`), as for a body a
+  Combine used up. (The RemoveBody a ComponentFromBodies holds is in no feature list:
+  "ComponentFromBodies".)
+- **A removed body is still stored, as it last was**: the `.smbh` holds the lower piece
+  (z from 0 to 8 mm), what the Split left under its record, beside the upper one
+  (71779.11 mm³), which is the design's one body in Fusion.
+- **The Split by the patch** (401; "Split" has the layout): the byte in front of the lists
+  is 0, the tool's holder lists one body selection of the patch's record, the made record
+  is 431, the holder of the body split names the record 274. **The body split keeps the
+  piece on the side against the circle's normal; the new record is the piece on the side
+  the normal points to.** Proved by the solids: the history built so in SolidCraft gives
+  the stored 71779.11 mm³ exactly.
+- **Open**: every field of the Patch between its operation and its record (continuity, the
+  boundary's kind); a boundary of several edges or of sketch curves; which side a Split by
+  another surface keeps (a flat disc only).
+
 #### Box and Cylinder
 
 `F193B033` Box (109 objects, 85 in a feature list, in 35 files) and `6AA4C36C` Cylinder
@@ -3540,7 +3578,9 @@ decoded).
   Splits (`macro keyboard v2.f3z`, 649: one piece below, two above). Which lump gets which
   record is not known; the body split can itself be cut into lumps on its own side
   (`EnderWire-Open-Initial.f3z`, 717: two of three new bodies on the negative side).
-- Not looked at: which piece keeps the record for curves, bodies and curved faces (cone 16,
+- **A surface body as the tool**: one sample, a flat patch on a circle ("Patch and
+  RemoveBody"): the new record is the piece on the side the circle's normal points to.
+- Not looked at: which piece keeps the record for curves, other bodies and curved faces (cone 16,
   spline 3 of the faces whose copy was found; 23 have no copy in a blob).
 - Samples: plane `round_hydrogel_mould_smaller v5.f3d`, 2029 (stream version 5), `7.000 HS
   Shaft.f3d`, 356 (8), `3777 TT Motor.f3d`, 1612 (3), `Voron_Design_Cube_v7.f3d`, 1889 to 2211
