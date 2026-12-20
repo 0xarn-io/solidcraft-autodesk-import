@@ -899,9 +899,48 @@ component stays its solids):
   the sketch's normal points to in the file as in SolidCraft, whichever way the axis
   points (FORMAT.md "Revolve", "The side of the angle"). The axis no longer follows the
   sketch line, the axis or the edge it was picked as: loss `revolve-axis-fixed`
-  (degraded), counted by revolves. Body names as for an extrude. A revolve of single
-  sketch curves whose third setting is 0 makes a surface and is refused (`revolve-kind`, a
-  surface), before its angles are looked at: the importer writes no surface features.
+  (degraded), counted by revolves. Body names as for an extrude.
+- **A revolve that makes a surface** (single sketch curves, the third setting 0; FORMAT.md
+  "Revolve", "A surface revolve") → `surface_revolve`: `sketch`, `curves` the ids of its
+  curves in the sketch's tables, the axis as a revolve's, `angle` the AlongAngle parameter
+  and `angle2` the AgainstAngle parameter (SolidCraft's other side; which side the file's
+  second angle turns to is not shown by the one sample, whose angles are equal), `faced`,
+  `whole_curves` and `stays_surface` true, the body named `Body N` by its record. Behind it
+  a `split_face` named `NAME (sides)`, of each wall at the sketch's plane (a point on each
+  wall: the middle of its curve turned by half the first angle): the file has a face to
+  each side of the plane, SolidCraft one wall for each curve, and an Unstitch names the
+  two. Read only as the one seen stands (a new body, the settings `00 01 00 00 01`, both
+  angles, curves of one sketch of its own component, the axis in the sketch's plane);
+  anything else is refused (`revolve-kind`, `revolve-extent`, `revolve-axis`,
+  `profile-sketch`).
+- **ReverseNormal** of a whole surface body → `reverse_normal` with `body` (refused,
+  `reverse-normal`: single faces, a body that is no surface read before it).
+- **Unstitch** of every face of one surface body → `unstitch`: `body`, `faces` a point on
+  each face in the order of the file's selections, `body_names` the bodies by their
+  records in the file's order (SolidCraft names the bodies in the order of the points). A
+  point is the middle of a border of the copy the design keeps of the face alone, the one
+  farthest from the other faces' borders, so that it lies on no other face. Faces of the
+  same tags are told apart only for the two of a revolve to both sides: `3` at the end of
+  the recipe is the one on the sketch normal's side (FORMAT.md "The surface features").
+  Refused (`unstitch`): some faces only, faces that are not stored or not told apart.
+- **Stitch** → `stitch`: `bodies` in the file's order, `tolerance` its parameter,
+  `body_names` the body it makes. **SolidCraft's sewn surface faces as the first of its
+  bodies does** (measured: of two halves, one turned over, the thickened solid lies on the
+  side the first one says, whichever it is), and the file's gives the stored solid's side
+  under the same rule. Refused (`stitch`): another operation than a new body, bodies that
+  are no surfaces read before it, bodies it names and does not use up.
+- **Thicken** → `thicken`: `bodies` the surface bodies its faces are of, `thickness` its
+  parameter with its sign (negative: against the surface's normal, in both), `symmetric`
+  false, the operation `new_body`, `body_names` by its records, so that a Combine finds
+  the body. SolidCraft thickens whole bodies and the file names faces: right only when
+  the faces are all of each body, which is not checked here (the stored solid shows it).
+  Refused (`thicken`): any setting but the one seen.
+- **Not proved by a stored solid**: SolidCraft builds every feature of the design they
+  were read from but three fillets (`docs/fusion/REFUSALS.md` "Not reproduced"), so the
+  component stays its exact solid. What stands for the chain is the fillet `Empalme4`,
+  which SolidCraft builds on the thickened body's edges where the file has them. Whether
+  the check counts a surface body that stays in the design (the sewn one does, as in the
+  file) was not seen for the same reason.
 - **Pipe** → SolidCraft's `pipe` (FORMAT.md "Pipe"): `path_sketch` the sketch of its path,
   `path` the ids of the path's curves in that sketch's tables, in the file's order (each
   found by the curve's number, `crv_primary_id`), `diameter` the SectionSize parameter's

@@ -38,6 +38,12 @@ const SPLINE_CURVE: &str = "F81C561A";
 const EXTRUDE: &str = "DD405BC2";
 const REVOLVE: &str = "E3849A15";
 const PIPE: &str = "73615646";
+const REVERSE_NORMAL: &str = "693D6578";
+const UNSTITCH: &str = "8DA2F4A9";
+const STITCH: &str = "16722593";
+const THICKEN: &str = "BCE0AD0E";
+/// The objects of a Stitch in front of its bodies.
+const STITCH_PARTS: [&str; 2] = ["2E3AC990", "1B3B4C67"];
 /// The object a selection of a sketch curve names: the sketch and the curve's number.
 const SKETCH_CURVE: &str = "E2CEFD18";
 /// The object of a pipe that stands between its distances and its section's sizes.
@@ -164,7 +170,7 @@ const CURVES_NOT_READ: [(&str, &str); 6] = [
 /// (FORMAT.md "Splines", "Ellipses"): the handle of a spline, an axis of an ellipse.
 const HELPER_LINES: [&str; 2] = ["AE42BAB6", "58751243"];
 /// The feature kinds a refusal names (FORMAT.md "Kinds in the feature lists").
-const KINDS: [(&str, &str); 62] = [
+const KINDS: [(&str, &str); 66] = [
     ("54F9ACE8", "component made or placed"),
     ("D7015B81", "BaseFeature"),
     ("8DFDD543", "Joint"),
@@ -199,6 +205,10 @@ const KINDS: [(&str, &str); 62] = [
     ("E8063467", "Shell"),
     ("FCBB1707", "Sweep"),
     (PIPE, "Pipe"),
+    (REVERSE_NORMAL, "ReverseNormal"),
+    (UNSTITCH, "Unstitch"),
+    (STITCH, "Stitch"),
+    (THICKEN, "Thicken"),
     ("99F6967E", "base mesh feature"),
     ("02E8AA49", "JointOrigin"),
     ("D45FD6C4", "Scale"),
@@ -378,6 +388,61 @@ pub enum Feature {
         /// The wall's thickness; none: a solid rod.
         wall: Option<String>,
         operation: &'static str,
+    },
+    /// Whole curves of one sketch turned about a line of its plane into a surface body
+    /// (docs/fusion/FORMAT.md "Revolve", "A surface revolve").
+    SurfaceRevolve {
+        name: String,
+        /// The sketch feature, by its place among the features.
+        sketch: usize,
+        /// The curves by the ids the sketch's tables give them.
+        curves: Vec<String>,
+        /// The axis as a revolve's.
+        origin: [f64; 3],
+        direction: [f64; 3],
+        /// The angle to the side the sketch's normal points to, and the one to the other
+        /// side: expressions.
+        angle: String,
+        second: Option<String>,
+        /// The name of the surface body it makes.
+        body: String,
+    },
+    /// Faces of a surface body cut in two at a plane: the two sides of a revolve by two
+    /// angles, which the file has as a face each.
+    SplitFace {
+        name: String,
+        body: String,
+        /// A point on each face, the component's coordinates in mm.
+        faces: Vec<[f64; 3]>,
+        /// The plane: a point (mm) and two directions in it.
+        plane: [[f64; 3]; 3],
+    },
+    /// Every face of a surface body turned over.
+    ReverseNormal { name: String, body: String },
+    /// A surface body taken apart, each of its faces a body of its own.
+    Unstitch {
+        name: String,
+        body: String,
+        /// A point on each face, the component's coordinates in mm, and the names of the
+        /// bodies they become, in the same order.
+        faces: Vec<[f64; 3]>,
+        made: Vec<String>,
+    },
+    /// Surface bodies sewn into one, which faces as the first of them does.
+    Stitch {
+        name: String,
+        bodies: Vec<String>,
+        /// The tolerance as an expression (a parameter's name or a length).
+        tolerance: String,
+        made: String,
+    },
+    /// A surface body given a thickness: a new solid body.
+    Thicken {
+        name: String,
+        bodies: Vec<String>,
+        /// An expression, a length; negative: against the surface's normal.
+        thickness: String,
+        made: Vec<String>,
     },
     /// A Combine: the tools joined to the target or cut from it.
     Combine {
@@ -584,7 +649,7 @@ impl History {
                 // by place
                 for f in &mut self.features {
                     let places = match f {
-                        Feature::Extrude { sketch, .. } | Feature::Revolve { sketch, .. } | Feature::Pipe { sketch, .. } => std::slice::from_mut(sketch),
+                        Feature::Extrude { sketch, .. } | Feature::Revolve { sketch, .. } | Feature::Pipe { sketch, .. } | Feature::SurfaceRevolve { sketch, .. } => std::slice::from_mut(sketch),
                         Feature::Circular { features, .. } | Feature::Mirror { features, .. } => features.as_mut_slice(),
                         _ => continue,
                     };
@@ -683,6 +748,14 @@ impl History {
                     }
                 }
                 Feature::Revolve { angle, .. } => *angle = swapped(angle),
+                Feature::SurfaceRevolve { angle, second, .. } => {
+                    *angle = swapped(angle);
+                    if let Some(second) = second {
+                        *second = swapped(second);
+                    }
+                }
+                Feature::Stitch { tolerance, .. } => *tolerance = swapped(tolerance),
+                Feature::Thicken { thickness, .. } => *thickness = swapped(thickness),
                 Feature::Pipe { diameter, wall, .. } => {
                     *diameter = swapped(diameter);
                     if let Some(wall) = wall {
@@ -734,7 +807,7 @@ impl History {
                     *angle = swapped(angle);
                 }
                 Feature::Offset { distance, .. } => *distance = swapped(distance),
-                Feature::Combine { .. } | Feature::Base { .. } | Feature::Move { .. } | Feature::Mirror { .. } | Feature::Thread { .. } => {}
+                Feature::Combine { .. } | Feature::Base { .. } | Feature::Move { .. } | Feature::Mirror { .. } | Feature::Thread { .. } | Feature::SplitFace { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } => {}
             }
         }
         let mut first: Vec<(&String, &String)> = new.iter().collect();
@@ -806,6 +879,33 @@ impl History {
                     }
                     feature
                 }
+                // the surface features as SolidCraft saves them
+                Feature::SurfaceRevolve { name, sketch, curves, origin, direction, angle, second, body } => {
+                    let mut feature = json!({
+                        "type": "surface_revolve", "id": id, "name": name, "sketch": first + *sketch as u64, "curves": curves,
+                        "axis": { "type": "line", "origin": origin, "dir": direction }, "angle": angle,
+                        "faced": true, "whole_curves": true, "stays_surface": true, "body_names": [body], "component": component,
+                    });
+                    if let Some(second) = second {
+                        feature["angle2"] = json!(second);
+                    }
+                    feature
+                }
+                Feature::SplitFace { name, body, faces, plane: [o, x, y] } => json!({
+                    "type": "split_face", "id": id, "name": name, "body": body, "faces": faces,
+                    "plane": { "type": "custom", "plane": { "origin": o, "x_dir": x, "y_dir": y } }, "component": component,
+                }),
+                Feature::ReverseNormal { name, body } => json!({ "type": "reverse_normal", "id": id, "name": name, "body": body, "component": component }),
+                Feature::Unstitch { name, body, faces, made } => json!({
+                    "type": "unstitch", "id": id, "name": name, "body": body, "faces": faces, "body_names": made, "component": component,
+                }),
+                Feature::Stitch { name, bodies, tolerance, made } => json!({
+                    "type": "stitch", "id": id, "name": name, "bodies": bodies, "tolerance": tolerance, "body_names": [made], "component": component,
+                }),
+                Feature::Thicken { name, bodies, thickness, made } => json!({
+                    "type": "thicken", "id": id, "name": name, "bodies": bodies, "thickness": thickness, "symmetric": false,
+                    "operation": "new_body", "body_names": made, "component": component,
+                }),
                 // as SolidCraft saves a pipe: the path by the ids of its sketch's curves
                 Feature::Pipe { name, sketch, path, diameter, wall, operation } => {
                     let mut feature = json!({
@@ -2185,6 +2285,194 @@ fn revolve_header(design: &Design, id: u64) -> Option<RevolveHeader> {
     let items = against.iter().chain(&along).all(|i| design.group(*i) == ITEM);
     let acts = acts(design, &mut c);
     (holders && items).then_some(RevolveHeader { operation, settings, against, along, axis, other: first.is_some() || second.is_some(), profiles, acts })
+}
+
+/// The lists of references that stand at the cursor, up to the GUID behind them: each a
+/// count and that many references, none of them null.
+fn lists_at(design: &Design, c: &mut Cursor) -> Option<Vec<Vec<u64>>> {
+    let mut lists = Vec::new();
+    loop {
+        let at = c.d.get(c.p..c.p + 22)?;
+        if at[..4] == 36u32.to_le_bytes() && at[4] > 1 && at[5] == 0 && at[20] == b'-' {
+            return Some(lists);
+        }
+        if lists.len() == 6 {
+            return None;
+        }
+        let n = c.count(1)?;
+        lists.push((0..n).map(|_| design.reference(c)?.id()).collect::<Option<_>>()?);
+    }
+}
+
+/// The cursor behind the lead of a feature of the surface kinds: a zero byte and the
+/// named values.
+fn surface_lead<'a>(design: &Design<'a>, id: u64) -> Option<Cursor<'a>> {
+    let mut c = Cursor { d: design.bytes(id), p: 19 };
+    if c.u8()? != 0 {
+        return None;
+    }
+    match c.u8()? {
+        0 => {}
+        1 => properties(&mut c)?,
+        _ => return None,
+    }
+    Some(c)
+}
+
+/// The holders a ReverseNormal lists (docs/fusion/FORMAT.md "ReverseNormal").
+fn reverse_record(design: &Design, id: u64) -> Option<Vec<u64>> {
+    let mut c = surface_lead(design, id)?;
+    let [holders] = &lists_at(design, &mut c)?[..] else { return None };
+    holders.iter().all(|h| design.group(*h) == PROFILE).then(|| holders.clone())
+}
+
+/// An Unstitch's record (docs/fusion/FORMAT.md "Unstitch"): the body records it made, the
+/// ones it used up, the holders of its faces.
+fn unstitch_record(design: &Design, id: u64) -> Option<(Vec<u64>, Vec<u64>, Vec<u64>)> {
+    let mut c = surface_lead(design, id)?;
+    if c.u8()? != 1 {
+        return None;
+    }
+    let [first, made, used, holders] = &lists_at(design, &mut c)?[..] else { return None };
+    let records = |l: &[u64]| l.iter().all(|r| design.group(*r) == BODY_RECORD);
+    let known = first.is_empty() && records(made) && records(used) && holders.iter().all(|h| design.group(*h) == PROFILE);
+    known.then(|| (made.clone(), used.clone(), holders.clone()))
+}
+
+/// A Stitch's record (docs/fusion/FORMAT.md "Stitch").
+struct StitchRecord {
+    operation: u32,
+    /// The holders of the bodies, in the file's order.
+    holders: Vec<u64>,
+    /// The item of the tolerance.
+    tolerance: Option<u64>,
+    made: Vec<u64>,
+    used: Vec<u64>,
+}
+
+fn stitch_record(design: &Design, id: u64) -> Option<StitchRecord> {
+    let mut c = surface_lead(design, id)?;
+    let operation = c.u32()?;
+    if c.take(5)? != [0; 5] || c.u32()? != 1 {
+        return None;
+    }
+    let first = design.reference(&mut c)?.id()?;
+    c.take(8)?;
+    let second = design.reference(&mut c)?.id()?;
+    if [design.group(first), design.group(second)] != STITCH_PARTS {
+        return None;
+    }
+    let n = c.count(11)?;
+    let holders: Vec<u64> = (0..n).map(|_| design.reference(&mut c)?.id()).collect::<Option<_>>()?;
+    let tolerance = design.reference(&mut c)?.id();
+    let [first, made, used, last] = &lists_at(design, &mut c)?[..] else { return None };
+    let records = |l: &[u64]| l.iter().all(|r| design.group(*r) == BODY_RECORD);
+    let known = first.is_empty() && last.is_empty() && records(made) && records(used) && holders.iter().all(|h| design.group(*h) == PROFILE) && tolerance.is_none_or(|t| design.group(t) == ITEM);
+    known.then(|| StitchRecord { operation, holders, tolerance, made: made.clone(), used: used.clone() })
+}
+
+/// A Thicken's record (docs/fusion/FORMAT.md "Thicken").
+struct ThickenRecord {
+    /// The byte in front of the operation and the two behind the holders: `00` and `00 01`
+    /// in the one seen.
+    lead: u8,
+    flags: [u8; 2],
+    operation: u32,
+    /// The holders of its faces.
+    holders: Vec<u64>,
+    /// The item of the thickness.
+    thickness: Option<u64>,
+    made: Vec<u64>,
+}
+
+fn thicken_record(design: &Design, id: u64) -> Option<ThickenRecord> {
+    let mut c = surface_lead(design, id)?;
+    let (lead, operation) = (c.u8()?, c.u32()?);
+    let n = c.count(11)?;
+    let holders: Vec<u64> = (0..n).map(|_| design.reference(&mut c)?.id()).collect::<Option<_>>()?;
+    let flags = [c.u8()?, c.u8()?];
+    let thickness = design.reference(&mut c)?.id();
+    let [first, made, used, last] = &lists_at(design, &mut c)?[..] else { return None };
+    let known = first.is_empty() && used.is_empty() && last.is_empty() && made.iter().all(|r| design.group(*r) == BODY_RECORD) && holders.iter().all(|h| design.group(*h) == PROFILE) && thickness.is_none_or(|t| design.group(t) == ITEM);
+    known.then(|| ThickenRecord { lead, flags, operation, holders, thickness, made: made.clone() })
+}
+
+/// A point on each of the faces the selections `selections` name, mm: of the copy the
+/// design keeps of each face alone, the middle of the border that lies farthest from the
+/// borders of the other faces, so that it is on no face but its own (docs/fusion/FORMAT.md
+/// "Unstitch"); else (what, the sentence's end). `sides`: the body is a revolve's to both
+/// sides of the plane through this point with this normal; its two faces carry the same
+/// tags, and the last entry of a face's recipe says which it is, `3` the one on the
+/// normal's side and `-3` the other.
+fn surface_face_points(design: &Design, shared: &Shared, selections: &[u64], sides: Option<([f64; 3], [f64; 3])>) -> Result<Vec<[f64; 3]>, (&'static str, &'static str)> {
+    let stored = shared.stored.get_or_init(|| (shared.faces)());
+    let alike = |a: &Vec<[f64; 3]>, b: &Vec<[f64; 3]>| a.len() == b.len() && a.iter().all(|p| b.iter().any(|q| (0..3).all(|k| (p[k] - q[k]).abs() < 1e-3)));
+    let mut picks: Vec<(Tags, Tags, Vec<&Vec<[f64; 3]>>)> = Vec::with_capacity(selections.len());
+    for s in selections {
+        let [recipe] = design.refs_of(*s, RECIPE)[..] else {
+            return Err(("face not read", "names a face whose recipe is not found"));
+        };
+        let d = design.bytes(recipe);
+        let entries = structure::header(d, recipe).and_then(|(_, p)| recipe_entries(d, p)).filter(|(e, name)| name == "bounded_face_recipe_data" && e.first().is_some_and(|f| !f.is_empty()));
+        let Some((entries, _)) = entries else {
+            return Err(("face not read", "names a face whose recipe is not read"));
+        };
+        let tags = &entries[0];
+        let same = |own: &[(String, Vec<i32>)]| own.len() == tags.len() && tags.iter().all(|t| own.contains(t));
+        // the copies kept of the face alone, each place once
+        let mut kept: Vec<&Vec<[f64; 3]>> = Vec::new();
+        for borders in stored.iter().filter(|f| same(&f.face.tags)).filter_map(|f| f.borders.as_ref()).filter(|b| !b.is_empty()) {
+            if !kept.iter().any(|k| alike(k, borders)) {
+                kept.push(borders);
+            }
+        }
+        if kept.is_empty() {
+            return Err(("face not stored", "names a face the design keeps no copy of alone"));
+        }
+        let last = entries.last().cloned().unwrap_or_default();
+        picks.push((entries[0].clone(), last, kept));
+    }
+    let mut borders: Vec<&Vec<[f64; 3]>> = Vec::with_capacity(picks.len());
+    if picks.iter().all(|p| p.2.len() == 1) {
+        borders.extend(picks.iter().map(|p| p.2[0]));
+    } else {
+        // the two faces of a revolve to both sides
+        let end = |p: &(Tags, Tags, Vec<&Vec<[f64; 3]>>)| match &p.1[..] {
+            [(text, _)] if text == "3" => Some(true),
+            [(text, _)] if text == "-3" => Some(false),
+            _ => None,
+        };
+        let (Some((origin, normal)), [first, second]) = (sides, &picks[..]) else {
+            return Err(("several copies of the face", "names a face the design keeps several copies of that differ"));
+        };
+        let (Some(a), Some(b)) = (end(first), end(second)) else {
+            return Err(("faces not told apart", "names faces of the same tags that their recipes do not tell apart"));
+        };
+        if a == b || first.0 != second.0 || first.2.len() != 2 {
+            return Err(("faces not told apart", "names faces of the same tags that their recipes do not tell apart"));
+        }
+        let side = |b: &Vec<[f64; 3]>| b.iter().map(|p| (0..3).map(|k| (p[k] - origin[k]) * normal[k]).sum::<f64>()).sum::<f64>() / b.len() as f64;
+        let (x, y) = (first.2[0], first.2[1]);
+        if side(x).abs() < 1e-6 || side(y).abs() < 1e-6 || (side(x) > 0.0) == (side(y) > 0.0) {
+            return Err(("faces not told apart", "names faces that do not lie one to each side of the sketch"));
+        }
+        let (on, off) = if side(x) > 0.0 { (x, y) } else { (y, x) };
+        borders.extend([if a { on } else { off }, if b { on } else { off }]);
+    }
+    let apart = |p: &[f64; 3], q: &[f64; 3]| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>();
+    let mut out = Vec::with_capacity(borders.len());
+    for (k, own) in borders.iter().enumerate() {
+        let others: Vec<&[f64; 3]> = borders.iter().enumerate().filter(|(o, _)| *o != k).flat_map(|(_, b)| b.iter()).collect();
+        let far = |p: &&[f64; 3]| others.iter().map(|q| apart(p, q)).fold(f64::INFINITY, f64::min);
+        let Some(best) = own.iter().max_by(|a, b| far(a).total_cmp(&far(b))) else {
+            return Err(("face not stored", "names a face without a border"));
+        };
+        if far(&best) < 1e-6 {
+            return Err(("faces not told apart", "names faces that no border tells apart"));
+        }
+        out.push(best.map(num));
+    }
+    Ok(out)
 }
 
 /// A pipe's header (docs/fusion/FORMAT.md "Pipe"): what stands in front of its bodies.
@@ -5440,7 +5728,7 @@ fn read_past(meta_stream: &[u8], bulk: &[u8], faces: &dyn Fn() -> Vec<StoredFace
 /// a hole, a Combine, a Move, a Mirror, a rectangular or circular pattern, a thread, an
 /// OffsetFaces or a base feature.
 fn is_read(group: &str) -> bool {
-    [SKETCH_FEATURE, EXTRUDE, REVOLVE, PIPE, BOX, CYLINDER, FILLET, CHAMFER, HOLE, COMBINE, BASE_FEATURE, DERIVED, MOVE, MIRROR, PATTERN, CIRCULAR, THREAD, OFFSET_FACES].contains(&group)
+    [SKETCH_FEATURE, EXTRUDE, REVOLVE, PIPE, REVERSE_NORMAL, UNSTITCH, STITCH, THICKEN, BOX, CYLINDER, FILLET, CHAMFER, HOLE, COMBINE, BASE_FEATURE, DERIVED, MOVE, MIRROR, PATTERN, CIRCULAR, THREAD, OFFSET_FACES].contains(&group)
 }
 
 /// Whether the class `group` is a base feature's: a plain one or a derived one.
@@ -5681,6 +5969,12 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     // (the revolve, its angle)
     let mut angles: Vec<(usize, &Parameter)> = Vec::new();
     let mut pipes: Vec<(usize, &Parameter, Option<&Parameter>)> = Vec::new();
+    // the sizes of the surface features: the feature's place, which of its sizes, the parameter
+    let mut surface_sizes: Vec<(usize, usize, &Parameter)> = Vec::new();
+    // the body records of the surface bodies that stand
+    let mut surfaces: BTreeSet<u64> = BTreeSet::new();
+    // those a revolve turned to both sides of its sketch: a point of the sketch's plane and its normal
+    let mut two_sided: HashMap<u64, ([f64; 3], [f64; 3])> = HashMap::new();
     // the boxes and cylinders, and the offsets of boxes that are a plain zero
     let mut primitives: Vec<Standing> = Vec::new();
     let mut zero_offsets = 0;
@@ -5707,7 +6001,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     // the body records each feature made, when a Combine, a Move, a Mirror or a pattern has
     // to find bodies
     let mut records: HashMap<u64, Vec<u64>> = HashMap::new();
-    if list.iter().any(|f| matches!(design.group(*f), COMBINE | MOVE | MIRROR | PATTERN | CIRCULAR)) {
+    if list.iter().any(|f| matches!(design.group(*f), COMBINE | MOVE | MIRROR | PATTERN | CIRCULAR | REVERSE_NORMAL | UNSTITCH | STITCH | THICKEN)) {
         for r in design.of(BODY_RECORD) {
             if let Some((_, maker, _)) = body_record(design, r) {
                 records.entry(maker).or_default().push(r);
@@ -6527,6 +6821,134 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             });
             continue;
         }
+        if design.group(f) == REVERSE_NORMAL {
+            let me = |what: &str| format!("the ReverseNormal {} (object {f}) {what}", named(d, "ReverseNormal", place));
+            let no = |what: &str, why: &str| Err(refusal("reverse-normal", what, me(why)));
+            let Some(holders) = reverse_record(design, f).filter(|_| design.class_version(f) == 0) else {
+                return no("record not read", "has a record that is not read");
+            };
+            let [holder] = holders[..] else {
+                return no("several selections", "names several things");
+            };
+            let Some(record) = held_body(design, holder) else {
+                return no("of faces", "turns single faces over, or a body that is not found");
+            };
+            if !surfaces.contains(&record) {
+                return no("body not read", "names a body that is no surface read before it");
+            }
+            out.features.push(Feature::ReverseNormal { name: unique(named(d, "ReverseNormal", place)), body: format!("Body {record}") });
+            continue;
+        }
+        if design.group(f) == UNSTITCH {
+            let me = |what: &str| format!("the Unstitch {} (object {f}) {what}", named(d, "Unstitch", place));
+            let no = |what: &str, why: &str| Err(refusal("unstitch", what, me(why)));
+            let Some((made, used, holders)) = unstitch_record(design, f).filter(|_| design.class_version(f) == 0) else {
+                return no("record not read", "has a record that is not read");
+            };
+            let ([record], [holder]) = (&used[..], &holders[..]) else {
+                return no("several bodies", "takes several bodies apart, or none");
+            };
+            if !surfaces.contains(record) {
+                return no("body not read", "names a body that is no surface read before it");
+            }
+            let Some(picked) = listed(design, *holder).filter(|l| !l.is_empty() && l.iter().all(|s| design.group(*s) == FACES_PROFILE && design.refs_of(*s, BODY_RECORD) == [*record])) else {
+                return no("faces not read", "names faces that are not read, or of another body");
+            };
+            // each face a body of its own, in the order of the faces (not proved: FORMAT.md)
+            if made.len() != picked.len() {
+                return no("some faces only", "takes some faces out and leaves others together");
+            }
+            let faces = surface_face_points(design, shared, &picked, two_sided.get(record).copied()).map_err(|(what, why)| refusal("unstitch", what, me(why)))?;
+            surfaces.remove(record);
+            surfaces.extend(made.iter().copied());
+            out.features.push(Feature::Unstitch { name: unique(named(d, "Unstitch", place)), body: format!("Body {record}"), faces, made: made.iter().map(|r| format!("Body {r}")).collect() });
+            continue;
+        }
+        if design.group(f) == STITCH {
+            let me = |what: &str| format!("the Stitch {} (object {f}) {what}", named(d, "Stitch", place));
+            let no = |what: &str, why: &str| Err(refusal("stitch", what, me(why)));
+            let Some(record) = stitch_record(design, f).filter(|_| design.class_version(f) == 0) else {
+                return no("record not read", "has a record that is not read");
+            };
+            let [made] = record.made[..] else {
+                return no("several bodies made", "makes several bodies, or none");
+            };
+            if record.operation != 4 {
+                return no("no new body", "has an operation that is not a new body");
+            }
+            let held: Option<Vec<u64>> = record.holders.iter().map(|h| held_body(design, *h)).collect();
+            let Some(held) = held.filter(|h| h.len() > 1 && h.iter().all(|r| surfaces.contains(r))) else {
+                return no("bodies not read", "names bodies that are no surfaces read before it");
+            };
+            let mut all = held.clone();
+            all.sort_unstable();
+            all.dedup();
+            let mut used = record.used.clone();
+            used.sort_unstable();
+            if all.len() != held.len() || all != used {
+                return no("bodies left", "does not use up exactly the bodies it names");
+            }
+            let Some(tolerance) = record.tolerance.and_then(|i| by_item.get(&i).copied()).filter(|p| p.role == "StitchingTolerence" && p.value.is_finite() && p.value > 0.0) else {
+                return no("tolerance not read", "has a tolerance that is not read");
+            };
+            if !wanted.iter().any(|w| std::ptr::eq(*w, tolerance)) {
+                wanted.push(tolerance);
+            }
+            for r in &held {
+                surfaces.remove(r);
+            }
+            surfaces.insert(made);
+            surface_sizes.push((out.features.len(), 0, tolerance));
+            out.features.push(Feature::Stitch { name: unique(named(d, "Stitch", place)), bodies: held.iter().map(|r| format!("Body {r}")).collect(), tolerance: String::new(), made: format!("Body {made}") });
+            continue;
+        }
+        if design.group(f) == THICKEN {
+            let me = |what: &str| format!("the Thicken {} (object {f}) {what}", named(d, "Thicken", place));
+            let no = |what: &str, why: &str| Err(refusal("thicken", what, me(why)));
+            let Some(record) = thicken_record(design, f).filter(|_| design.class_version(f) == 1) else {
+                return no("record not read", "has a record that is not read");
+            };
+            // what the one seen has: a new body to one side
+            if record.operation != 4 || record.lead != 0 || record.flags != [0, 1] {
+                return no("a setting not known", "has a setting that is not understood");
+            }
+            let mut bodies: Vec<u64> = Vec::new();
+            for holder in &record.holders {
+                let Some(picked) = listed(design, *holder).filter(|l| !l.is_empty() && l.iter().all(|s| design.group(*s) == FACES_PROFILE)) else {
+                    return no("faces not read", "names faces that are not read");
+                };
+                for s in picked {
+                    let [body] = design.refs_of(s, BODY_RECORD)[..] else {
+                        return no("faces not read", "names a face whose body is not found");
+                    };
+                    if !bodies.contains(&body) {
+                        bodies.push(body);
+                    }
+                }
+            }
+            // SolidCraft thickens whole bodies: right only when the faces are all of each body
+            if bodies.is_empty() || !bodies.iter().all(|r| surfaces.contains(r)) {
+                return no("bodies not read", "names faces of a body that is no surface read before it");
+            }
+            let Some(thickness) = record.thickness.and_then(|i| by_item.get(&i).copied()).filter(|p| p.role == "Thickness" && p.value.is_finite() && p.value.abs() * MM > 1e-7) else {
+                return no("thickness not read", "has a thickness that is not read");
+            };
+            if record.made.is_empty() {
+                return no("no body made", "makes no body");
+            }
+            if !wanted.iter().any(|w| std::ptr::eq(*w, thickness)) {
+                wanted.push(thickness);
+            }
+            makers.insert(f, out.features.len());
+            surface_sizes.push((out.features.len(), 0, thickness));
+            out.features.push(Feature::Thicken {
+                name: unique(named(d, "Thicken", place)),
+                bodies: bodies.iter().map(|r| format!("Body {r}")).collect(),
+                thickness: String::new(),
+                made: record.made.iter().map(|r| format!("Body {r}")).collect(),
+            });
+            continue;
+        }
         if design.group(f) == PIPE {
             let me = |what: &str| format!("the pipe {} (object {f}) {what}", named(d, "Pipe", place));
             let no = |code: &'static str, what: &str, why: &str| Err(refusal(code, what, me(why)));
@@ -6611,7 +7033,97 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             // a surface: single sketch curves turned, the third setting 0 (FORMAT.md "Revolve")
             let curves = header.profiles.iter().any(|h| !design.refs_of(*h, PLANE_SELECTION).is_empty());
             if curves && matches!(header.settings[..], [_, _, 0, _, _]) {
-                return Err(refusal("revolve-kind", "a surface", me("makes a surface: it turns single sketch curves, which bound no region")));
+                let no = |code: &'static str, what: &str, why: &str| Err(refusal(code, what, me(why)));
+                // what the one seen has: a new body, an angle to each side
+                if header.operation != 4 || header.other || header.settings[..] != [0, 1, 0, 0, 1] {
+                    return no("revolve-kind", "a surface of a setting not known", "makes a surface and has a setting that is not understood");
+                }
+                let side = |item: Option<u64>, role: &str| item.and_then(|i| by_item.get(&i).copied()).filter(|p| p.role == role && p.value.is_finite() && p.value > 1e-9);
+                let (Some(along), Some(against)) = (side(header.along, "AlongAngle"), side(header.against, "AgainstAngle")) else {
+                    return no("revolve-extent", "angle not read", "makes a surface and has angles that are not read");
+                };
+                if along.value + against.value > TAU + 1e-9 {
+                    return no("revolve-extent", "no angle", "has more than a full turn");
+                }
+                let Some(axis) = header.axis else {
+                    return no("revolve-axis", "no axis", "has no axis");
+                };
+                let (mut start, mut vector) = axis_line(design, axis).map_err(|(what, why)| refusal("revolve-axis", what, me(why)))?;
+                if let Some(t) = transform(design, axis) {
+                    (start, vector) = (carried(&t, start), turned(&t, vector));
+                }
+                let length = dot(vector, vector).sqrt();
+                if length * MM < 1e-7 {
+                    return no("revolve-axis", "axis without length", "has an axis without length");
+                }
+                let direction = vector.map(|c| c / length);
+                let mut found: Vec<(u64, u64)> = Vec::new();
+                for holder in &header.profiles {
+                    if transform(design, *holder).is_some_and(|t| !alike(&t, &IDENTITY)) {
+                        return no("profile-sketch", "of another component", "turns curves of another component into a surface");
+                    }
+                    for s in listed(design, *holder).unwrap_or_default() {
+                        match selected_curve(design, s).filter(|_| design.group(s) == PLANE_SELECTION) {
+                            Some(curve) => found.push(curve),
+                            None => return no("profile-sketch", "curves not read", "makes a surface of curves that are not read"),
+                        }
+                    }
+                }
+                let Some(&(object, _)) = found.first() else {
+                    return no("profile-sketch", "no profile", "has no profile of sketch curves");
+                };
+                if found.iter().any(|x| x.0 != object) {
+                    return no("profile-sketch", "of several sketches", "has a profile of several sketches");
+                }
+                let Some(sketch) = sketches.get(&object) else {
+                    let (what, why) = sketch_missing(design, shared, component, object);
+                    return no("profile-sketch", what, &format!("has a profile of the sketch {object}, which {why}"));
+                };
+                let from = [0, 1, 2].map(|k| start[k] * MM - sketch.origin[k]);
+                if dot(direction, sketch.normal).abs() > 1e-7 || dot(from, sketch.normal).abs() > 1e-6 {
+                    return no("revolve-axis", "not in the sketch's plane", "has an axis that does not lie in its sketch's plane");
+                }
+                let [record] = records.get(&f).map(Vec::as_slice).unwrap_or_default()[..] else {
+                    return no("revolve-kind", "a surface of several bodies", "makes a surface of no body or of several");
+                };
+                let plane = match &out.features[sketch.place] {
+                    Feature::Sketch { plane: Some(plane), .. } => *plane,
+                    _ => [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                };
+                // a point on each wall, half the first angle from the sketch: the file has a
+                // face to each side of the sketch's plane, SolidCraft one wall for each curve
+                let (mut ids, mut walls) = (Vec::new(), Vec::new());
+                for (_, number) in &found {
+                    let Some(at) = sketch.curves.iter().position(|c| c.primary == Some(*number)) else {
+                        return no("profile-sketch", "curve not found", &format!("has a profile whose curve {number} its sketch does not hold"));
+                    };
+                    ids.push(curve_id(&sketch.curves, at));
+                    let p = sketch.curves[at].piece.at(0.5);
+                    let p = [0, 1, 2].map(|k| plane[0][k] + p[0] * plane[1][k] + p[1] * plane[2][k]);
+                    let r = [0, 1, 2].map(|k| p[k] - start[k] * MM);
+                    let (along_axis, turn) = (dot(direction, r), cross(direction, r));
+                    if dot(turn, turn).sqrt() < 1e-6 {
+                        return no("revolve-kind", "a curve that meets the axis in its middle", "turns a curve whose middle lies on the axis");
+                    }
+                    let half = along.value / 2.0 * dot(turn, sketch.normal).signum();
+                    walls.push([0, 1, 2].map(|k| num(start[k] * MM + r[k] * half.cos() + turn[k] * half.sin() + direction[k] * along_axis * (1.0 - half.cos()))));
+                }
+                for p in [along, against] {
+                    if !wanted.iter().any(|w| std::ptr::eq(*w, p)) {
+                        wanted.push(p);
+                    }
+                }
+                let name = unique(named(d, "Revolve", place));
+                let body = format!("Body {record}");
+                surface_sizes.extend([(out.features.len(), 0, along), (out.features.len(), 1, against)]);
+                out.features.push(Feature::SurfaceRevolve {
+                    name: name.clone(), sketch: sketch.place, curves: ids, origin: start.map(|c| num(c * MM)), direction: direction.map(num),
+                    angle: String::new(), second: None, body: body.clone(),
+                });
+                out.features.push(Feature::SplitFace { name: unique(format!("{name} (sides)")), body, faces: walls, plane });
+                surfaces.insert(record);
+                two_sided.insert(record, (sketch.origin, sketch.normal));
+                continue;
             }
             if header.against.is_some() {
                 return Err(refusal("revolve-extent", "two angles", me("has an angle to each side")));
@@ -6970,7 +7482,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     }
     // reading on past a refusal: the feature stepped over may be the extrude
     let stepped = past.is_some_and(|p| !p.skip.is_empty() || !others.is_empty());
-    if !stepped && !out.features.iter().any(|f| matches!(f, Feature::Extrude { .. } | Feature::Revolve { .. } | Feature::Pipe { .. } | Feature::Primitive { .. } | Feature::Base { .. })) {
+    if !stepped && !out.features.iter().any(|f| matches!(f, Feature::Extrude { .. } | Feature::Revolve { .. } | Feature::Pipe { .. } | Feature::Thicken { .. } | Feature::Primitive { .. } | Feature::Base { .. })) {
         return Err(refusal("no-extrude", "", "the timeline holds no extrude".into()));
     }
     // in front the user parameters its parameters name, and those these name
@@ -7003,7 +7515,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             Feature::Extrude { distance, .. } => *distance = length,
             Feature::Fillet { radius, .. } => *radius = length,
             Feature::Chamfer { distance, .. } => *distance = length,
-            Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Pipe { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Move { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::Thread { .. } => {}
+            Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Pipe { .. } | Feature::SurfaceRevolve { .. } | Feature::SplitFace { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Thicken { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Move { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::Thread { .. } => {}
         }
     }
     // with its sign: both programs count along the outward normal
@@ -7020,6 +7532,16 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             "distance2" => more.second = Some(value),
             "taper" => more.taper = Some(value),
             _ => more.second_taper = Some(value),
+        }
+    }
+    for (k, which, p) in surface_sizes {
+        let value = if written.contains(p.name.as_str()) { p.name.clone() } else { value_of(p).0 };
+        match (&mut out.features[k], which) {
+            (Feature::SurfaceRevolve { angle, .. }, 0) => *angle = value,
+            (Feature::SurfaceRevolve { second, .. }, _) => *second = Some(value),
+            (Feature::Stitch { tolerance, .. }, _) => *tolerance = value,
+            (Feature::Thicken { thickness, .. }, _) => *thickness = value,
+            _ => {}
         }
     }
     for (k, size, thickness) in pipes {
@@ -8598,6 +9120,100 @@ mod tests {
         h.params = vec![json!({ "name": "d16", "expr": "14 mm", "unit": "mm" }), json!({ "name": "d17", "expr": "3.5 mm", "unit": "mm" })];
         h.distinct(&mut ["d17".to_string()].into());
         assert!(matches!(&h.features[0], Feature::Pipe { diameter, wall, .. } if diameter == "d16" && wall.as_deref() == Some("d17_2")));
+    }
+
+    /// The features of a surface chain as the one design seen has them (FORMAT.md
+    /// "ReverseNormal", "Unstitch", "Stitch", "Thicken"): a ReverseNormal 10 of the holder
+    /// 20, an Unstitch 11 of the record 30 into 31 and 32 by the faces of the holder 21, a
+    /// Stitch 12 of the holders 22 and 23 into 33 with the tolerance 40, a Thicken 13 of
+    /// the faces of the holder 24 into 34 with the thickness 41.
+    fn surface_streams() -> (Vec<u8>, Vec<u8>) {
+        use crate::structure::tests::{plain, s16, streams};
+        let v = 8;
+        let lead = || [vec![0u8, 1], 0u32.to_le_bytes().to_vec()].concat();
+        let list = |ids: &[u64]| {
+            let mut out = (ids.len() as u32).to_le_bytes().to_vec();
+            ids.iter().for_each(|id| out.extend(plain(*id, v)));
+            out
+        };
+        let end = || [s16("00000000-0000-0000-0000-000000000000"), vec![0; 3]].concat();
+        let reverse = [lead(), list(&[20]), end()].concat();
+        let unstitch = [lead(), vec![1], list(&[]), list(&[31, 32]), list(&[30]), list(&[21]), end()].concat();
+        let stitch = [
+            lead(), 4u32.to_le_bytes().to_vec(), vec![0; 5], 1u32.to_le_bytes().to_vec(), plain(50, v), 315u64.to_le_bytes().to_vec(), plain(51, v),
+            list(&[22, 23]), plain(40, v), list(&[]), list(&[33]), list(&[31, 32]), list(&[]), end(),
+        ]
+        .concat();
+        let thicken = [lead(), vec![0], 4u32.to_le_bytes().to_vec(), list(&[24]), vec![0, 1], plain(41, v), list(&[]), list(&[34]), list(&[]), list(&[]), end()].concat();
+        let class = |group: &str| format!("{group}-0000-0000-0000-000000000000");
+        let names = [REVERSE_NORMAL, UNSTITCH, STITCH, THICKEN, PROFILE, BODY_RECORD, ITEM, STITCH_PARTS[0], STITCH_PARTS[1]].map(class);
+        let mut objects = vec![(names[0].as_str(), 10, "", reverse), (names[1].as_str(), 11, "", unstitch), (names[2].as_str(), 12, "", stitch), (names[3].as_str(), 13, "", thicken)];
+        objects.extend((20..25).map(|id| (names[4].as_str(), id, "", vec![0, 0])));
+        objects.extend((30..35).map(|id| (names[5].as_str(), id, "", vec![0, 0])));
+        objects.extend((40..42).map(|id| (names[6].as_str(), id, "", vec![0, 0])));
+        objects.push((names[7].as_str(), 50, "", vec![0, 0]));
+        objects.push((names[8].as_str(), 51, "", vec![0, 0]));
+        streams(v, &objects, &[])
+    }
+
+    #[test]
+    fn the_surface_features_give_their_bodies_their_holders_and_their_sizes() {
+        let (meta, bulk) = surface_streams();
+        let meta = structure::meta(&meta).unwrap();
+        let design = Design::new(&meta, &bulk).unwrap();
+        assert_eq!(reverse_record(&design, 10), Some(vec![20]));
+        assert_eq!(unstitch_record(&design, 11), Some((vec![31, 32], vec![30], vec![21])));
+        let s = stitch_record(&design, 12).unwrap();
+        assert_eq!((s.operation, s.holders, s.tolerance, s.made, s.used), (4, vec![22, 23], Some(40), vec![33], vec![31, 32]));
+        let t = thicken_record(&design, 13).unwrap();
+        assert_eq!((t.lead, t.flags, t.operation, t.holders, t.thickness, t.made), (0, [0, 1], 4, vec![24], Some(41), vec![34]));
+        // one is not read as another
+        assert!(reverse_record(&design, 11).is_none() && unstitch_record(&design, 10).is_none());
+        assert!(stitch_record(&design, 13).is_none() && thicken_record(&design, 12).is_none());
+    }
+
+    #[test]
+    fn the_surface_features_are_written_as_solidcraft_saves_them() {
+        let h = History {
+            features: vec![
+                Feature::SurfaceRevolve { name: "Revolve1".into(), sketch: 1, curves: vec!["s1".into()], origin: [0.0, 1.75, 0.0], direction: [0.0, 1.0, 0.0], angle: "d20".into(), second: Some("d21".into()), body: "Body 30".into() },
+                Feature::SplitFace { name: "Revolve1 (sides)".into(), body: "Body 30".into(), faces: vec![[1.0, 2.0, 3.0]], plane: [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] },
+                Feature::ReverseNormal { name: "ReverseNormal1".into(), body: "Body 30".into() },
+                Feature::Unstitch { name: "Unstitch1".into(), body: "Body 30".into(), faces: vec![[1.0, 2.0, 3.0], [1.0, 2.0, -3.0]], made: vec!["Body 31".into(), "Body 32".into()] },
+                Feature::Stitch { name: "Stitch1".into(), bodies: vec!["Body 31".into(), "Body 32".into()], tolerance: "d22".into(), made: "Body 33".into() },
+                Feature::Thicken { name: "Thicken1".into(), bodies: vec!["Body 33".into()], thickness: "-2 mm".into(), made: vec!["Body 34".into()] },
+            ],
+            ..History::default()
+        };
+        let written = h.written(10, 2);
+        assert_eq!(
+            written[0],
+            json!({
+                "type": "surface_revolve", "id": 10, "name": "Revolve1", "sketch": 11, "curves": ["s1"],
+                "axis": { "type": "line", "origin": [0.0, 1.75, 0.0], "dir": [0.0, 1.0, 0.0] }, "angle": "d20", "angle2": "d21",
+                "faced": true, "whole_curves": true, "stays_surface": true, "body_names": ["Body 30"], "component": 2,
+            })
+        );
+        assert_eq!(
+            written[1],
+            json!({
+                "type": "split_face", "id": 11, "name": "Revolve1 (sides)", "body": "Body 30", "faces": [[1.0, 2.0, 3.0]],
+                "plane": { "type": "custom", "plane": { "origin": [0.0, 0.0, 0.0], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0] } }, "component": 2,
+            })
+        );
+        assert_eq!(written[2], json!({ "type": "reverse_normal", "id": 12, "name": "ReverseNormal1", "body": "Body 30", "component": 2 }));
+        assert_eq!(
+            written[3],
+            json!({ "type": "unstitch", "id": 13, "name": "Unstitch1", "body": "Body 30", "faces": [[1.0, 2.0, 3.0], [1.0, 2.0, -3.0]], "body_names": ["Body 31", "Body 32"], "component": 2 })
+        );
+        assert_eq!(
+            written[4],
+            json!({ "type": "stitch", "id": 14, "name": "Stitch1", "bodies": ["Body 31", "Body 32"], "tolerance": "d22", "body_names": ["Body 33"], "component": 2 })
+        );
+        assert_eq!(
+            written[5],
+            json!({ "type": "thicken", "id": 15, "name": "Thicken1", "bodies": ["Body 33"], "thickness": "-2 mm", "symmetric": false, "operation": "new_body", "body_names": ["Body 34"], "component": 2 })
+        );
     }
 
     #[test]

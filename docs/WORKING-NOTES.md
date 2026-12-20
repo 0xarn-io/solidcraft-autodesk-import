@@ -351,7 +351,18 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   - It refuses ("SMLib loft: SMLib failed (status 1001)") two rectangles whose planes stand at a
     right angle (`holder1.ipt`).
 - Closed surface results (a full Surface Revolve, closed Surface Sweep, Loft, ...) stay surface
-  bodies ("Stitch it into a solid first"); the importer writes none of these commands.
+  bodies ("Stitch it into a solid first").
+- Surface features, as the Fusion importer writes them (`surface_revolve`, `split_face`,
+  `reverse_normal`, `unstitch`, `stitch`, `thicken`):
+  - `surface.revolve` with `angle` and `angle2` makes one face for each curve, across the
+    sketch's plane; `solid.split_face` with a plane cuts it into the two sides.
+  - `surface.unstitch` refuses a body of one face ("nothing to unstitch"). With `faces` and
+    `body_names` the bodies get the names in the order of the points.
+  - `surface.stitch` gives the sewn body the facing of the first of `bodies`: with one of
+    two halves turned over, `surface.thicken` by a negative thickness lies on the side
+    the first one says.
+  - A design document's features are `{"type": "stitch", "bodies", "tolerance",
+    "body_names"}` and so on, under the commands' own parameter names.
 - A fillet or chamfer along an edge whose face narrows to a point at the edge's end (another
   edge of that face meets it there tangentially, or the face ends there) is refused as "larger
   than the faces beside its edges allow" at the radius Fusion built it with; no way of naming

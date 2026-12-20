@@ -97,6 +97,15 @@ them, and whether our reading is right was not looked at; they are not ready for
   their faces' surfaces by more than N mm" 12 / 10, "healed SMLib's check failures: N curve
   pieces of no length cut out" 3 / 3, "needs repair before it can be modelled" 2 / 2.
 
+- Outside the corpus, `private-a.f3d` (on 0.68.0, read from the bytes, no design of our own):
+  a fillet of 27 mm between a pipe of 14 mm and the flat end of a disc of radius 21 mm it
+  stands on ("a contact line leaves the face it rolls on; it builds at a radius of 6.13
+  mm"); a fillet of 1 mm on 18 edges of a thickened surface of revolution, two of its
+  corners rounded with 13.5 mm before ("Fillet Surface Computation Failure: Fillet Face
+  Creation Error"; also alone, without the first); a fillet of 5 mm after the two are
+  joined ("no corner where its rounds meet could be built at this size"; not tried with
+  the other two built). `overflow` `keep_edges` and `tangent_chain` false change none.
+
 ## Looked at and ours
 
 - "the ball is as wide as a face it rolls on, so its centre stays put and the round cannot
