@@ -580,6 +580,7 @@ the first group; the classes are of the modules `Fusion`, `MSketch` and `Geometr
 | an extrude's profile | `2CA5A1CD` → selection `4BD53E5A` → pieces `0D57BD2F`; `5662F619` (a profile that is not sketch curves) | |
 | record of a body a feature makes | `D26351F0` | |
 | pipe | `73615646`; the object a selection of a sketch curve names `E2CEFD18` | |
+| ReverseNormal, Unstitch, Stitch, Thicken | `693D6578`, `8DA2F4A9`, `16722593`, `BCE0AD0E` | |
 | box, cylinder | `F193B033`, `6AA4C36C`; their definitions `CAA90BED`, `92112554` | |
 | fillet | `A07D5F17` | |
 | a fillet's edge set | `4A557CE2` → holder `2CA5A1CD` → one selection `5662F619` for each edge | |
@@ -2053,7 +2054,9 @@ tool/`), the four of `Design 10 v1.f3d` and object 267 of `Design 18 v1.f3d`
   `2319971D`, a spline), and the body its record `D26351F0` (1046) names, 1042, is one of
   the bodies its blob stores that are not closed. Both angle items are set, AlongAngle and
   AgainstAngle 50° each, with the fifth setting 1: equal angles, so the sample does not
-  show which side AgainstAngle turns to. The two revolves of the corpus with `00 01 00 00
+  show which side AgainstAngle turns to. **The surface has a face to each side of the
+  sketch's plane**: the Unstitch behind it names two faces of that body and makes two
+  bodies ("The surface features"). The two revolves of the corpus with `00 01 00 00
   00` (above) were not looked at for this; in class version 1 the third byte is 0 in
   solids too (`00 01 00 00`, 58).
 - **Checked by the solids** (a component whose history holds a revolve and gives exactly
@@ -2168,6 +2171,61 @@ first extrude). What is said below is that one object; nothing is counted.
   - A path of several curves, of edges of a body (the selection would be `5662F619`), a
     part of the path (shares other than 0 and 1), class versions other than 2, a pipe that
     makes a body: no sample.
+
+#### The surface features: ReverseNormal, Unstitch, Stitch, Thicken
+
+**One sample only, outside the corpus**: `private-a.f3d` (stream 8), where the surface of
+`Revolución1` ("Revolve", "A surface revolve") is turned over, taken apart, one piece turned
+over again, sewn and thickened: objects 1047, 1059, 1099, 1111, 1171. What is said below is
+those objects; nothing is counted. Each starts as an extrude does (`00`, a byte 1, u32 0:
+no named values) and ends with lists of references, each a u32 count and that many
+references, then an s16 GUID of zeros, `00 00 00`, a u32 count and the feature's parts,
+then its name.
+
+- **ReverseNormal** `693D6578` (class version 0, 297 bytes; s16 `Invertir la normal`):
+  one list, **the holder `2CA5A1CD`** of what is turned over. The holder lists one body
+  selection `9716F783` with a recipe `body_recipe_data` and a reference to the body record
+  `D26351F0`: 1047 the revolve's (1046), 1099 the first of the Unstitch's (1087). No body
+  record is made: the body stays the same record.
+- **Unstitch** `8DA2F4A9` (class version 0, 334 bytes; s16 `Descoser`): a byte 1, then four
+  lists: empty; **the body records it makes** (1087, 1092); **the one it uses up** (1046,
+  whose first byte says gone); **the holder of its faces**, two selections `5662F619` of
+  the body 1046 (1066, 1070), each with a recipe `bounded_face_recipe_data`.
+- **The two faces of the revolve carry the same tags**, (`6`, 311): the revolve to two sides
+  made one face to each side of its sketch's plane, and the design's `.smb` keeps copies of
+  both under those tags (one with z > 0, one with z < 0, their borders mirror images about
+  the sketch's plane). **The last entry of a face's recipe differs: (`3`, 311) in 1069,
+  (`-3`, 311) in 1073**; the entries between are the same in both ((`-3`, `3`), (`7`),
+  (`8`)): the ends of the surface by the look, `3` and `-3` the two ends of the turn.
+  **`3` is the end on the side the sketch's normal points to, by the copies' sense**: the
+  `.smb` keeps the face with z > 0 twice, with its sense reversed and not, and the face
+  with z < 0 once, reversed. Both are reversed after the first ReverseNormal; the second
+  one turns the record 1087 back, the body of the first selection (recipe 1069, `3`); so
+  1087 is the face with z > 0, the side of the first angle. **Inferred, not proved**: that
+  the records an Unstitch makes stand in the order of its faces, and what the copies are
+  kept for. The two angles are equal, so the solid does not tell.
+- **Stitch** `16722593` (class version 0, 449 bytes; s16 `CoserSuperficie`): **u32 4, the
+  operation by its place** (a new body); five zero bytes; u32 1 and a reference to an
+  object `2E3AC990`; a u64 (315, the number the holders carry as `DcFeatureOperationIdFlag`);
+  a reference to an object `1B3B4C67`; **u32 2 and the holders of the bodies**, each one
+  body selection (the records 1087, then 1092); **the item of the tolerance**
+  (`StitchingTolerence`, 0.1 mm); four lists: empty, **made** (1150), **used up** (1087,
+  1092), empty.
+- **Thicken** `BCE0AD0E` (class version 1, 344 bytes; s16 `Engrosar`): a byte `00`; **u32
+  4, the operation**; u32 1 and **the holder of its faces** (two selections `5662F619`, both
+  of the body record 1150: the two faces of the sewn surface); two bytes `00 01` (not
+  known: symmetric and the chain of faces, by their place); **the item of the thickness**
+  (`Thickness`, −0.2 cm); four lists: empty, **made** (1211), empty, empty.
+- **Which way the thickness goes**: the sewn surface thickened by −2 mm lies outside the
+  revolved surface (its radius 21.67 mm grows to 23.67): `Empalme4` (fillet 1385) rounds
+  two straight edges that start at (−15.216, 81.997, ±18.133) mm, which is 23.67 mm from
+  the axis at 50°. In SolidCraft the same steps give that body when a Stitch faces as the
+  first of its bodies does (MAPPING.md "History").
+- **Open**: every setting (the bytes of Thicken, the objects `2E3AC990` and `1B3B4C67` of
+  Stitch, the byte of Unstitch); a ReverseNormal of single faces; an Unstitch that leaves
+  faces together; a Thicken of some faces of a body, to both sides, or joined to a body;
+  the order of an Unstitch's records and the meaning of the recipe's last entry on a
+  revolve of unequal angles (a sample would settle both).
 
 #### Box and Cylinder
 
