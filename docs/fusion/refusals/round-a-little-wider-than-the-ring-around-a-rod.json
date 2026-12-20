@@ -1,0 +1,188 @@
+{
+ "format": "solidcraft/96",
+ "name": "round-a-little-wider-than-the-ring-around-a-rod",
+ "units": "mm",
+ "params": [],
+ "features": [
+  {
+   "type": "sketch",
+   "id": 4,
+   "name": "Sketch4",
+   "plane": {
+    "type": "origin",
+    "name": "XY"
+   },
+   "sketch": {
+    "points": [
+     {
+      "id": "origin",
+      "pos": [
+       0.0,
+       0.0
+      ],
+      "fixed": true
+     },
+     {
+      "id": "p1",
+      "pos": [
+       0,
+       0
+      ],
+      "fixed": true
+     }
+    ],
+    "curves": [
+     {
+      "id": "k1",
+      "construction": false,
+      "type": "circle",
+      "c": 1,
+      "r": 20.0
+     }
+    ],
+    "constraints": []
+   },
+   "component": 2
+  },
+  {
+   "type": "extrude",
+   "id": 5,
+   "name": "Extrude5",
+   "sketch": 4,
+   "profiles": {
+    "type": "points",
+    "points": [
+     [
+      0,
+      0
+     ]
+    ]
+   },
+   "extent": {
+    "distance": "5 mm",
+    "convention": "total_distance",
+    "direction": "negative"
+   },
+   "operation": "new_body",
+   "component": 2
+  },
+  {
+   "type": "sketch",
+   "id": 6,
+   "name": "Sketch6",
+   "plane": {
+    "type": "origin",
+    "name": "XY"
+   },
+   "sketch": {
+    "points": [
+     {
+      "id": "origin",
+      "pos": [
+       0.0,
+       0.0
+      ],
+      "fixed": true
+     },
+     {
+      "id": "p1",
+      "pos": [
+       0,
+       0
+      ],
+      "fixed": true
+     }
+    ],
+    "curves": [
+     {
+      "id": "k1",
+      "construction": false,
+      "type": "circle",
+      "c": 1,
+      "r": 6.0
+     }
+    ],
+    "constraints": []
+   },
+   "component": 2
+  },
+  {
+   "type": "extrude",
+   "id": 7,
+   "name": "Extrude7",
+   "sketch": 6,
+   "profiles": {
+    "type": "points",
+    "points": [
+     [
+      0,
+      0
+     ]
+    ]
+   },
+   "extent": {
+    "distance": "40 mm",
+    "convention": "total_distance",
+    "direction": "positive"
+   },
+   "operation": "join",
+   "component": 2
+  },
+  {
+   "type": "fillet",
+   "id": 8,
+   "name": "Fillet8",
+   "edges": [
+    [
+     6,
+     0,
+     0
+    ]
+   ],
+   "radius": "15 mm",
+   "component": 2
+  }
+ ],
+ "components": [
+  {
+   "id": 2,
+   "name": "round-a-little-wider-than-the-ring-around-a-rod",
+   "parent": 0
+  }
+ ],
+ "occurrences": [
+  {
+   "id": 3,
+   "component": 2,
+   "parent": 0,
+   "name": "round-a-little-wider-than-the-ring-around-a-rod:1",
+   "grounded": true,
+   "transform": [
+    [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ]
+   ]
+  }
+ ]
+}

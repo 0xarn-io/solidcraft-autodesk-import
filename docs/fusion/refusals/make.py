@@ -96,6 +96,38 @@ def designs():
     foot = [plate, extrude(5, 4, [(15, 10)], '4 mm', direction='negative'), blend('fillet', 6, [(15, 3.85, 0)], '1 mm'), wall, extrude(8, 7, [(15, 14)], '6 mm', 'join')]
     out['round-at-a-foot-onto-a-rounded-edge'] = design('round-at-a-foot-onto-a-rounded-edge', foot + [blend('fillet', 9, [(15, 8, 0)], '1.5 mm')])
     out['round-at-a-foot-onto-a-rounded-edge.both-pieces'] = design('round-at-a-foot-onto-a-rounded-edge.both-pieces', foot + [blend('fillet', 9, [(15, 8, 0), (29, 8, low)], '1.5 mm')])
+    # 5. A round at the foot of a rod, a little wider than the ring of the disc around it: a
+    # rod of radius 6 on the middle of a disc of radius 20, so the ring is 14 mm wide; the
+    # foot rounded with 15 mm. The ball then touches the rod and the disc's rim, 1 mm past
+    # the flat: its centre is 21 from the axis, at the height where it is 15 from the rim.
+    # With 14 mm it builds, and with 25 mm too.
+    def rod(radius):
+        disc = [sketch(4, XY, [(0, 0)], [('circle', 1, 20.0)]), extrude(5, 4, [(0, 0)], '5 mm', direction='negative')]
+        post = [sketch(6, XY, [(0, 0)], [('circle', 1, 6.0)]), extrude(7, 6, [(0, 0)], '40 mm', 'join')]
+        return disc + post + [blend('fillet', 8, [(6, 0, 0)], radius)]
+    out['round-a-little-wider-than-the-ring-around-a-rod'] = design('round-a-little-wider-than-the-ring-around-a-rod', rod('15 mm'))
+    out['round-as-wide-as-the-ring-around-a-rod'] = design('round-as-wide-as-the-ring-around-a-rod', rod('14 mm'))
+    out['round-much-wider-than-the-ring-around-a-rod'] = design('round-much-wider-than-the-ring-around-a-rod', rod('25 mm'))
+    h = math.sqrt(15 ** 2 - (6 + 15 - 20) ** 2)
+    drawn = sketch(4, XZ, [(0, -5), (20, -5), (20, 0), (6, h), (6, 40), (0, 40), (21, h)],
+                   [('line', 1, 2), ('line', 2, 3), ('arc', 7, 4, 3), ('line', 4, 5), ('line', 5, 6), ('line', 6, 1)])
+    out['round-a-little-wider-than-the-ring-around-a-rod.possible'] = design('round-a-little-wider-than-the-ring-around-a-rod.possible', [drawn, revolve(5, 4, [(3, 10)])])
+    # 6. A full round of a thin curved rim past rounded corners: a wall 2 mm thick on a
+    # cylinder of radius 20 over 80 degrees, 50 high; the two upper corners rounded with 10
+    # mm (the edges across the wall), then both edges of the upper rim rounded with 1 mm,
+    # half the wall. With 0.9 mm it builds; without the corners it builds; one edge builds.
+    def wall(rim, corners=True):
+        turned = math.radians(80)
+        on = lambda r, y, a: (-r * math.cos(a), y, r * math.sin(a))
+        outline = sketch(4, XY, [(-22, 0), (-20, 0), (-20, 50), (-22, 50)], [('line', 1, 2), ('line', 2, 3), ('line', 3, 4), ('line', 4, 1)])
+        turn = {'type': 'revolve', 'id': 5, 'name': 'Revolve5', 'sketch': 4, 'profiles': {'type': 'points', 'points': [[-21, 25]]},
+                'axis': {'type': 'line', 'origin': [0.0, 0.0, 0.0], 'dir': [0.0, 1.0, 0.0]}, 'angle': '80 deg', 'convention': 'sketch_normal',
+                'operation': 'new_body', 'component': 2}
+        across = [blend('fillet', 6, [(-21, 50, 0), on(21, 50, turned)], '10 mm')] if corners else []
+        return [outline, turn] + across + [blend('fillet', 7, [on(20, 50, turned / 2), on(22, 50, turned / 2)], rim)]
+    out['full-round-of-a-rim-past-rounded-corners'] = design('full-round-of-a-rim-past-rounded-corners', wall('1 mm'))
+    out['full-round-of-a-rim-past-rounded-corners.narrower'] = design('full-round-of-a-rim-past-rounded-corners.narrower', wall('0.9 mm'))
+    out['full-round-of-a-rim-past-rounded-corners.no-corners'] = design('full-round-of-a-rim-past-rounded-corners.no-corners', wall('1 mm', False))
     return out
 
 

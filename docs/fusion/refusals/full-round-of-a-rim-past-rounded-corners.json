@@ -1,0 +1,205 @@
+{
+ "format": "solidcraft/96",
+ "name": "full-round-of-a-rim-past-rounded-corners",
+ "units": "mm",
+ "params": [],
+ "features": [
+  {
+   "type": "sketch",
+   "id": 4,
+   "name": "Sketch4",
+   "plane": {
+    "type": "origin",
+    "name": "XY"
+   },
+   "sketch": {
+    "points": [
+     {
+      "id": "origin",
+      "pos": [
+       0.0,
+       0.0
+      ],
+      "fixed": true
+     },
+     {
+      "id": "p1",
+      "pos": [
+       -22,
+       0
+      ],
+      "fixed": true
+     },
+     {
+      "id": "p2",
+      "pos": [
+       -20,
+       0
+      ],
+      "fixed": true
+     },
+     {
+      "id": "p3",
+      "pos": [
+       -20,
+       50
+      ],
+      "fixed": true
+     },
+     {
+      "id": "p4",
+      "pos": [
+       -22,
+       50
+      ],
+      "fixed": true
+     }
+    ],
+    "curves": [
+     {
+      "id": "k1",
+      "construction": false,
+      "type": "line",
+      "a": 1,
+      "b": 2
+     },
+     {
+      "id": "k2",
+      "construction": false,
+      "type": "line",
+      "a": 2,
+      "b": 3
+     },
+     {
+      "id": "k3",
+      "construction": false,
+      "type": "line",
+      "a": 3,
+      "b": 4
+     },
+     {
+      "id": "k4",
+      "construction": false,
+      "type": "line",
+      "a": 4,
+      "b": 1
+     }
+    ],
+    "constraints": []
+   },
+   "component": 2
+  },
+  {
+   "type": "revolve",
+   "id": 5,
+   "name": "Revolve5",
+   "sketch": 4,
+   "profiles": {
+    "type": "points",
+    "points": [
+     [
+      -21,
+      25
+     ]
+    ]
+   },
+   "axis": {
+    "type": "line",
+    "origin": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "dir": [
+     0.0,
+     1.0,
+     0.0
+    ]
+   },
+   "angle": "80 deg",
+   "convention": "sketch_normal",
+   "operation": "new_body",
+   "component": 2
+  },
+  {
+   "type": "fillet",
+   "id": 6,
+   "name": "Fillet6",
+   "edges": [
+    [
+     -21,
+     50,
+     0
+    ],
+    [
+     -3.646611731005539,
+     50,
+     20.680962813256368
+    ]
+   ],
+   "radius": "10 mm",
+   "component": 2
+  },
+  {
+   "type": "fillet",
+   "id": 7,
+   "name": "Fillet7",
+   "edges": [
+    [
+     -15.32088886237956,
+     50,
+     12.855752193730785
+    ],
+    [
+     -16.852977748617516,
+     50,
+     14.141327413103863
+    ]
+   ],
+   "radius": "1 mm",
+   "component": 2
+  }
+ ],
+ "components": [
+  {
+   "id": 2,
+   "name": "full-round-of-a-rim-past-rounded-corners",
+   "parent": 0
+  }
+ ],
+ "occurrences": [
+  {
+   "id": 3,
+   "component": 2,
+   "parent": 0,
+   "name": "full-round-of-a-rim-past-rounded-corners:1",
+   "grounded": true,
+   "transform": [
+    [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ]
+   ]
+  }
+ ]
+}

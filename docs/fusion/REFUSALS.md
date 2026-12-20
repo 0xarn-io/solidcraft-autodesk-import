@@ -13,7 +13,8 @@ corpus are run 13's, on 0.62.0, with the check run again on 2026-12-18 for the f
 (`python3 tools/fusion_blockers.py --whole`, list 2): 83 components of 51 files have a blend
 or an offset SolidCraft refuses; 22 files are held back by nothing else. Both are upper
 bounds: our reading was checked on the smallest file of a row only, and one such file was
-ours (below).
+ours (below). Cases 5 and 6 were added and run on 2026-12-20, from a design outside the
+corpus: they are in no count.
 
 ## To see a case again
 
@@ -31,6 +32,8 @@ exits 0. Run it with a data folder of the test's own (`XDG_DATA_HOME=out/sc-data
 | 3 | `chamfer-on-an-edge-a-hole-cuts-short` | "the chamfer is larger than the faces beside its edges allow, at the edge at (7.998, 20.208, 10.000): the round runs past the edge where it should end, into an opening beside its end; the largest distance that fits is 0.097 mm" (0.62.0: the same without the words between the colon and the semicolon) | 4 / 4 with these words; 9 / 8 with "the chamfer's contact line leaves the face it runs along", the sample's words | `github/liangy10__APP2/single chanel end bit (spring).f3d` |
 | 4 | `round-at-a-foot-onto-a-rounded-edge` | "the fillet is larger than the faces beside its edges allow" (at 0.2 mm too) | 8 / 7 with "a contact line leaves the face it rolls on", the sample's words | `github/matthewlloyd__Voron-Parametric/Voron-2/VORON2.4/Panel_Mounting/Handles/handle_a_x2.f3d` |
 | 4b | `round-at-a-foot-onto-a-rounded-edge.both-pieces` | "the fillet meets a corner of this kind, which SMLib's blends do not handle yet (where its edges run on tangentially into each other, or meet in a way no blend corner builds)" | 3 / 3 with these words (not looked at) | |
+| 5 | `round-a-little-wider-than-the-ring-around-a-rod` | "the fillet is larger than the faces beside its edges allow, at the edge at (-6.000, 0.000, 0.000), limited by the face containing (-3.639, 19.666, 0.000): a contact line leaves the face it rolls on; it builds at a radius of 13.99 mm" | not counted; outside it 1, the same words | `private-a.f3d` (outside the corpus) |
+| 6 | `full-round-of-a-rim-past-rounded-corners` | "SMLib fillet: operation: the blend failed (status 1001): not_found: the fillet edge matches none of the 27 edges of the fillet B-rep" | not counted; outside it 1, with "Fillet Surface Computation Failure: Fillet Face Creation Error" | `private-a.f3d` (outside the corpus) |
 
 1. **A round larger than the cylinder it rolls in.** A pin of radius 5 mm with a conical tip
    (revolve), the edge between cylinder and cone rounded with 20 mm. The round is a piece of a
@@ -64,6 +67,31 @@ exits 0. Run it with a data folder of the test's own (`XDG_DATA_HOME=out/sc-data
    corner. The sample: the foot's four pieces are picked, three of them on the round (0.01 to
    0.73 mm below the plate's top), radius 2 mm; its stored solid has three spline faces
    there. No design of our own shows it possible.
+5. **A round at the foot of a rod, a little wider than the ring of the disc around it.** A
+   rod of radius 6 mm on the middle of a disc of radius 20 mm, its foot rounded with 15 mm:
+   the ring is 14 mm wide, so the ball touches the rod and the disc's rim. Refused at 15
+   mm; `round-as-wide-as-the-ring-around-a-rod` (14 mm) builds, and so does
+   `round-much-wider-than-the-ring-around-a-rod` (25 mm: 16347.08 mm³, the solid of the
+   outline with the arc from the rod to the rim in it). That it is possible at 15 mm:
+   `round-a-little-wider-than-the-ring-around-a-rod.possible` is that outline revolved, and
+   builds (13604.32 mm³ against 13219.23 at 14 mm). The sample: a pipe of 14 mm that
+   leaves the flat end of a disc of radius 21 mm at a slant, off its middle, its foot
+   rounded with 27 mm ("it builds at a radius of 6.13 mm"). Ruled out on our side: the
+   radius and the edge are the file's; that the stored solid has the round was not looked
+   at.
+6. **Both edges of a thin curved rim rounded with half its width, past rounded corners.** A
+   wall 2 mm thick on a cylinder of radius 20 mm over 80°, 50 mm high; the two upper
+   corners rounded with 10 mm (the edges across the wall), then both edges of the upper
+   rim with 1 mm. Refused; with 0.9 mm it builds
+   (`full-round-of-a-rim-past-rounded-corners.narrower`), without the corners it builds
+   (`.no-corners`), and one of the two edges alone builds. On a flat plate of 2 mm the
+   same steps build. The sample: a surface of revolution thickened by 2 mm, two corners
+   rounded with 13.5 mm, then the faces of its rim picked for a round of 1 mm; the words
+   there are another failure of the same step. **Ours in the sample too**: a fillet of a
+   picked face is given every edge of that face, and four of the 18 are the smooth edges
+   where the corner rounds end, which SolidCraft refuses one by one ("is smooth: its faces
+   meet tangentially, so there is nothing to round"); with those left out the fillet
+   fails as before. No design of our own shows it possible.
 
 ## Not reproduced, reading not checked beyond the words
 
@@ -97,14 +125,10 @@ them, and whether our reading is right was not looked at; they are not ready for
   their faces' surfaces by more than N mm" 12 / 10, "healed SMLib's check failures: N curve
   pieces of no length cut out" 3 / 3, "needs repair before it can be modelled" 2 / 2.
 
-- Outside the corpus, `private-a.f3d` (on 0.68.0, read from the bytes, no design of our own):
-  a fillet of 27 mm between a pipe of 14 mm and the flat end of a disc of radius 21 mm it
-  stands on ("a contact line leaves the face it rolls on; it builds at a radius of 6.13
-  mm"); a fillet of 1 mm on 18 edges of a thickened surface of revolution, two of its
-  corners rounded with 13.5 mm before ("Fillet Surface Computation Failure: Fillet Face
-  Creation Error"; also alone, without the first); a fillet of 5 mm after the two are
-  joined ("no corner where its rounds meet could be built at this size"; not tried with
-  the other two built). `overflow` `keep_edges` and `tangent_chain` false change none.
+- Outside the corpus, `private-a.f3d` (on 0.68.0): a fillet of 5 mm on ten edges where a
+  thickened wall meets the disc it is joined to, "no corner where its rounds meet could be
+  built at this size". It comes behind the two fillets of cases 5 and 6, which do not
+  build, so the body it is tried on is not the file's: not a case until they do.
 
 ## Looked at and ours
 
