@@ -1992,7 +1992,8 @@ tool/`), the four of `Design 10 v1.f3d` and object 267 of `Design 18 v1.f3d`
      54.18/54.18, 360/360: **the fourth byte looks like symmetric**, unproved); `00 01 00
      00 00` 2 (designs 16, object 557, and 4, object 15921, of `edf9aa4b…`); `00 01 01
      00 01` 1 (`TinyEngineer.f3d` 206033: AlongAngle 90°, AgainstAngle 30°: **the fifth
-     byte looks like two angles**). Version 1: `00 01 00 00` 58; `00 00 01 00` 1 (design
+     byte looks like two angles**); outside the corpus `00 01 00 00 01` (`private-a.f3d`
+     995, below: two angles again, and a surface). Version 1: `00 01 00 00` 58; `00 00 01 00` 1 (design
      6 of `3ba96efe…`, object 1010, angles 16/16: symmetric by the look, the third byte
      there). What the first three bytes say is not known; the first byte 1 changes
      nothing a full turn shows (below).
@@ -2046,6 +2047,15 @@ tool/`), the four of `Design 10 v1.f3d` and object 267 of `Design 18 v1.f3d`
 - **The profile**: a holder with a selection `4BD53E5A` and its pieces `0D57BD2F`, as an
   extrude's, in nearly all; faces (`5662F619`) in 4, single sketch curves (`5A1BF548`)
   in 3.
+- **A surface revolve: the third setting 0, by one sample.** `private-a.f3d` 995
+  (`Revolución1`, class version 2, settings `00 01 00 00 01`, operation 4): its profile's
+  holder lists one selection `5A1BF548` of a single sketch curve (`E2CEFD18`, copy
+  `2319971D`, a spline), and the body its record `D26351F0` (1046) names, 1042, is one of
+  the bodies its blob stores that are not closed. Both angle items are set, AlongAngle and
+  AgainstAngle 50° each, with the fifth setting 1: equal angles, so the sample does not
+  show which side AgainstAngle turns to. The two revolves of the corpus with `00 01 00 00
+  00` (above) were not looked at for this; in class version 1 the third byte is 0 in
+  solids too (`00 01 00 00`, 58).
 - **Checked by the solids** (a component whose history holds a revolve and gives exactly
   its stored solids in SolidCraft, `tools/check_fusion.py`): `G2 Insert`, `Pen Tip` and
   `Pen Body` of `CAM Turning Pen Assembly.f3d`, `Single Piston - 1.05 x 0.625` of
