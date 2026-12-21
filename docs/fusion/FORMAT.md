@@ -2622,13 +2622,50 @@ whose faces were all found this way the faces lie in one plane and face one way
   known.
 - More one-face bodies under the tags than selections, different faces: the picked ones
   are not told apart (22 components of 16 files; `Iteration 1.f3z` component `shoulder`).
-  The lead not followed: the recipe's entries after the first and its topology numbers.
+  For one selection the recipe's entries after the first tell ("Several copies of the
+  picked face" below); for several selections of one first entry they were not compared,
+  nor the topology numbers.
 - A ring sector (two concentric arcs and two lines) is a common outline of such faces:
   `robotic arm shoulder_BASE.f3d`. Since an edge's sense is not given out, which of the
   two arcs between its ends an edge is, is not known there.
 
 Counted over the whole corpus (693 files read), an extrude with several face selections
 holds back a component in 52 files, and alone in 9 components of 7 files.
+
+**Several copies of the picked face.** A feature that splits a face leaves pieces with
+the same tags, and the `.smb` keeps each piece that was picked later as a body of one
+face: one selection then finds several different copies. **The recipe's entries after the
+first are the faces around the picked face, one entry for each face it shares an edge
+with**; they tell the pieces apart. One sample, outside the corpus, `private-c.f3d`
+(stream 8), four face selections of extrudes, every copy's edges counted:
+
+| selection (extrude) | first entry | entries after it | copies alone: their edges |
+|---|---|---:|---|
+| 1054 (596) | (`1`, 301) | 1 | 9 (a plate's top: a circle r 28.5, four holes, four sides); 1 (a circle r 27.5) |
+| 1485 (1474) | (`2`, 308) | 2 | 2 (circles r 27.5 and 28.5) |
+| 3597 (3586) | (`1`, 329) | 2 | 2 (circles r 27.5 and 28.5, outward −y); 1 (a circle r 27.5, outward +y) |
+| 4473 | (`2`, 329) | 24 | 24 |
+
+- 1054: the plate's top, split by a ring extruded on it (feature id 308, between r 27.5
+  and 28.5 mm) into the disc inside and the plate outside. The one entry after the first
+  is (`3`, 308), stored as a face of a larger body: the cylinder of r 27.5 mm about the
+  axis through the origin, the ring's inner wall. The disc's one edge lies on it, none
+  of the plate's nine does. The extrude is a cut of 6 mm: built from the disc, SolidCraft
+  takes π × 27.5² × 3 = 7127.488 mm³ off the 3 mm plate (11116.189 → 3988.701 mm³), a
+  hole; from the other piece nothing of the plate would be left.
+- 3597: the start cap of a Loft (329), after a Shell (332) of 1 mm. The entries after the
+  first are (`3`, 308)(`28`, 310) and (`3`, [308, 332])(`28`, [310, 332]): the wall of
+  the hole and, by the second id, what the Shell made of it. No face is stored under
+  exactly either. The copy of two edges is a rim 1 mm wide, the Shell's thickness; the
+  copy of one edge can border one face only, so it is not the picked one. Not proved by a
+  build: the Shell before it is not read.
+- A tag of an entry can carry several ids (the second above); a face that is one piece of
+  two features' faces carries a tag of each (`3`, 308)(`28`, 310).
+
+So a copy is ruled out when it has fewer edges than the recipe has entries after the
+first, or when one of those entries is stored as a plane or a cylinder and no edge of
+the copy lies on it. Not looked at: an entry stored as another surface; faces around the
+picked one that it meets in a vertex only (none seen among the entries).
 
 **Counts**: the 524 extrudes with such a holder in the 557 `.f3d` files of the corpus up
 to 20 MB (92 files have one). By the Python study reader, whose surface and loop reading
