@@ -678,10 +678,16 @@ component stays its solids):
   `whole_curves` true, `operation` `join`; SolidCraft keeps the profile square to the
   path. Refused (`sweep`): `record not read` (any record but the one seen: a rail,
   another operation), `a part of the path, a twist or a taper`, `profile that is no
-  sketch profile`, `body not found`, what a fillet's edges refuse, and **`path edges
-  named by their faces`: the edges have no curve of their own and the faces they lie
-  between are not stored, which is the one design seen**. So no Sweep is written yet; the
-  form is as SolidCraft saves a sweep along a box's four top edges, built headless.
+  sketch profile`, `body not found`, and what a fillet's edges refuse. **Edges named only
+  by the faces they lie between** (`path_points`): the faces are looked for among the
+  copies and the final bodies, by exactly their tags or else with later features' beside
+  them, all in one surface; the edge runs on a plane, straight along another plane or
+  round a cylinder that stands on it, and the point is the middle between the faces at its
+  ends (a round it runs into smoothly, a plane that cuts it). Anything else is `path edges
+  named by their faces`. The one design of our own that has it builds, and **the check
+  refuses it: SolidCraft's sweep along the rim its shell leaves is too small** (762.65 or
+  796.87 mm³ by the edge the path starts from, 823.90 by hand and in the file); along the
+  same rim cut into a plate by a sketch it gives 823.901.
 - **Patch** on one whole circle of a body's edges → `patch` (FORMAT.md "Patch and
   RemoveBody"): `body` the body's name, `edges` a point of the circle, `profiles` `all`,
   `body_names` the surface body by its record. Refused (`patch`): any record but the one
@@ -991,18 +997,24 @@ component stays its solids):
   same tags are told apart only for the two of a revolve to both sides: `3` at the end of
   the recipe is the one on the sketch normal's side (FORMAT.md "The surface features").
   Refused (`unstitch`): some faces only, faces that are not stored or not told apart.
-- **Stitch** → `stitch`: `bodies` in the file's order, `tolerance` its parameter,
+- **Stitch** → `stitch`: `bodies` in the file's order but the half on the far side of a
+  revolve's sketch first, `tolerance` its parameter,
   `body_names` the body it makes. **SolidCraft's sewn surface faces as the first of its
   bodies does** (measured: of two halves, one turned over, the thickened solid lies on the
-  side the first one says, whichever it is), and the file's gives the stored solid's side
-  under the same rule. Refused (`stitch`): another operation than a new body, bodies that
+  side the first one says, whichever it is), the file's as that half (FORMAT.md "The
+  surface features"). SolidCraft warns that the result "remains open": as it does in the
+  file, and the check takes it for built (`stays_open`). Refused (`stitch`): another operation than a new body, bodies that
   are no surfaces read before it, bodies it names and does not use up.
 - **Thicken** → `thicken`: `bodies` the surface bodies its faces are of, `thickness` its
-  parameter with its sign (negative: against the surface's normal, in both), `symmetric`
+  parameter **with the other sign: SolidCraft's surface of a revolve faces the other way
+  than the file's** (13 designs, the curve on either side of the axis and drawn either
+  way; the rest of the chain goes alike in both), `symmetric`
   false, the operation `new_body`, `body_names` by its records, so that a Combine finds
   the body. SolidCraft thickens whole bodies and the file names faces: right only when
   the faces are all of each body, which is not checked here (the stored solid shows it).
-  Refused (`thicken`): any setting but the one seen.
+  Refused (`thicken`): any setting but the one seen, and `side not known`, a surface that
+  is no revolve's. The surface bodies that stand at the end, as in the file, are not
+  counted among the solids the check compares (`History::sheets`).
 - **Proved by a stored solid by hand, not by the check**: SolidCraft refuses a fillet of
   each of the two designs they were read from (`docs/fusion/REFUSALS.md`), so the
   component stays its exact solid. With that one fillet of `private-b.f3d` at a radius

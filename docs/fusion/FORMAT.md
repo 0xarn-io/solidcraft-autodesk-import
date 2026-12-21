@@ -2211,9 +2211,11 @@ then its name.
   `.smb` keeps the face with z > 0 twice, with its sense reversed and not, and the face
   with z < 0 once, reversed. Both are reversed after the first ReverseNormal; the second
   one turns the record 1087 back, the body of the first selection (recipe 1069, `3`); so
-  1087 is the face with z > 0, the side of the first angle. **Inferred, not proved**: that
-  the records an Unstitch makes stand in the order of its faces, and what the copies are
-  kept for. The two angles are equal, so the solid does not tell.
+  1087 is the face with z > 0, the side of the first angle. **The records an Unstitch makes
+  stand in the order of its faces**, shown by twelve designs of our own made for this (the
+  same chain, angles 35° and 75° or 50° and 50°): their first face is the `-3` one, and the
+  half with z < 0 is the one whose sense the second ReverseNormal turns. The first angle
+  goes to the side the sketch's normal points to (z from −32.8 to 19.5 mm at 35° and 75°).
 - **Stitch** `16722593` (class version 0, 449 bytes; s16 `CoserSuperficie`): **u32 4, the
   operation by its place** (a new body); five zero bytes; u32 1 and a reference to an
   object `2E3AC990`; a u64 (315, the number the holders carry as `DcFeatureOperationIdFlag`);
@@ -2229,13 +2231,19 @@ then its name.
 - **Which way the thickness goes**: the sewn surface thickened by −2 mm lies outside the
   revolved surface (its radius 21.67 mm grows to 23.67): `Empalme4` (fillet 1385) rounds
   two straight edges that start at (−15.216, 81.997, ±18.133) mm, which is 23.67 mm from
-  the axis at 50°. In SolidCraft the same steps give that body when a Stitch faces as the
-  first of its bodies does (MAPPING.md "History").
+  the axis at 50°.
+- **The sewn surface faces as the `-3` half does**, the one on the far side of the
+  sketch's plane, whichever body the Stitch names first. By the sense of the halves in the
+  `.smb` (the revolve's faces have 11; each ReverseNormal turns it) and the side the
+  thickened solid lies on, in 13 designs: in `private-b.f3d` the half turned twice is the
+  `3` one and the solid lies on the side of the half turned once; in the twelve of our own
+  the half turned twice is the `-3` one, and the solid lies on its side. Turning the curve
+  end for end, or drawing it on the axis's other side, changes the side; the axis's
+  direction and the order the faces were picked in do not.
 - **Open**: every setting (the bytes of Thicken, the objects `2E3AC990` and `1B3B4C67` of
   Stitch, the byte of Unstitch); a ReverseNormal of single faces; an Unstitch that leaves
   faces together; a Thicken of some faces of a body, to both sides, or joined to a body;
-  the order of an Unstitch's records and the meaning of the recipe's last entry on a
-  revolve of unequal angles (a sample would settle both).
+  which way a surface that is no revolve's faces.
 
 #### Loft
 
@@ -2265,8 +2273,9 @@ What is said below is that object; nothing is counted.
 - **A section is its outline, whatever holes its profile has**: the pieces of the section
   at y = −3 mm are one outer loop of 24 curves and five loops of one circle each (holes
   drilled before), those of the other one outline with no hole, and each section has four
-  points, on its outer loop. Inferred; the stored solid will say once the features behind
-  the loft are read (a Shell and a Sweep stand between).
+  points, on its outer loop. Inferred for a profile with holes. A design of our own whose
+  sections have none (outlines of 10 and 8 curves, no corner points in the record) is given
+  exactly by SolidCraft's loft of the two outlines, with a Shell behind it.
 - **Open**: the four settings bytes, the u32 4, the object `B0387387`; rails, a centre
   line, end conditions, more than two sections, a section that is a face, an edge or a
   point; a loft that makes a body; whether the points are used when the two outlines have
@@ -2296,8 +2305,9 @@ away. What is said below is that object; nothing is counted.
   selections of this file that were counted the copy has as many edges as its recipe has entries after the
   first; taken as what tells here. Inferred: two edges of a face on one neighbour would
   break it.
-- **Not proved by a stored solid**: SolidCraft's shell fails on this body (MAPPING.md
-  "Shell").
+- SolidCraft's shell fails on this body (MAPPING.md "Shell"); on a design of our own (a
+  loft of 10 and 8 curves, 1.2 mm, two faces taken away) the record read so gives the
+  stored solid exactly.
 - **Open**: the two bytes, the 13 zero bytes; a thickness to the outside or to both
   sides; a Shell of no face (a closed hollow body); which body it works on when no face
   says (no body selection is in the record seen); several bodies.
@@ -2309,15 +2319,18 @@ sample only, outside the corpus**: object 5499 of `private-c.f3d` (stream 8, cla
 628 bytes): the profile of a sketch carried once around eight edges of the one body, joined
 to it. What is said below is that object; nothing is counted.
 
-- **The record**, from offset 19: `00`, a byte 1 and u32 0 (no named values); u32 1, u32 1
-  (one of them the operation by the look: the sweep makes no body record, and the stored
-  solid reaches 5 mm below the body before it, y = −28 against −23 mm, so it is a join);
-  three bytes 0, three bytes 1, 16 zero bytes, an f64 1.0 (none known); **four items
+- **The record**, from offset 19: `00`, then a byte 0, or a byte 1 and u32 0 (no named
+  values); **u32 the operation** (1 a join, 4 a new body: by designs of our own made with
+  each); a byte 1; a u32 that is not known (0 in `private-c.f3d`, 3 in every design made
+  through Fusion's API); two bytes 0, three bytes 1; **a direction of three f64, the normal
+  of the profile's sketch** ((0, 0, 1) for a sketch on XY, (1, 0, 0) for one on YZ); **four items
   `D91D429C`, of the roles `AgainstDistance` (0), `AgainstRailDistance` (1),
   `AlongDistance` (1), `AlongRailDistance` (1)**, plain numbers: the part of the path, 0 to
   1; `00`; **the holder `2CA5A1CD` of the path**; `00`; a reference to an object `B3E4AB56`
   (134 bytes: a reference to the sweep, u32 1, a face copy `C46D3EEB`; as a Loft's
-  `B0387387`); **the items of `TaperAngle` (0) and `TwistAngle` (0)**; u32 2; **u32 1 and
+  `B0387387`); **the items of `TaperAngle` (0) and `TwistAngle` (0)**; **u32 the profile's
+  orientation: 2 square to the path, 1 parallel to itself** (two designs of our own that
+  differ in nothing else); **u32 1 and
   the holder of the profile**, which lists one sketch selection `4BD53E5A` with its pieces,
   as an extrude's; 12 zero bytes; **u32 1 and the holder of a body selection `9716F783`**
   of the body it joins; then the GUID and the parts. Where a guide rail or a guide surface
@@ -2348,12 +2361,18 @@ to it. What is said below is that object; nothing is counted.
   x = −30.48 mm: the outer walls. **No face is stored under the tags with the id 332** (the
   Shell before it), and the one copy kept alone of (`2`, 330) is the whole end face as the
   Shell picked it, its edges the outer ones.
-- **Inferred, not proved**: a tag whose ids end in 332 names what the Shell made of that
-  face, its wall 1 mm inside, and (`2`, 330) is by then the rim the Shell left; the path
-  is the rim's inner loop. The design keeps no copy that has those edges.
-- **Open**: which u32 is the operation; the bytes named above; a path of sketch curves
+- **The faces are in the final bodies** (`.smbh`), with the tags the recipe names and the
+  tags of later features beside them: in a design of our own the wall
+  (`8`, [307, 310])(`8`, [308, 310]) stands there with (`33`, [313]) more, the Sweep's own
+  id. A tag whose ids end in the Shell's names what the Shell made of that face, its wall
+  inside; so the path is the inner loop of the rim the Shell left. Where the wall and the
+  end face meet, between the faces of the last two entries, is the edge. In the design of
+  our own (a ring 1.2 × 4 mm on a rim of 49.6 × 37.6 mm with rounds of 3.8) the path found
+  so and the ring calculated by hand give 823.90 mm³, and the stored solid is that much
+  larger than the same design without its Sweep.
+- **Open**: the u32 and the bytes named above; a path of sketch curves
   (the holder would list a sketch selection, by the look); a part of the path; twist,
-  taper, a rail; where an edge named by faces lies when the faces are not stored.
+  taper, a rail.
 
 #### Patch and RemoveBody
 
