@@ -2272,6 +2272,36 @@ What is said below is that object; nothing is counted.
   point; a loft that makes a body; whether the points are used when the two outlines have
   different numbers of curves (here 24 and 12).
 
+#### Shell
+
+`E8063467`. **One sample only, outside the corpus**: object 2951 of `private-c.f3d` (stream
+8, class version 3, 319 bytes): the one body hollowed to walls of 1 mm, two faces taken
+away. What is said below is that object; nothing is counted.
+
+- **The record**, from offset 19: `00`, a byte 1 and u32 0 (no named values); two bytes
+  `01 00` (not known: inside and outside by the look); **a reference to the item
+  `D91D429C` of the thickness**, whose parameter has the role `innerThickness` (`1 mm`);
+  13 zero bytes (where a thickness to the outside would stand, by the look); **u32 1 and
+  the holder `2CA5A1CD` of the faces taken away**; then the GUID and the parts (the
+  holder, each selection, the item).
+- **The holder** lists a selection `5662F619` for each face, read as "The face a
+  selection names" says, each with the body record of the one body. Here two: (`1`, 329),
+  the start cap of the Loft where a hole through the plate above shows it (the plane at
+  y = −3 mm, a disc of r 27.5 mm, 1 entry after the first), and (`2`, 330), the end face
+  of the extrude behind the Loft (y = −23 mm, 8 entries after the first).
+- The design keeps two copies alone under (`1`, 329): the disc, and the rim the Shell
+  itself leaves where the wall of the hole ends, picked by the extrude behind it
+  ("Several copies of the picked face"). The Shell's recipe lists one face around it; both
+  copies have an edge on that face, **the disc has one edge and the rim two**. In the five
+  selections of this file that were counted the copy has as many edges as its recipe has entries after the
+  first; taken as what tells here. Inferred: two edges of a face on one neighbour would
+  break it.
+- **Not proved by a stored solid**: SolidCraft's shell fails on this body (MAPPING.md
+  "Shell").
+- **Open**: the two bytes, the 13 zero bytes; a thickness to the outside or to both
+  sides; a Shell of no face (a closed hollow body); which body it works on when no face
+  says (no body selection is in the record seen); several bodies.
+
 #### Patch and RemoveBody
 
 **A design of our own**, from plain shapes: a tube 8 mm high (r 9 and 15 mm) with a wider
