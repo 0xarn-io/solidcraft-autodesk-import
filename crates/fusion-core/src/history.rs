@@ -3231,16 +3231,19 @@ fn face_plane(at: [f64; 3], normal: [f64; 3]) -> [[f64; 3]; 3] {
 type Picked = ([f64; 3], [f64; 3]);
 
 /// The face the selection `selection` of a profile names, when the design keeps exactly one
-/// copy of it, a plane (docs/fusion/FORMAT.md "A profile of faces"); else (what, the
-/// sentence's end).
+/// copy of it, a plane, or its recipe's faces around it leave one of several
+/// (docs/fusion/FORMAT.md "A profile of faces", "Several copies of the picked face"); else
+/// (what, the sentence's end).
 fn picked_face(design: &Design, shared: &Shared, selection: u64) -> Result<Picked, (&'static str, &'static str)> {
     let [recipe] = design.refs_of(selection, RECIPE)[..] else {
         return Err(("face not read", "is a face whose recipe is not found"));
     };
-    let Some(tags) = recipe_face(design, recipe) else {
+    let d = design.bytes(recipe);
+    let entries = structure::header(d, recipe).and_then(|(_, p)| recipe_entries(d, p)).filter(|(e, name)| name == "bounded_face_recipe_data" && e.first().is_some_and(|f| !f.is_empty()));
+    let Some((entries, _)) = entries else {
         return Err(("face not read", "is a face whose recipe is not read"));
     };
-    kept_face(shared.stored.get_or_init(|| (shared.faces)()), &tags)
+    kept_face(shared.stored.get_or_init(|| (shared.faces)()), &entries[0], &entries[1..])
 }
 
 /// The faces the selections `selections` of one profile name: a point inside each and the
@@ -3537,14 +3540,78 @@ fn cylinder_point(face: &StoredFace) -> Result<[f64; 3], (&'static str, &'static
     Ok(add(add(*centre, *axis, (low + high) / 2.0), out, radius / long(out)))
 }
 
-/// As [`picked_face`], of the stored faces `faces` by the tags `tags`.
-fn kept_face(faces: &[StoredFace], tags: &[(String, Vec<i32>)]) -> Result<Picked, (&'static str, &'static str)> {
+/// Whether the point `p` (mm) lies on the surface `surface`, a plane or a cylinder; None for
+/// every other surface.
+fn on_surface(surface: &Surface, p: &[f64; 3]) -> Option<bool> {
+    let from = |o: &[f64; 3]| [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+    match surface {
+        Surface::Plane { origin, normal, .. } => Some(dot(from(origin), *normal).abs() < 1e-5 * dot(*normal, *normal).sqrt()),
+        Surface::Cone { centre, axis, radius, sine, ratio, .. } if sine.abs() <= 1e-12 && *ratio == 1.0 => {
+            let (v, long) = (from(centre), dot(*axis, *axis));
+            let along = dot(v, *axis) / long;
+            Some(((dot(v, v) - along * along * long).max(0.0).sqrt() - radius).abs() < 1e-5)
+        }
+        _ => None,
+    }
+}
+
+/// Of the copies `copies` kept alone of one picked face, those that can be the face whose
+/// recipe lists the faces `around` it (docs/fusion/FORMAT.md "Several copies of the picked
+/// face"): a copy has an edge for each of them at least, and an edge on each of them that
+/// the design stores as a plane or a cylinder. A copy whose edges are not all read stays.
+fn copies_around<'a>(faces: &[StoredFace], copies: &[&'a StoredFace], around: &[Tags]) -> Vec<&'a StoredFace> {
+    let near = |a: &[f64; 3], b: &[f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-5);
+    let mut left: Vec<&StoredFace> = Vec::new();
+    for copy in copies {
+        let fits = match &copy.borders {
+            None => true,
+            Some(borders) => {
+                let edges = copy.alone.as_ref().map_or(borders.len(), |e| e.len().max(borders.len()));
+                edges >= around.len()
+                    && around.iter().all(|tags| {
+                        let mut told = false;
+                        let mut on = false;
+                        for face in faces.iter().filter(|f| f.face.tags.len() == tags.len() && tags.iter().all(|t| f.face.tags.contains(t))) {
+                            match face.face.surface.as_ref().map(|s| borders.iter().map(|p| on_surface(s, p)).collect::<Option<Vec<bool>>>()) {
+                                Some(Some(hits)) => {
+                                    told = true;
+                                    on |= hits.contains(&true);
+                                }
+                                // a face of this name that does not say: nothing is told
+                                _ => return true,
+                            }
+                        }
+                        !told || on
+                    })
+            }
+        };
+        // the same face kept twice is one copy
+        let twice = |k: &&StoredFace| match (&k.borders, &copy.borders) {
+            (Some(a), Some(b)) => !a.is_empty() && a.len() == b.len() && a.iter().all(|p| b.iter().any(|q| near(p, q))),
+            _ => false,
+        };
+        if fits && !left.iter().any(twice) {
+            left.push(copy);
+        }
+    }
+    left
+}
+
+/// As [`picked_face`], of the stored faces `faces` by the tags `tags` and those of the faces
+/// `around` it.
+fn kept_face(faces: &[StoredFace], tags: &[(String, Vec<i32>)], around: &[Tags]) -> Result<Picked, (&'static str, &'static str)> {
     let same = |own: &[(String, Vec<i32>)]| own.len() == tags.len() && tags.iter().all(|t| own.contains(t));
     let stored: Vec<&StoredFace> = faces.iter().filter(|f| same(&f.face.tags)).collect();
     if stored.is_empty() {
         return Err(("face not stored", "is a face the design stores no copy of"));
     }
-    let kept: Vec<&StoredFace> = stored.iter().copied().filter(|f| f.alone.is_some()).collect();
+    let mut kept: Vec<&StoredFace> = stored.iter().copied().filter(|f| f.alone.is_some()).collect();
+    if kept.len() > 1 {
+        let left = copies_around(faces, &kept, around);
+        if left.len() == 1 {
+            kept = left;
+        }
+    }
     let [face] = kept[..] else {
         return Err(if kept.is_empty() {
             ("no copy of the face alone", "is a face the design keeps no copy of as it was picked")
@@ -10844,13 +10911,54 @@ mod tests {
         let cone = StoredFace { face: TaggedFace { tags: vec![tag("7", 301)], surface: None }, forward: true, alone: Some(frame.clone()), around: None, borders: None };
         let faces = vec![plane("4", false, true), plane("4", true, false), plane("5", true, false), plane("6", true, true), plane("6", true, true), cone];
         // the copy alone, not the face of the later body: its outward normal
-        let (point, normal) = kept_face(&faces, &[tag("4", 301)]).unwrap();
+        let (point, normal) = kept_face(&faces, &[tag("4", 301)], &[]).unwrap();
         assert_eq!(normal, [0.0, 0.0, -1.0]);
         assert!(point[0] > 0.0 && point[0] < 10.0 && point[1] > 0.0 && point[1] < 4.0 && point[2] == 5.0);
-        assert_eq!(kept_face(&faces, &[tag("5", 301)]).unwrap_err().0, "no copy of the face alone");
-        assert_eq!(kept_face(&faces, &[tag("6", 301)]).unwrap_err().0, "several copies of the face");
-        assert_eq!(kept_face(&faces, &[tag("7", 301)]).unwrap_err().0, "face not planar");
-        assert_eq!(kept_face(&faces, &[tag("9", 301)]).unwrap_err().0, "face not stored");
+        assert_eq!(kept_face(&faces, &[tag("5", 301)], &[]).unwrap_err().0, "no copy of the face alone");
+        assert_eq!(kept_face(&faces, &[tag("6", 301)], &[]).unwrap_err().0, "several copies of the face");
+        assert_eq!(kept_face(&faces, &[tag("7", 301)], &[]).unwrap_err().0, "face not planar");
+        assert_eq!(kept_face(&faces, &[tag("9", 301)], &[]).unwrap_err().0, "face not stored");
+    }
+
+    #[test]
+    fn the_faces_around_a_picked_face_tell_its_copies_apart() {
+        let tag = |t: &str| vec![(t.to_string(), vec![301])];
+        let circle = |radius: f64| NamedEdge {
+            curve: Some(EdgeCurve::Ellipse { centre: [0.0; 3], normal: [0.0, 0.0, 1.0], major: [1.0, 0.0, 0.0], radius, ratio: 1.0 }),
+            ends: Some(([radius, 0.0, 0.0], [radius, 0.0, 0.0])),
+        };
+        // a top split by a ring: the disc inside it, the rim outside, and a rim of two edges
+        let top = |radii: &[f64]| StoredFace {
+            face: TaggedFace { tags: tag("1"), surface: Some(Surface::Plane { origin: [0.0; 3], normal: [0.0, 0.0, 1.0], u: [1.0, 0.0, 0.0] }) },
+            forward: true,
+            alone: Some(radii.iter().map(|r| circle(*r)).collect()),
+            around: None,
+            borders: Some(radii.iter().map(|r| [*r, 0.0, 0.0]).collect()),
+        };
+        let wall = |t: &str, radius: f64| StoredFace {
+            face: TaggedFace { tags: tag(t), surface: Some(Surface::Cone { centre: [0.0; 3], axis: [0.0, 0.0, 1.0], major: [1.0, 0.0, 0.0], radius, ratio: 1.0, sine: 0.0, cosine: 1.0 }) },
+            forward: true,
+            alone: None,
+            around: None,
+            borders: None,
+        };
+        let faces = vec![top(&[5.0]), top(&[6.0, 9.0]), wall("in", 5.0), wall("out", 6.0), wall("far", 9.0)];
+        let left = |around: &[&str]| {
+            let copies: Vec<&StoredFace> = faces[..2].iter().collect();
+            let around: Vec<Tags> = around.iter().map(|t| tag(t)).collect();
+            copies_around(&faces, &copies, &around).iter().map(|c| c.borders.as_ref().map_or(0, |b| b.len())).collect::<Vec<_>>()
+        };
+        // the wall the disc ends at; the two the rim ends at
+        assert_eq!(left(&["in"]), [1]);
+        assert_eq!(left(&["out", "far"]), [2]);
+        // one edge borders one face: two faces around are the rim's, stored or not
+        assert_eq!(left(&["x", "y"]), [2]);
+        // nothing told: both stay
+        assert_eq!(left(&[]), [1, 2]);
+        assert_eq!(left(&["x"]), [1, 2]);
+        let disc = kept_face(&faces, &tag("1"), &[tag("in")]).unwrap();
+        assert!(disc.0[0].hypot(disc.0[1]) < 5.0, "{disc:?}");
+        assert_eq!(kept_face(&faces, &tag("1"), &[]).unwrap_err().0, "several copies of the face");
     }
 
     #[test]

@@ -854,7 +854,10 @@ component stays its solids):
   curves`, `one face, not from its plane to one side` (a start from an
   object or at an offset, an extent to an object), `face not read` (its
   recipe), `face not stored` (no stored face has its tags), `no copy of the face alone`
-  (only on larger bodies, which are later states), `several copies of the face`, `face
+  (only on larger bodies, which are later states), `several copies of the face` (the
+  faces its recipe lists around it leave more than one or none: a copy stays that has an
+  edge for each of them at least, and an edge on each that is stored as a plane or a
+  cylinder; FORMAT.md "Several copies of the picked face"; one face only, `copies_around`), `face
   not planar`, `not along the face's normal`, and of the copy's outline `face without
   edges`, `face with an edge not read`, `face with an edge off its plane`, `face with a
   spline edge`, `no point found inside the face`. A profile of several faces has the
