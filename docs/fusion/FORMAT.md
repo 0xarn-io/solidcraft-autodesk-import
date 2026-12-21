@@ -2302,6 +2302,59 @@ away. What is said below is that object; nothing is counted.
   sides; a Shell of no face (a closed hollow body); which body it works on when no face
   says (no body selection is in the record seen); several bodies.
 
+#### Sweep
+
+`FCBB1707`, 97 in the feature lists of 46 designs of the corpus, none of them walked. **One
+sample only, outside the corpus**: object 5499 of `private-c.f3d` (stream 8, class version 6,
+628 bytes): the profile of a sketch carried once around eight edges of the one body, joined
+to it. What is said below is that object; nothing is counted.
+
+- **The record**, from offset 19: `00`, a byte 1 and u32 0 (no named values); u32 1, u32 1
+  (one of them the operation by the look: the sweep makes no body record, and the stored
+  solid reaches 5 mm below the body before it, y = −28 against −23 mm, so it is a join);
+  three bytes 0, three bytes 1, 16 zero bytes, an f64 1.0 (none known); **four items
+  `D91D429C`, of the roles `AgainstDistance` (0), `AgainstRailDistance` (1),
+  `AlongDistance` (1), `AlongRailDistance` (1)**, plain numbers: the part of the path, 0 to
+  1; `00`; **the holder `2CA5A1CD` of the path**; `00`; a reference to an object `B3E4AB56`
+  (134 bytes: a reference to the sweep, u32 1, a face copy `C46D3EEB`; as a Loft's
+  `B0387387`); **the items of `TaperAngle` (0) and `TwistAngle` (0)**; u32 2; **u32 1 and
+  the holder of the profile**, which lists one sketch selection `4BD53E5A` with its pieces,
+  as an extrude's; 12 zero bytes; **u32 1 and the holder of a body selection `9716F783`**
+  of the body it joins; then the GUID and the parts. Where a guide rail or a guide surface
+  would stand is not known.
+- **The path here is eight edges of the body**, a selection `5662F619` each, with the body
+  record, a copy `C46D3EEB` that holds no geometry and **a recipe `edge_recipe_data` of
+  four entries: the two faces the edge lies between, then the faces at its two ends**. No
+  curve of the edge is stored (a fillet's edge has a copy that is its curve). The eight,
+  in the holder's order, all with the first entry (`2`, 330), the end face of an extrude
+  at y = −23 mm:
+
+  | recipe | second entry | third | fourth |
+  |---|---|---|---|
+  | 5520 | P3 | (`57`) | (`55`) |
+  | 5527 | (`55`) | P3 | P4 |
+  | 5534 | P4 | (`55`) | (`53`) |
+  | 5541 | (`53`) | P4 | P5 |
+  | 5548 | P5 | (`53`) | (`51`) |
+  | 5555 | (`51`) | P5 | P6 |
+  | 5562 | P6 | (`51`) | (`57`) |
+  | 5569 | (`57`) | P6 | P3 |
+
+  P3 is (`3`, [301, 332])(`20`, [329, 332])(`56`, [330, 332]), P4 (`4`)(`13`)(`54`), P5
+  (`5`)(`52`)(`52`), P6 (`6`)(`27`)(`58`) with the same ids; (`55`) is (`55`, [330, 332])
+  and so on. A closed chain of four flat walls and four corners, each edge's ends the
+  walls before and behind it. The stored faces (`55`, 330) and (`57`, 330) are cylinders
+  of r 4 mm about the corners' axes, (`56`, 330) and (`58`, 330) planes at z = 30.48 and
+  x = −30.48 mm: the outer walls. **No face is stored under the tags with the id 332** (the
+  Shell before it), and the one copy kept alone of (`2`, 330) is the whole end face as the
+  Shell picked it, its edges the outer ones.
+- **Inferred, not proved**: a tag whose ids end in 332 names what the Shell made of that
+  face, its wall 1 mm inside, and (`2`, 330) is by then the rim the Shell left; the path
+  is the rim's inner loop. The design keeps no copy that has those edges.
+- **Open**: which u32 is the operation; the bytes named above; a path of sketch curves
+  (the holder would list a sketch selection, by the look); a part of the path; twist,
+  taper, a rail; where an edge named by faces lies when the faces are not stored.
+
 #### Patch and RemoveBody
 
 **A design of our own**, from plain shapes: a tube 8 mm high (r 9 and 15 mm) with a wider
