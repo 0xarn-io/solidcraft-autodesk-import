@@ -657,6 +657,21 @@ component stays its solids):
   one profile of a sketch of its own component read before it. **Not proved by a stored
   solid**: SolidCraft builds it (one wall for each curve of the longer outline), and the
   design it was read from is refused for features behind it.
+- **Shell** to the inside, with faces taken away → `shell` (FORMAT.md "Shell"): `faces` a
+  point inside each face as it was when it was picked (a plane's `inside_face`, a
+  cylinder's `cylinder_point`), `thickness` the parameter of the role `innerThickness`.
+  SolidCraft's walls lie inside the faces when no direction is written. A face with
+  several copies is the one the faces around it leave, then the one with as many edges as
+  faces around it (`kept_copy`). Refused (`shell`): `record not read` (any record but the
+  one seen, a thickness that is no such parameter above 0), `no faces`, and of a face
+  `face not read`, `face not stored`, `no copy of the face alone`, `several copies of the
+  face`, `face neither plane nor cylinder`, `cylinder of another outline` and the four of
+  a plane's outline with `no point found inside the face`. **Not proved by a stored
+  solid**: on the one design it was read from SolidCraft's shell fails (`SMLib shell: ...
+  relating the operands' entities failed`, at a vertex where the loft's wall meets the
+  plate, with either face alone and at 0.5 and 0.99 mm too), so that design stays its
+  exact solid; a box shelled so headless is hollow with both faces open. Not reduced to a
+  design of our own yet (docs/fusion/REFUSALS.md has no case for it).
 - **Patch** on one whole circle of a body's edges → `patch` (FORMAT.md "Patch and
   RemoveBody"): `body` the body's name, `edges` a point of the circle, `profiles` `all`,
   `body_names` the surface body by its record. Refused (`patch`): any record but the one
