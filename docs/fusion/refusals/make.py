@@ -47,6 +47,31 @@ def blend(kind, id_, edges, size):
     return {'type': kind, 'id': id_, 'name': '%s%d' % (kind.capitalize(), id_), 'edges': [list(e) for e in edges], 'radius' if kind == 'fillet' else 'distance': size, 'component': 2}
 
 
+def outline(id_, z, corners):
+    """A sketch at the height z of a closed outline through `corners` (x, y, radius),
+    counter-clockwise; a radius rounds the corner."""
+    pts, curves, ends = [], [], []
+    n = len(corners)
+    for i, (x, y, r) in enumerate(corners):
+        if not r:
+            pts.append((x, y))
+            ends.append((len(pts), len(pts)))
+            continue
+        u = (corners[i - 1][0] - x, corners[i - 1][1] - y)
+        v = (corners[(i + 1) % n][0] - x, corners[(i + 1) % n][1] - y)
+        u, v = [(w[0] / math.hypot(*w), w[1] / math.hypot(*w)) for w in (u, v)]
+        half = math.acos(u[0] * v[0] + u[1] * v[1]) / 2
+        t, far = r / math.tan(half), r / math.sin(half)
+        mid = math.hypot(u[0] + v[0], u[1] + v[1])
+        pts += [(x + u[0] * t, y + u[1] * t), (x + v[0] * t, y + v[1] * t), (x + (u[0] + v[0]) / mid * far, y + (u[1] + v[1]) / mid * far)]
+        a, b, c = len(pts) - 2, len(pts) - 1, len(pts)
+        # a corner that turns left is rounded counter-clockwise
+        curves.append(('arc', c, a, b) if u[0] * v[1] - u[1] * v[0] < 0 else ('arc', c, b, a))
+        ends.append((a, b))
+    curves += [('line', ends[i][1], ends[(i + 1) % n][0]) for i in range(n)]
+    return sketch(id_, {'type': 'custom', 'plane': {'origin': [0.0, 0.0, z], 'x_dir': [1.0, 0.0, 0.0], 'y_dir': [0.0, 1.0, 0.0]}}, pts, curves)
+
+
 def design(name, features):
     return {'format': 'solidcraft/96', 'name': name, 'units': 'mm', 'params': [], 'features': features, 'components': [{'id': 2, 'name': name, 'parent': 0}],
             'occurrences': [{'id': 3, 'component': 2, 'parent': 0, 'name': name + ':1', 'grounded': True,
@@ -128,6 +153,22 @@ def designs():
     out['full-round-of-a-rim-past-rounded-corners'] = design('full-round-of-a-rim-past-rounded-corners', wall('1 mm'))
     out['full-round-of-a-rim-past-rounded-corners.narrower'] = design('full-round-of-a-rim-past-rounded-corners.narrower', wall('0.9 mm'))
     out['full-round-of-a-rim-past-rounded-corners.no-corners'] = design('full-round-of-a-rim-past-rounded-corners.no-corners', wall('1 mm', False))
+    # 7. A shell of a loft from an outline with a rounded notch to one without: a square of
+    # 60 mm with corners of 5 mm, a notch 20 wide and 10 deep in one side with all four
+    # corners rounded with 4 mm, lofted 10 mm down to the square without the notch; hollowed
+    # to walls of 1 mm, the lower face taken away. With walls of 0.5 mm, with the notch
+    # rounded with 3 mm, and with the upper face taken away it builds.
+    def lofted(rounds, wall, lower=True):
+        square = [(-30, -30, 5), (30, -30, 5), (30, 30, 5), (-30, 30, 5)]
+        notched = [(-30, -30, 5), (-10, -30, rounds), (-10, -20, rounds), (10, -20, rounds), (10, -30, rounds)] + square[1:]
+        loft = {'type': 'loft', 'id': 6, 'name': 'Loft6', 'sections': [{'sketch': k, 'profiles': {'type': 'points', 'points': [[0.0, 20.0]]}} for k in (4, 5)],
+                'operation': 'new_body', 'component': 2}
+        shell = {'type': 'shell', 'id': 7, 'name': 'Shell7', 'faces': [[0.0, 20.0, -10.0 if lower else 0.0]], 'thickness': wall, 'component': 2}
+        return [outline(4, 0.0, notched), outline(5, -10.0, square), loft, shell]
+    out['shell-of-a-loft-from-a-rounded-notch'] = design('shell-of-a-loft-from-a-rounded-notch', lofted(4, '1 mm'))
+    out['shell-of-a-loft-from-a-rounded-notch.thinner'] = design('shell-of-a-loft-from-a-rounded-notch.thinner', lofted(4, '0.5 mm'))
+    out['shell-of-a-loft-from-a-rounded-notch.smaller-rounds'] = design('shell-of-a-loft-from-a-rounded-notch.smaller-rounds', lofted(3, '1 mm'))
+    out['shell-of-a-loft-from-a-rounded-notch.upper-face'] = design('shell-of-a-loft-from-a-rounded-notch.upper-face', lofted(4, '1 mm', False))
     return out
 
 

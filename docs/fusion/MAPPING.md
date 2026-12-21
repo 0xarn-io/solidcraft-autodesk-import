@@ -670,8 +670,8 @@ component stays its solids):
   solid**: on the one design it was read from SolidCraft's shell fails (`SMLib shell: ...
   relating the operands' entities failed`, at a vertex where the loft's wall meets the
   plate, with either face alone and at 0.5 and 0.99 mm too), so that design stays its
-  exact solid; a box shelled so headless is hollow with both faces open. Not reduced to a
-  design of our own yet (docs/fusion/REFUSALS.md has no case for it).
+  exact solid; a box shelled so headless is hollow with both faces open. Reduced to a
+  design of our own: docs/fusion/REFUSALS.md case 7.
 - **Sweep** of one sketch profile along the whole of a chain of a body's edges, joined →
   `sweep` (FORMAT.md "Sweep"): `sketch` and `profiles` as an extrude's, `path_body` the
   body's name, `path_edges` a point on each edge, `path_sketch` 0 and `path` empty,

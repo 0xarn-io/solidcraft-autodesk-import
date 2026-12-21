@@ -14,7 +14,9 @@ corpus are run 13's, on 0.62.0, with the check run again on 2026-12-18 for the f
 or an offset SolidCraft refuses; 22 files are held back by nothing else. Both are upper
 bounds: our reading was checked on the smallest file of a row only, and one such file was
 ours (below). Cases 5 and 6 were added and run on 2026-12-20, from a design outside the
-corpus: they are in no count.
+corpus: they are in no count. Case 7 was added and run on 2026-12-21, from another design
+outside the corpus; there the stored solid does not show that our reading of the features
+before the Shell is right (below).
 
 ## To see a case again
 
@@ -34,6 +36,7 @@ exits 0. Run it with a data folder of the test's own (`XDG_DATA_HOME=out/sc-data
 | 4b | `round-at-a-foot-onto-a-rounded-edge.both-pieces` | "the fillet meets a corner of this kind, which SMLib's blends do not handle yet (where its edges run on tangentially into each other, or meet in a way no blend corner builds)" | 3 / 3 with these words (not looked at) | |
 | 5 | `round-a-little-wider-than-the-ring-around-a-rod` | "the fillet is larger than the faces beside its edges allow, at the edge at (-6.000, 0.000, 0.000), limited by the face containing (-3.639, 19.666, 0.000): a contact line leaves the face it rolls on; it builds at a radius of 13.99 mm" | not counted; outside it 1, the same words | `private-a.f3d` (outside the corpus) |
 | 6 | `full-round-of-a-rim-past-rounded-corners` | "SMLib fillet: operation: the blend failed (status 1001): not_found: the fillet edge matches none of the 27 edges of the fillet B-rep" | not counted; outside it 1, with "Fillet Surface Computation Failure: Fillet Face Creation Error" | `private-a.f3d` (outside the corpus) |
+| 7 | `shell-of-a-loft-from-a-rounded-notch` | "SMLib shell: SMLib's check refuses the result: 2 failed tests: SmBSplineCurve::Test #13 Bad CurveCusp: 2D BSplineCurve Warning: Extremely small radius of curvature (often an almost kink point - sometimes what's desired) (offset=5.8908616e-05, tolerance=0.00011296407) [owner SmBSplineCurve] [edge 71]" and the same of edge 77 | not counted; outside it 1, the same words for the loft alone, others with the plate on it | `private-c.f3d` (outside the corpus) |
 
 1. **A round larger than the cylinder it rolls in.** A pin of radius 5 mm with a conical tip
    (revolve), the edge between cylinder and cone rounded with 20 mm. The round is a piece of a
@@ -92,6 +95,26 @@ exits 0. Run it with a data folder of the test's own (`XDG_DATA_HOME=out/sc-data
    rounds end; SolidCraft passes over a smooth edge among sharp ones
    (`docs/WORKING-NOTES.md`), and with those left out the fillet fails as before. No
    design of our own shows it possible.
+7. **A shell of a loft from an outline with a rounded notch to one without.** A square of
+   60 mm with corners of 5 mm and a notch 20 mm wide and 10 deep in one side, the notch's
+   four corners rounded with 4 mm, lofted 10 mm down to the same square without the notch
+   (SolidCraft's loft: a wall for each of the 16 curves of the notched outline); hollowed to
+   walls of 1 mm, the lower face taken away. Refused, and so at 0.8, 1.2, 1.5 and 2 mm and
+   with the notch rounded with 3.5, 4.5 or 5 mm. It builds with walls of 0.5 mm
+   (`.thinner`, 2840.14 mm³), with the notch rounded with 3 mm (`.smaller-rounds`, 5554.43
+   mm³) and with the upper face taken away in place of the lower (`.upper-face`, 5740.89
+   mm³), so the walls of 1 mm fit the shape. The sample: a loft from an outline of 24
+   curves (four notches, rounded with 4 mm) to one of 12, joined to a plate, then a Shell of
+   1 mm with two faces taken away. Its loft alone, shelled, has these words; with the
+   plate on it: "SMLib shell: operation: solidcore: boolean::topology_intersector::p1::
+   relate: relating the operands' entities failed: the vertex at ... of the B-rep is
+   related to the vertex at ... and was asked for the vertex at ...: another entity is
+   already related to the other one" (with either face alone and at 0.99 mm too; at 0.5 mm
+   "imprinting on a face failed: a merged vertex needs tolerance 0.0011..."). **Not ruled
+   out on our side**: the Shell is the first feature of that design SolidCraft does not
+   build, so its stored solid has not confirmed the loft as we write it (which corner goes
+   to which is SolidCraft's own pairing, `docs/fusion/MAPPING.md` "Loft"); the design of
+   our own is SolidCraft's loft and SolidCraft's shell whatever the sample means.
 
 ## Not reproduced, reading not checked beyond the words
 
