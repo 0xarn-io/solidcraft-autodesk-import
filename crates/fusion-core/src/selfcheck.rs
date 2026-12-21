@@ -672,6 +672,13 @@ fn failed_at(reply: &Value, features: usize) -> Option<usize> {
 /// nothing (docs/WORKING-NOTES.md "Reading our STEP").
 const SEAM_EDGES: &str = "seam edges added to faces that wind around their surface";
 
+/// What SolidCraft warns of a Stitch whose result is a surface, as the file's is where a
+/// Thicken follows: nothing against it, and a solid that should have closed is missed when
+/// the bodies are compared.
+fn stays_open(f: &Value, warning: &str) -> bool {
+    f["type"] == "StitchFeature" && warning.starts_with("Stitch result `") && warning.contains("` remains open (boundary edges: ") && warning.matches("Stitch result `").count() == 1 && warning.ends_with(").")
+}
+
 /// What SolidCraft says against the feature `f` of a timeline: its error, or its warning.
 /// The warning of an import feature (a base feature of a history) is its solid's, not the
 /// history's, while everything it says is what leaves a stored solid the reference
@@ -686,7 +693,7 @@ fn said(f: &Value) -> Option<&str> {
     }
     let warning = text(&f["warning"])?;
     let solid = f["type"] == "BaseFeature" && warning.split("; ").all(|n| n.contains(SEAM_EDGES) || n.contains(measure::EDGE_GAP));
-    (!solid).then_some(warning)
+    (!solid && !stays_open(f, warning)).then_some(warning)
 }
 
 /// What SolidCraft said of a history it opened, when it does not stand as built: a feature
@@ -903,7 +910,11 @@ fn decide_one(candidate: import::Candidate, host: &mut Option<&mut dyn Host>, ke
         out.refuse(true, code, "", why, keep);
         return out;
     }
-    let built: Vec<Value> = reply["bodies"].as_array().cloned().unwrap_or_default();
+    let mut built: Vec<Value> = reply["bodies"].as_array().cloned().unwrap_or_default();
+    // the file's own surface bodies are no solids to compare
+    if out.history.as_ref().is_some_and(|h| h.sheets) {
+        built.retain(|b| b["closed"] != false);
+    }
     let mut differ = compared(&want.iter().collect::<Vec<&Value>>(), &built);
     if !differ.is_empty() && !joined.is_empty() {
         let rest: Vec<&Value> = want.iter().enumerate().filter(|(k, _)| !joined.iter().any(|j| j.1.contains(k))).map(|(_, b)| b).collect();
@@ -1036,7 +1047,10 @@ fn history_within(histories: Vec<import::Candidate>, solids: &Value, mut host: O
                     let rest = || all.iter().filter(|d| others && d.history.is_none());
                     let stored: Vec<Placed> = rest().filter_map(|d| Some((d.stored.as_deref()?, d.placements.as_slice()))).collect();
                     let more = rest().any(|d| d.stored.is_none());
-                    let bodies: Vec<Value> = reply["bodies"].as_array().cloned().unwrap_or_default();
+                    let mut bodies: Vec<Value> = reply["bodies"].as_array().cloned().unwrap_or_default();
+                    if all.iter().filter_map(|d| d.history.as_ref()).any(|h| h.sheets) {
+                        bodies.retain(|b| b["closed"] != false);
+                    }
                     let features = all.iter().filter_map(|d| d.history.as_ref()).map(|h| h.features.len()).sum();
                     if let Some((code, why)) = not_built(&reply, &values, features) {
                         let kept = || all.iter().enumerate().filter(|(_, d)| d.history.is_some());
@@ -2001,6 +2015,12 @@ mod tests {
         assert_eq!(refused(&reply("BaseFeature", Some("no body"), seam)), (Some("history-rebuild"), Some(0)));
         // the same words on a feature that is no import feature: not built
         assert_eq!(refused(&reply("ExtrudeFeature", None, seam)), (Some("history-rebuild"), Some(0)));
+        // a Stitch that stays a surface is built; other words of it, and an error, are not
+        let open = "Stitch result `Body 400` remains open (boundary edges: 6).";
+        assert_eq!(refused(&reply("StitchFeature", None, open)), (None, None));
+        assert_eq!(refused(&reply("ExtrudeFeature", None, open)), (Some("history-rebuild"), Some(0)));
+        assert_eq!(refused(&reply("StitchFeature", None, &format!("{open} 2 faces were left out"))), (Some("history-rebuild"), Some(0)));
+        assert_eq!(refused(&reply("StitchFeature", Some("no body"), open)), (Some("history-rebuild"), Some(0)));
     }
 
     #[test]

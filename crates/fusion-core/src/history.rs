@@ -681,6 +681,8 @@ pub struct History {
     /// The timeline entries of the component that make no geometry and are left out, by
     /// kind: (the kind's name, how many).
     pub neutral: Vec<(&'static str, usize)>,
+    /// Whether surface bodies stand at the end of the history, as they do in the file.
+    pub sheets: bool,
 }
 
 impl History {
@@ -3461,11 +3463,19 @@ struct SweepRecord {
 fn sweep_record(design: &Design, id: u64) -> Option<SweepRecord> {
     let d = design.bytes(id);
     let mut c = Cursor { d, p: 19 };
-    if c.take(6)? != [0, 1, 0, 0, 0, 0] {
+    // without named values, or with none of them
+    match c.take(2)? {
+        [0, 0] => {}
+        [0, 1] if c.u32()? == 0 => {}
+        _ => return None,
+    }
+    // the operation (1: a join), a byte 1, a number not known (0 or 3), three bytes 1 and a
+    // direction, the normal of the profile's sketch
+    if c.u32()? != 1 || c.u8()? != 1 || !matches!(c.u32()?, 0 | 3) || c.take(5)? != [0, 0, 1, 1, 1] {
         return None;
     }
-    // two u32 1 (one of them the operation, a join, by the look), three bytes 0, three 1
-    if c.take(14)? != [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1] || c.take(16)?.iter().any(|b| *b != 0) || c.f64()? != 1.0 {
+    let normal = [c.f64()?, c.f64()?, c.f64()?];
+    if (dot(normal, normal) - 1.0).abs() > 1e-9 {
         return None;
     }
     let item = |c: &mut Cursor| design.reference(c)?.id().filter(|i| design.group(*i) == ITEM);
@@ -3480,6 +3490,7 @@ fn sweep_record(design: &Design, id: u64) -> Option<SweepRecord> {
     }
     design.reference(&mut c)?.id()?;
     let (taper, twist) = (item(&mut c)?, item(&mut c)?);
+    // 2: the profile square to the path (1: parallel to itself)
     if c.u32()? != 2 || c.u32()? != 1 {
         return None;
     }
@@ -3489,6 +3500,92 @@ fn sweep_record(design: &Design, id: u64) -> Option<SweepRecord> {
     }
     let body = holder(&mut c)?;
     Some(SweepRecord { items: [along, against, along_rail, against_rail, taper, twist], path, profile, body })
+}
+
+/// A point on each edge of a path whose edges the design names only by faces, mm: `edges`
+/// the entries of each edge's recipe, the two faces it lies between and the faces at its
+/// two ends (docs/fusion/FORMAT.md "Sweep"). Of the edges of a plane: straight between it
+/// and another plane, or an arc between it and a cylinder that stands on it, each end at a
+/// plane or a cylinder it runs into smoothly, or at a plane that cuts it. None when a face
+/// is not stored in one surface, or lies otherwise.
+fn path_points(faces: &[StoredFace], edges: &[Vec<Tags>]) -> Option<Vec<[f64; 3]>> {
+    enum Wall {
+        Plane([f64; 3], [f64; 3]),
+        /// A point of the axis, its direction, the radius.
+        Round([f64; 3], [f64; 3], f64),
+    }
+    let add = |a: [f64; 3], b: [f64; 3], k: f64| [a[0] + k * b[0], a[1] + k * b[1], a[2] + k * b[2]];
+    let sub = |a: [f64; 3], b: [f64; 3]| add(a, b, -1.0);
+    let unit = |v: [f64; 3]| {
+        let long = dot(v, v).sqrt();
+        (long > 1e-9).then(|| v.map(|c| c / long))
+    };
+    let wall = |surface: &Surface| match surface {
+        Surface::Plane { origin, normal, .. } => Some(Wall::Plane(*origin, unit(*normal)?)),
+        Surface::Cone { centre, axis, radius, sine, ratio, .. } if sine.abs() <= 1e-12 && *ratio == 1.0 => Some(Wall::Round(*centre, unit(*axis)?, *radius)),
+        _ => None,
+    };
+    let alike = |a: &Wall, b: &Wall| match (a, b) {
+        (Wall::Plane(o, n), Wall::Plane(p, m)) => (dot(*n, *m).abs() - 1.0).abs() < 1e-9 && dot(sub(*p, *o), *n).abs() < 1e-5,
+        (Wall::Round(o, n, r), Wall::Round(p, m, s)) => {
+            let off = sub(*p, *o);
+            let off = add(off, *n, -dot(off, *n));
+            (dot(*n, *m).abs() - 1.0).abs() < 1e-9 && dot(off, off).sqrt() < 1e-5 && (r - s).abs() < 1e-5
+        }
+        _ => false,
+    };
+    // the faces of exactly these tags, or those that carry later features' beside them
+    let find = |tags: &Tags| {
+        let holds = |f: &&StoredFace| tags.iter().all(|t| f.face.tags.contains(t));
+        let exact: Vec<&StoredFace> = faces.iter().filter(holds).filter(|f| f.face.tags.len() == tags.len()).collect();
+        let found = if exact.is_empty() { faces.iter().filter(holds).collect() } else { exact };
+        let mut walls = found.into_iter().map(|f| f.face.surface.as_ref().and_then(wall));
+        let first = walls.next()??;
+        walls.all(|w| w.is_some_and(|w| alike(&w, &first))).then_some(first)
+    };
+    let mut points = Vec::with_capacity(edges.len());
+    for edge in edges {
+        let [a, b, c, d] = &edge[..] else { return None };
+        let (Wall::Plane(o, n), side) = (find(a)?, find(b)?) else { return None };
+        let ends = [find(c)?, find(d)?];
+        let point = match side {
+            Wall::Plane(p, m) => {
+                let along = unit(cross(n, m))?;
+                // down the side's plane to the other: a point of both
+                let down = unit(add(n, m, -dot(n, m)))?;
+                let start = add(p, down, -dot(sub(p, o), n) / dot(down, n));
+                let mut mid = [0.0; 3];
+                for end in &ends {
+                    let t = match end {
+                        Wall::Plane(q, l) if dot(along, *l).abs() > 1e-6 => dot(sub(*q, start), *l) / dot(along, *l),
+                        // a round the edge runs into smoothly: it ends abreast of the axis
+                        Wall::Round(q, axis, r) if (dot(*axis, n).abs() - 1.0).abs() < 1e-9 && (dot(sub(*q, start), m).abs() - r).abs() < 1e-5 => dot(sub(*q, start), along),
+                        _ => return None,
+                    };
+                    mid = add(mid, add(start, along, t), 0.5);
+                }
+                mid
+            }
+            Wall::Round(q, axis, r) if (dot(axis, n).abs() - 1.0).abs() < 1e-9 => {
+                let centre = add(q, axis, dot(sub(o, q), n) / dot(axis, n));
+                let mut out = [0.0; 3];
+                for end in &ends {
+                    // where the arc runs into a plane smoothly
+                    let Wall::Plane(p, m) = end else { return None };
+                    let off = dot(sub(*p, centre), *m);
+                    if dot(*m, n).abs() > 1e-9 || (off.abs() - r).abs() > 1e-5 {
+                        return None;
+                    }
+                    out = add(out, *m, off / r);
+                }
+                // the middle of the shorter arc; none is shorter of two half circles
+                add(centre, unit(out).filter(|_| dot(out, out) > 1e-6)?, r)
+            }
+            _ => return None,
+        };
+        points.push(point.map(num));
+    }
+    Some(points)
 }
 
 /// A Shell's record (docs/fusion/FORMAT.md "Shell"): the item of its inner thickness and
@@ -5860,6 +5957,8 @@ fn parts_of(design: &Design) -> Result<(Split, HashMap<u64, u64>), Refusal> {
 struct Shared<'a> {
     /// The tagged faces of the design's model blobs, read when a feature names a face.
     faces: &'a dyn Fn() -> Vec<StoredFace>,
+    /// The tagged faces of the design's bodies as they are at the end.
+    last: &'a dyn Fn() -> Vec<StoredFace>,
     stored: std::cell::OnceCell<Vec<StoredFace>>,
     all: Vec<Parameter>,
     /// Parameter objects of a layout that is not read.
@@ -5905,12 +6004,12 @@ pub fn read(meta_stream: &[u8], bulk: &[u8]) -> Result<Vec<(u64, Result<History,
 /// As [`read`]; `faces` gives the tagged faces of the design's model blobs (`.smb`), asked
 /// for once when a feature names a face.
 pub fn read_with(meta_stream: &[u8], bulk: &[u8], faces: &dyn Fn() -> Vec<StoredFace>) -> Result<Vec<(u64, Result<History, Refusal>)>, Refusal> {
-    read_past(meta_stream, bulk, faces, None).map(|x| x.0)
+    read_past(meta_stream, bulk, faces, &Vec::new, None).map(|x| x.0)
 }
 
 /// [`read_with`]; `blockers` is given, for each component, everything that stands in the
 /// way of its history ([`blockers`]). What is read and refused is the same with or without.
-fn read_past(meta_stream: &[u8], bulk: &[u8], faces: &dyn Fn() -> Vec<StoredFace>, mut blockers: Option<&mut Vec<(u64, Vec<Blocker>)>>) -> Result<Histories, Refusal> {
+fn read_past(meta_stream: &[u8], bulk: &[u8], faces: &dyn Fn() -> Vec<StoredFace>, last: &dyn Fn() -> Vec<StoredFace>, mut blockers: Option<&mut Vec<(u64, Vec<Blocker>)>>) -> Result<Histories, Refusal> {
     let unread = |why: String| refusal("streams", "", why);
     let meta = structure::meta(meta_stream).map_err(unread)?;
     let design = Design::new(&meta, bulk).map_err(unread)?;
@@ -5949,6 +6048,7 @@ fn read_past(meta_stream: &[u8], bulk: &[u8], faces: &dyn Fn() -> Vec<StoredFace
     let order = [feature_list(&design)?.into_iter().enumerate().map(|(k, f)| (f, k)).collect(), timeline.enumerate().map(|(k, f)| (f, k)).collect()];
     let mut shared = Shared {
         faces,
+        last,
         stored: std::cell::OnceCell::new(),
         all,
         unread_parameters,
@@ -6332,6 +6432,12 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     let mut surfaces: BTreeSet<u64> = BTreeSet::new();
     // those a revolve turned to both sides of its sketch: a point of the sketch's plane and its normal
     let mut two_sided: HashMap<u64, ([f64; 3], [f64; 3])> = HashMap::new();
+    // the surface bodies that are a revolve's, or made of its faces: SolidCraft's face the
+    // other way than the file's
+    let mut turned_over: BTreeSet<u64> = BTreeSet::new();
+    // of the two halves an Unstitch makes of a revolve to both sides, the one on the far
+    // side of the sketch's plane: the sewn surface faces as it does
+    let mut far_halves: BTreeSet<u64> = BTreeSet::new();
     // the flat patches on one circle: the circle, by the patch's body record
     let mut discs: HashMap<u64, ([f64; 3], [f64; 3], [f64; 3], f64)> = HashMap::new();
     // the pieces of a Split whose names SolidCraft has the other way round: the name of
@@ -6360,10 +6466,10 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         }
         own
     };
-    // the body records each feature made, when a Combine, a Move, a Mirror or a pattern has
+    // the body records each feature made, when a Combine, a Move, a Mirror, a Sweep or a pattern has
     // to find bodies
     let mut records: HashMap<u64, Vec<u64>> = HashMap::new();
-    if list.iter().any(|f| matches!(design.group(*f), COMBINE | MOVE | MIRROR | PATTERN | CIRCULAR | REVERSE_NORMAL | UNSTITCH | STITCH | THICKEN | PATCH | SPLIT | REMOVE_BODY)) {
+    if list.iter().any(|f| matches!(design.group(*f), COMBINE | MOVE | MIRROR | PATTERN | CIRCULAR | REVERSE_NORMAL | UNSTITCH | STITCH | THICKEN | PATCH | SPLIT | REMOVE_BODY | SWEEP)) {
         for r in design.of(BODY_RECORD) {
             if let Some((_, maker, _)) = body_record(design, r) {
                 records.entry(maker).or_default().push(r);
@@ -7273,12 +7379,26 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 r
             };
             let profile = profile_of(design, *pieces, sketch, false).map_err(named_so)?;
-            // an edge with no curve of its own, named by the faces it lies between
-            let by_faces = |s: &u64| design.refs_of(*s, RECIPE).iter().any(|r| structure::header(design.bytes(*r), *r).and_then(|(_, p)| recipe_entries(design.bytes(*r), p)).is_some_and(|(_, name)| name == "edge_recipe_data"));
-            if held(design, sweep.path).is_some_and(|l| l.iter().any(by_faces)) {
-                return no("sweep", "path edges named by their faces", "follows edges the design names only by the faces they lie between, which are not found yet");
-            }
-            let edges = edge_points(design, sweep.path).map_err(|(what, why)| refusal("sweep", what, me(&why)))?;
+            // edges with no curve of their own, named by the faces they lie between
+            let by_faces = |s: &u64| {
+                let [recipe] = design.refs_of(*s, RECIPE)[..] else { return None };
+                let d = design.bytes(recipe);
+                structure::header(d, recipe).and_then(|(_, p)| recipe_entries(d, p)).filter(|(_, name)| name == "edge_recipe_data").map(|(entries, _)| entries)
+            };
+            let listed_edges = held(design, sweep.path).unwrap_or_default();
+            let edges = if listed_edges.iter().any(|s| by_faces(s).is_some()) {
+                let entries: Option<Vec<Vec<Tags>>> = listed_edges.iter().map(by_faces).collect();
+                let Some(points) = entries.and_then(|e| {
+                    let mut all = shared.stored.get_or_init(|| (shared.faces)()).clone();
+                    all.extend((shared.last)());
+                    path_points(&all, &e)
+                }) else {
+                    return no("sweep", "path edges named by their faces", "follows edges the design names only by the faces they lie between, which are not stored, or not as planes and rounds that tell the edges");
+                };
+                points
+            } else {
+                edge_points(design, sweep.path).map_err(|(what, why)| refusal("sweep", what, me(&why)))?
+            };
             let Some(of) = held_body(design, sweep.body) else {
                 return no("sweep", "body not found", "has a body that is not found");
             };
@@ -7416,6 +7536,14 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             let faces = surface_face_points(design, shared, &picked, two_sided.get(record).copied()).map_err(|(what, why)| refusal("unstitch", what, me(why)))?;
             surfaces.remove(record);
             surfaces.extend(made.iter().copied());
+            if turned_over.contains(record) {
+                turned_over.extend(made.iter().copied());
+            }
+            // the records stand in the order of the faces (FORMAT.md "The surface features")
+            if let (Some((origin, normal)), 2) = (two_sided.get(record), made.len()) {
+                let side = |p: &[f64; 3]| (0..3).map(|k| (p[k] - origin[k]) * normal[k]).sum::<f64>();
+                far_halves.extend(made.iter().zip(&faces).filter(|(_, p)| side(p) < 0.0).map(|(r, _)| *r));
+            }
             out.features.push(Feature::Unstitch { name: unique(named(d, "Unstitch", place)), body: format!("Body {record}"), faces, made: made.iter().map(|r| format!("Body {r}")).collect() });
             continue;
         }
@@ -7453,6 +7581,13 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 surfaces.remove(r);
             }
             surfaces.insert(made);
+            if held.iter().all(|r| turned_over.contains(r)) {
+                turned_over.insert(made);
+            }
+            // SolidCraft's sewn surface faces as its first body does, the file's as the half
+            // on the far side of the sketch
+            let mut held = held;
+            held.sort_by_key(|r| !far_halves.contains(r));
             surface_sizes.push((out.features.len(), 0, tolerance));
             out.features.push(Feature::Stitch { name: unique(named(d, "Stitch", place)), bodies: held.iter().map(|r| format!("Body {r}")).collect(), tolerance: String::new(), made: format!("Body {made}") });
             continue;
@@ -7484,6 +7619,10 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             // SolidCraft thickens whole bodies: right only when the faces are all of each body
             if bodies.is_empty() || !bodies.iter().all(|r| surfaces.contains(r)) {
                 return no("bodies not read", "names faces of a body that is no surface read before it");
+            }
+            // the side is known of a revolve's surface only
+            if !bodies.iter().all(|r| turned_over.contains(r)) {
+                return no("side not known", "thickens a surface that is no revolve's, whose side is not known");
             }
             let Some(thickness) = record.thickness.and_then(|i| by_item.get(&i).copied()).filter(|p| p.role == "Thickness" && p.value.is_finite() && p.value.abs() * MM > 1e-7) else {
                 return no("thickness not read", "has a thickness that is not read");
@@ -7673,6 +7812,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 });
                 out.features.push(Feature::SplitFace { name: unique(format!("{name} (sides)")), body, faces: walls, plane });
                 surfaces.insert(record);
+                turned_over.insert(record);
                 two_sided.insert(record, (sketch.origin, sketch.normal));
                 continue;
             }
@@ -8055,6 +8195,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     let (params, values) = parameters(&wanted, &mut out.losses);
     let written: BTreeSet<&str> = values.iter().map(|v| v.0.as_str()).collect();
     out.params = params;
+    out.sheets = !surfaces.is_empty();
     for (k, p) in distances {
         // an extrude's side says the sign: the length is the distance without it
         let length = match (written.contains(p.name.as_str()), p.value < 0.0) {
@@ -8092,7 +8233,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             (Feature::SurfaceRevolve { angle, .. }, 0) => *angle = value,
             (Feature::SurfaceRevolve { second, .. }, _) => *second = Some(value),
             (Feature::Stitch { tolerance, .. }, _) => *tolerance = value,
-            (Feature::Thicken { thickness, .. }, _) => *thickness = value,
+            // SolidCraft's surface of a revolve faces the other way: the other sign
+            (Feature::Thicken { thickness, .. }, _) => *thickness = if written.contains(p.name.as_str()) { format!("-{value}") } else { format!("{} mm", num(-p.value * MM)) },
             _ => {}
         }
     }
@@ -8389,7 +8531,7 @@ pub(crate) fn moved_out(meta: &Meta, bulk: &[u8]) -> BTreeSet<u64> {
 pub fn blockers(data: &[u8]) -> Result<Vec<(u64, Vec<Blocker>)>, Refusal> {
     let (_, meta, bulk) = structure::streams(data).map_err(|e| refusal("streams", "", e.to_string()))?;
     let mut out = Vec::new();
-    read_past(&meta, &bulk, &|| stored_faces(data), Some(&mut out))?;
+    read_past(&meta, &bulk, &|| stored_faces(data, false), &|| stored_faces(data, true), Some(&mut out))?;
     Ok(out)
 }
 
@@ -8402,14 +8544,15 @@ pub type Histories = (Vec<(u64, Result<History, Refusal>)>, Vec<(u64, History)>)
 /// The histories of the design in the archive `data` (a `.f3d`), by component ([`read`]).
 pub fn of_design(data: &[u8]) -> Result<Histories, Refusal> {
     let (_, meta, bulk) = structure::streams(data).map_err(|e| refusal("streams", "", e.to_string()))?;
-    read_past(&meta, &bulk, &|| stored_faces(data), None)
+    read_past(&meta, &bulk, &|| stored_faces(data, false), &|| stored_faces(data, true), None)
 }
 
 /// The tagged faces of the model blobs (`.smb`) of the design in the archive `data`, as far
 /// as they read: beside the bodies, these blobs keep a copy of each face a feature names.
-fn stored_faces(data: &[u8]) -> Vec<StoredFace> {
+/// `last`: those of the blobs of the bodies as they are at the end (`.smbh`).
+fn stored_faces(data: &[u8], last: bool) -> Vec<StoredFace> {
     let mut out = Vec::new();
-    for member in crate::blob_members(data).unwrap_or_default().iter().filter(|m| !m.history) {
+    for member in crate::blob_members(data).unwrap_or_default().iter().filter(|m| m.history == last) {
         let Ok(blob) = member.read(data) else { continue };
         if let Ok((parsed, stream)) = crate::parsed(&blob) {
             let tagged = autodesk_core::brep::tagged_faces(&parsed, &stream);
@@ -11180,6 +11323,32 @@ mod tests {
             ..History::default()
         };
         assert_eq!(h.written(7, 2)[0], json!({ "type": "shell", "id": 7, "name": "Shell1", "faces": [[1.0, 2.0, 3.0]], "thickness": "d33", "component": 2 }));
+        // a rim named by faces: on the plane z = 0, a flat wall at y = -4 between a round of
+        // radius 2 about (6, -2) and a wall across at x = -3; and that round itself
+        let flat = |t: &str, more: bool, origin: [f64; 3], normal: [f64; 3]| {
+            let mut tags = tag(t);
+            tags.extend(more.then(|| ("9".to_string(), vec![313])));
+            StoredFace { face: TaggedFace { tags, surface: Some(Surface::Plane { origin, normal, u: [0.0, 0.0, 1.0] }) }, forward: true, alone: None, around: None, borders: None }
+        };
+        let mut round = wall("round", 2.0);
+        round.face.surface = Some(Surface::Cone { centre: [6.0, -2.0, 7.0], axis: [0.0, 0.0, 1.0], major: [1.0, 0.0, 0.0], radius: 2.0, ratio: 1.0, sine: 0.0, cosine: 1.0 });
+        let mut rim = vec![
+            flat("top", false, [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            // a later feature's tag beside its own
+            flat("side", true, [0.0, -4.0, 5.0], [0.0, -1.0, 0.0]),
+            flat("next", false, [8.0, 0.0, 5.0], [1.0, 0.0, 0.0]),
+            flat("end", false, [-3.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+            round,
+        ];
+        let entries = |names: [&str; 4]| names.map(|t| tag(t)).to_vec();
+        let points = path_points(&rim, &[entries(["top", "side", "round", "end"]), entries(["top", "round", "side", "next"])]).unwrap();
+        assert_eq!(points[0], [1.5, -4.0, 0.0]);
+        let h = 2.0 * 0.5f64.sqrt();
+        assert!((points[1][0] - 6.0 - h).abs() < 1e-6 && (points[1][1] + 2.0 + h).abs() < 1e-6 && points[1][2] == 0.0, "{points:?}");
+        // a face not stored, and one stored in two places
+        assert_eq!(path_points(&rim, &[entries(["top", "side", "round", "x"])]), None);
+        rim.push(flat("end", false, [-5.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
+        assert_eq!(path_points(&rim, &[entries(["top", "side", "round", "end"])]), None);
         let h = History {
             features: vec![Feature::Sweep { name: "Sweep1".into(), sketch: 3, profile: vec![[1.0, 2.0]], body: "Body1".into(), edges: vec![[4.0, 5.0, 6.0]] }],
             ..History::default()
