@@ -72,6 +72,7 @@ const HOLE_PLANE: &str = "F2A7590D";
 const THREAD: &str = "584D9526";
 const OFFSET_FACES: &str = "D087EFE5";
 const SHELL: &str = "E8063467";
+const SWEEP: &str = "FCBB1707";
 const COMBINE: &str = "2A94257F";
 const BODY_SELECTION: &str = "9716F783";
 const MOVE: &str = "64E40C8E";
@@ -487,6 +488,18 @@ pub enum Feature {
         sections: Vec<(usize, Vec<V2>)>,
         operation: &'static str,
     },
+    /// A Sweep: the profile of a sketch carried along a chain of a body's edges, square to
+    /// it, and joined to that body.
+    Sweep {
+        name: String,
+        /// The profile's sketch feature, by its place among the features.
+        sketch: usize,
+        /// One point inside each region of the profile, sketch coordinates in mm.
+        profile: Vec<V2>,
+        /// The body whose edges are the path, and a point on each, mm.
+        body: String,
+        edges: Vec<[f64; 3]>,
+    },
     /// A Combine: the tools joined to the target or cut from it.
     Combine {
         name: String,
@@ -701,7 +714,7 @@ impl History {
                 // by place
                 for f in &mut self.features {
                     let places = match f {
-                        Feature::Extrude { sketch, .. } | Feature::Revolve { sketch, .. } | Feature::Pipe { sketch, .. } | Feature::SurfaceRevolve { sketch, .. } => std::slice::from_mut(sketch),
+                        Feature::Extrude { sketch, .. } | Feature::Revolve { sketch, .. } | Feature::Pipe { sketch, .. } | Feature::SurfaceRevolve { sketch, .. } | Feature::Sweep { sketch, .. } => std::slice::from_mut(sketch),
                         Feature::Loft { sections, .. } => {
                             for (place, _) in sections.iter_mut().filter(|s| s.0 > at) {
                                 *place -= 1;
@@ -866,7 +879,7 @@ impl History {
                 }
                 Feature::Offset { distance, .. } => *distance = swapped(distance),
                 Feature::Shell { thickness, .. } => *thickness = swapped(thickness),
-                Feature::Combine { .. } | Feature::Base { .. } | Feature::Move { .. } | Feature::Mirror { .. } | Feature::Thread { .. } | Feature::SplitFace { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Patch { .. } | Feature::SplitBody { .. } | Feature::Remove { .. } | Feature::Loft { .. } => {}
+                Feature::Combine { .. } | Feature::Base { .. } | Feature::Move { .. } | Feature::Mirror { .. } | Feature::Thread { .. } | Feature::SplitFace { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Patch { .. } | Feature::SplitBody { .. } | Feature::Remove { .. } | Feature::Loft { .. } | Feature::Sweep { .. } => {}
             }
         }
         let mut first: Vec<(&String, &String)> = new.iter().collect();
@@ -942,6 +955,10 @@ impl History {
                     let sections: Vec<Value> = sections.iter().map(|(sketch, points)| json!({ "sketch": first + *sketch as u64, "profiles": { "type": "points", "points": points } })).collect();
                     json!({ "type": "loft", "id": id, "name": name, "sections": sections, "operation": operation, "component": component })
                 }
+                Feature::Sweep { name, sketch, profile, body, edges } => json!({
+                    "type": "sweep", "id": id, "name": name, "sketch": first + *sketch as u64, "profiles": { "type": "points", "points": profile },
+                    "path_sketch": 0, "path": [], "path_body": body, "path_edges": edges, "whole_curves": true, "operation": "join", "component": component,
+                }),
                 Feature::Patch { name, body, edges, made } => json!({
                     "type": "patch", "id": id, "name": name, "body": body, "edges": edges, "profiles": { "type": "all" }, "body_names": [made], "component": component,
                 }),
@@ -3427,6 +3444,51 @@ fn offset_record(design: &Design, id: u64) -> Option<(u64, u64)> {
     }
     let holder = design.reference(&mut c)?.id().filter(|h| design.group(*h) == PROFILE)?;
     Some((item, holder))
+}
+
+/// A Sweep's record as the one seen has it (docs/fusion/FORMAT.md "Sweep"): a profile
+/// along a chain of a body's edges, joined to a body.
+struct SweepRecord {
+    /// The items of the distances along and against the path, of those along and against
+    /// a rail, of the taper and of the twist.
+    items: [u64; 6],
+    /// The holders of the path's edges, of the profile and of the body.
+    path: u64,
+    profile: u64,
+    body: u64,
+}
+
+fn sweep_record(design: &Design, id: u64) -> Option<SweepRecord> {
+    let d = design.bytes(id);
+    let mut c = Cursor { d, p: 19 };
+    if c.take(6)? != [0, 1, 0, 0, 0, 0] {
+        return None;
+    }
+    // two u32 1 (one of them the operation, a join, by the look), three bytes 0, three 1
+    if c.take(14)? != [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1] || c.take(16)?.iter().any(|b| *b != 0) || c.f64()? != 1.0 {
+        return None;
+    }
+    let item = |c: &mut Cursor| design.reference(c)?.id().filter(|i| design.group(*i) == ITEM);
+    let holder = |c: &mut Cursor| design.reference(c)?.id().filter(|i| design.group(*i) == PROFILE);
+    let (against, against_rail, along, along_rail) = (item(&mut c)?, item(&mut c)?, item(&mut c)?, item(&mut c)?);
+    if c.u8()? != 0 {
+        return None;
+    }
+    let path = holder(&mut c)?;
+    if c.u8()? != 0 {
+        return None;
+    }
+    design.reference(&mut c)?.id()?;
+    let (taper, twist) = (item(&mut c)?, item(&mut c)?);
+    if c.u32()? != 2 || c.u32()? != 1 {
+        return None;
+    }
+    let profile = holder(&mut c)?;
+    if c.take(12)?.iter().any(|b| *b != 0) || c.u32()? != 1 {
+        return None;
+    }
+    let body = holder(&mut c)?;
+    Some(SweepRecord { items: [along, against, along_rail, against_rail, taper, twist], path, profile, body })
 }
 
 /// A Shell's record (docs/fusion/FORMAT.md "Shell"): the item of its inner thickness and
@@ -6023,7 +6085,7 @@ fn read_past(meta_stream: &[u8], bulk: &[u8], faces: &dyn Fn() -> Vec<StoredFace
 /// a hole, a Combine, a Move, a Mirror, a rectangular or circular pattern, a thread, an
 /// OffsetFaces or a base feature.
 fn is_read(group: &str) -> bool {
-    [SKETCH_FEATURE, EXTRUDE, REVOLVE, PIPE, LOFT, REVERSE_NORMAL, UNSTITCH, STITCH, THICKEN, PATCH, SPLIT, REMOVE_BODY, BOX, CYLINDER, FILLET, CHAMFER, HOLE, COMBINE, BASE_FEATURE, DERIVED, MOVE, MIRROR, PATTERN, CIRCULAR, THREAD, OFFSET_FACES, SHELL].contains(&group)
+    [SKETCH_FEATURE, EXTRUDE, REVOLVE, PIPE, LOFT, REVERSE_NORMAL, UNSTITCH, STITCH, THICKEN, PATCH, SPLIT, REMOVE_BODY, BOX, CYLINDER, FILLET, CHAMFER, HOLE, COMBINE, BASE_FEATURE, DERIVED, MOVE, MIRROR, PATTERN, CIRCULAR, THREAD, OFFSET_FACES, SHELL, SWEEP].contains(&group)
 }
 
 /// Whether the class `group` is a base feature's: a plain one or a derived one.
@@ -7180,6 +7242,51 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             out.features.push(Feature::Loft { name: unique(named(d, "Loft", place)), sections: read, operation });
             continue;
         }
+        if design.group(f) == SWEEP {
+            let me = |what: &str| format!("the Sweep {} (object {f}) {what}", named(d, "Sweep", place));
+            let no = |code: &'static str, what: &str, why: &str| Err(refusal(code, what, me(why)));
+            let Some(sweep) = sweep_record(design, f).filter(|_| design.class_version(f) == 6) else {
+                return no("sweep", "record not read", "has a record that is not read (a guide rail, a path of sketch curves, or another layout)");
+            };
+            // the whole path, no twist, no taper
+            let value = |item: u64, role: &str| by_item.get(&item).copied().filter(|p| p.role == role).map(|p| p.value);
+            // the distances along a rail are 1 and 1 with no rail
+            let plain = [("AlongDistance", 1.0), ("AgainstDistance", 0.0), ("AlongRailDistance", 1.0), ("AgainstRailDistance", 1.0), ("TaperAngle", 0.0), ("TwistAngle", 0.0)];
+            if !sweep.items.iter().zip(plain).all(|(item, (role, is))| value(*item, role).is_some_and(|v| (v - is).abs() < 1e-12)) {
+                return no("sweep", "a part of the path, a twist or a taper", "runs along a part of its path, or twists or tapers, which is not written yet");
+            }
+            if transform(design, sweep.profile).is_some_and(|t| !alike(&t, &IDENTITY)) {
+                return no("profile-sketch", "of another component", "has a profile of another component");
+            }
+            let [selection] = design.refs_of(sweep.profile, SELECTION)[..] else {
+                return no("sweep", "profile that is no sketch profile", "has a profile that is not one profile of a sketch");
+            };
+            let (Some(object), [pieces]) = (selection_sketch(design.bytes(selection)), &design.refs_of(selection, PIECES)[..]) else {
+                return no("profile-sketch", "sketch not named", "has a profile whose sketch is not named");
+            };
+            let Some(sketch) = sketches.get(&object) else {
+                let (what, why) = sketch_missing(design, shared, component, object);
+                return no("profile-sketch", what, &format!("has a profile of the sketch {object}, which {why}"));
+            };
+            let named_so = |mut r: Refusal| {
+                r.message = me(&format!("has a profile that is not read: {}", r.message));
+                r
+            };
+            let profile = profile_of(design, *pieces, sketch, false).map_err(named_so)?;
+            // an edge with no curve of its own, named by the faces it lies between
+            let by_faces = |s: &u64| design.refs_of(*s, RECIPE).iter().any(|r| structure::header(design.bytes(*r), *r).and_then(|(_, p)| recipe_entries(design.bytes(*r), p)).is_some_and(|(_, name)| name == "edge_recipe_data"));
+            if held(design, sweep.path).is_some_and(|l| l.iter().any(by_faces)) {
+                return no("sweep", "path edges named by their faces", "follows edges the design names only by the faces they lie between, which are not found yet");
+            }
+            let edges = edge_points(design, sweep.path).map_err(|(what, why)| refusal("sweep", what, me(&why)))?;
+            let Some(of) = held_body(design, sweep.body) else {
+                return no("sweep", "body not found", "has a body that is not found");
+            };
+            let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned };
+            let body = known.named(design, &[of], &mut out.features).map_err(|(what, why)| refusal("sweep", &what, me(&why)))?.remove(0);
+            out.features.push(Feature::Sweep { name: unique(named(d, "Sweep", place)), sketch: sketch.place, profile, body, edges });
+            continue;
+        }
         if design.group(f) == PATCH {
             let me = |what: &str| format!("the Patch {} (object {f}) {what}", named(d, "Patch", place));
             let no = |what: &str, why: &str| Err(refusal("patch", what, me(why)));
@@ -7960,7 +8067,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             Feature::Fillet { radius, .. } => *radius = length,
             Feature::Chamfer { distance, .. } => *distance = length,
             Feature::Shell { thickness, .. } => *thickness = length,
-            Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Pipe { .. } | Feature::SurfaceRevolve { .. } | Feature::SplitFace { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Thicken { .. } | Feature::Patch { .. } | Feature::SplitBody { .. } | Feature::Remove { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Move { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::Thread { .. } => {}
+            Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Pipe { .. } | Feature::SurfaceRevolve { .. } | Feature::SplitFace { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Thicken { .. } | Feature::Patch { .. } | Feature::SplitBody { .. } | Feature::Remove { .. } | Feature::Loft { .. } | Feature::Sweep { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Move { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::Thread { .. } => {}
         }
     }
     // with its sign: both programs count along the outward normal
@@ -11073,6 +11180,17 @@ mod tests {
             ..History::default()
         };
         assert_eq!(h.written(7, 2)[0], json!({ "type": "shell", "id": 7, "name": "Shell1", "faces": [[1.0, 2.0, 3.0]], "thickness": "d33", "component": 2 }));
+        let h = History {
+            features: vec![Feature::Sweep { name: "Sweep1".into(), sketch: 3, profile: vec![[1.0, 2.0]], body: "Body1".into(), edges: vec![[4.0, 5.0, 6.0]] }],
+            ..History::default()
+        };
+        assert_eq!(
+            h.written(7, 2)[0],
+            json!({
+                "type": "sweep", "id": 7, "name": "Sweep1", "sketch": 10, "profiles": { "type": "points", "points": [[1.0, 2.0]] },
+                "path_sketch": 0, "path": [], "path_body": "Body1", "path_edges": [[4.0, 5.0, 6.0]], "whole_curves": true, "operation": "join", "component": 2,
+            })
+        );
         let disc = kept_face(&faces, &tag("1"), &[tag("in")]).unwrap();
         assert!(disc.0[0].hypot(disc.0[1]) < 5.0, "{disc:?}");
         assert_eq!(kept_face(&faces, &tag("1"), &[]).unwrap_err().0, "several copies of the face");

@@ -672,6 +672,16 @@ component stays its solids):
   plate, with either face alone and at 0.5 and 0.99 mm too), so that design stays its
   exact solid; a box shelled so headless is hollow with both faces open. Not reduced to a
   design of our own yet (docs/fusion/REFUSALS.md has no case for it).
+- **Sweep** of one sketch profile along the whole of a chain of a body's edges, joined →
+  `sweep` (FORMAT.md "Sweep"): `sketch` and `profiles` as an extrude's, `path_body` the
+  body's name, `path_edges` a point on each edge, `path_sketch` 0 and `path` empty,
+  `whole_curves` true, `operation` `join`; SolidCraft keeps the profile square to the
+  path. Refused (`sweep`): `record not read` (any record but the one seen: a rail,
+  another operation), `a part of the path, a twist or a taper`, `profile that is no
+  sketch profile`, `body not found`, what a fillet's edges refuse, and **`path edges
+  named by their faces`: the edges have no curve of their own and the faces they lie
+  between are not stored, which is the one design seen**. So no Sweep is written yet; the
+  form is as SolidCraft saves a sweep along a box's four top edges, built headless.
 - **Patch** on one whole circle of a body's edges → `patch` (FORMAT.md "Patch and
   RemoveBody"): `body` the body's name, `edges` a point of the circle, `profiles` `all`,
   `body_names` the surface body by its record. Refused (`patch`): any record but the one
