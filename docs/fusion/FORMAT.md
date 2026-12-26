@@ -596,7 +596,7 @@ the first group; the classes are of the modules `Fusion`, `MSketch` and `Geometr
 | sketch text | `E0618268`, its box held by the constraint `8B369926`; older `F0B1AFA3` ("Extrude", "A sketch text") | |
 | sketch ellipse and elliptic arc | `FF23079A` | |
 | sketch constraint | `60403D47`; subclass `40800FB9` | |
-| sketch dimension | `8C780195` (linear), `664AD49F` (diameter) | |
+| sketch dimension | `8C780195` (linear, offset), `6EEAFDE5` (angular), `8EDAC24D` (radial), `664AD49F` (diameter) | |
 | extrude | `DD405BC2` | `3FED63D9` |
 | an extrude's profile | `2CA5A1CD` → selection `4BD53E5A` → pieces `0D57BD2F`; `5662F619` (a profile that is not sketch curves) | |
 | record of a body a feature makes | `D26351F0` | |
@@ -1996,11 +1996,61 @@ to its parameter item (**null = a user parameter**, 4272); s16 **the expression*
     off the plane beside curves in it: a rounding of Fusion's, but more than what counts as in
     the plane.
   - 172,741 of the 532,757 points of stream 8 have z ≠ 0.
-- **Constraint** `60403D47`: a list of references to its entities, a u64 attribute, a
-  reference to the sketch, a kind code (`40`, `80`, `01` seen; not settled), the
-  references again. **Dimension** (`8C780195`, `664AD49F`): f64 the value, a text (`Ø`,
-  `6 mm`), a reference to its parameter item, references to what it measures. Neither is
-  decoded to a rule: a sketch can be written from its entities' coordinates, fixed.
+- **What a sketch lists** (`44A64366`, stream 8), behind its last attribute: s16 the id text
+  (`0_202`); 8 bytes, a number or `ff` eight times; a byte 01, u32 count and the references
+  to its constraints; a byte 01, u32 count and the references to its dimensions; then the
+  fields above.
+- **A sketch's constraints.** `60403D47` class version 3, behind its last attribute: a
+  reference to the sketch, **u64 the kind** (hex below, as for the dimensions), u32 count and the references to what it holds, a
+  byte (01 on those a sketch tool made, 00 on those set by hand), the end. Each kind was made
+  alone in a sketch of its own (`tests/fixtures/fusion/dimensions/study.f3d`; the sketches'
+  names say what they hold):
+
+  | Kind | Constraint | Holds |
+  |---|---|---|
+  | `1` | coincident | two points, or a point and a curve, in either order |
+  | `2` | collinear | two lines |
+  | `4` | concentric | two circles or arcs |
+  | `10` | parallel | two lines |
+  | `20` | perpendicular | two lines |
+  | `40`, `80` | horizontal, vertical | one line, or two points |
+  | `100` | tangent | two curves |
+  | `400` | symmetry | two points or curves, then the line |
+  | `800` | equal | two lines, or two circles or arcs |
+  | `1000` | midpoint | a point and a line |
+  | `2000` | polygon | its corners, then its centre |
+
+  Other classes, not read: `D3BD153B` with `AFC07C10` (an offset of curves), `D3937028` (the
+  link of a projected curve), `8B369926` (a text's box), `73762C3B` (a spline's polygon). A
+  fillet of a sketch keeps the corner it took away as a point, held on both lines by two
+  coincidences.
+- **A sketch's dimensions** (stream 8): `8C780195` class version 3, `6EEAFDE5` 1, `8EDAC24D`
+  0, `664AD49F` 0. A byte 129, 146, 153 and 153 bytes behind the last attribute is 01 for a
+  driven dimension, 00 for one that drives. The text shown (`30.00 mm`, `fx: width`) and its
+  place are there too. **The u64 right in front of the reference to the parameter item
+  (`D91D429C`) is the kind**; behind the item stand u32 count and the references to what is
+  measured:
+
+  | Kind | Dimension |
+  |---|---|
+  | `4000` | distance of two points along their line, of a point or a parallel line to a line |
+  | `8000` | angle of two lines |
+  | `10000`, `20000` | diameter, radius |
+  | `400000`, `800000` | horizontal, vertical distance of two points |
+  | `1000000`, `2000000` | an ellipse's major, minor radius |
+  | `8000000` | distance between two concentric circles |
+
+  An angle is the one from the first line to the second or to one of them reversed: the file's
+  places say which. Open: the distance of a tangent, the constraints of splines, streams other
+  than 8.
+- **What holds a point or a curve besides.** The 8 bytes of a point `C2CEDAE7` (class version
+  11): all 0 for a free one; byte 3 is 1 when the user fixed it, byte 7 when it is projected;
+  the sketch's origin has `00 00 00 01 01 01 00 00`. Of the 12 bytes behind a line's or
+  circle's references byte 2 is 1 when the user fixed it, byte 4 when it is projected (byte 7:
+  construction, above).
+- **Two points at one place are two points.** Lines that only start at one place, with no
+  coincidence between them, come apart when Fusion solves the sketch (`link2.f3d`: an arc's
+  centre on the origin, not held there; `study.f3d` sketches `angle` and `c-hpoints`).
 
 #### Extrude
 
@@ -7080,7 +7130,7 @@ Of the history ("The history" has each with its leads): every feature but the ex
 header and profile, the revolve's header and axis, the fillet and the chamfer; the bytes that say which face of an edge takes a
 chamfer's distance when it has two or an angle (the stored solid shows it); an extrude's extents other than one distance and the symmetric one, its
 `a` = 3, a profile of faces or of lines that overlap in part; sketch points of class
-version 10, splines, ellipses, constraints, dimensions, construction geometry;
+version 10, splines, ellipses, the constraints and dimensions "A sketch's constraints" leaves open;
 of a base feature all but its bodies; joints. The other segments
 (`FusionACTSegmentType1`, `FusionBrowserSegmentType1`, `ACT1`) have the same two streams and
 were not read. Nothing of Inventor's `container`, `nodes` or `convert` applies.
@@ -7159,8 +7209,9 @@ were not read. Nothing of Inventor's `container`, `nodes` or `convert` applies.
       `oat_guide_scope.f3z` below it), fewer points than picks, the two
       cross members of design 57 of `d1d000b9f9f6258756fb`
       (`docs/TEST-FILES-WANTED.md`).
-   10. Constraints and dimensions as rules (a dimension's parameter is known through its
-      item), then the next kinds by count: WorkPlane. Of CircularPattern the option, a part of a
+   10. The constraints and dimensions not read yet ("A sketch's constraints", "A sketch's
+      dimensions": polygons, offsets of curves, ellipses, streams 3 to 7), then the next
+      kinds by count: WorkPlane. Of CircularPattern the option, a part of a
       turn, the faces and the axis of another component are open ("CircularPattern").
    11. Designs without a history ("Designs without a history": 477, with 5679 placed
       components; the reader says `no-history` of them, no refusal). Nothing is left to

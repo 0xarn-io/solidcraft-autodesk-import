@@ -1,6 +1,6 @@
 //! The history of a Fusion design as SolidCraft features (docs/fusion/FORMAT.md "The
 //! history", docs/fusion/MAPPING.md "History"): the user parameters, the sketches (lines,
-//! circles and arcs, fixed), the extrudes of one side, of two or symmetric, by a distance or
+//! circles and arcs, fixed or with their dimensions), the extrudes of one side, of two or symmetric, by a distance or
 //! through all, from their profile's plane or an offset from it, with their taper angles,
 //! the fillets of one
 //! radius and the chamfers of one distance on straight and circular edges, of a design
@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use crate::closed::{closed_as_told, closed_now, Side};
 use crate::structure::{self, Cursor, Loss, Meta, Ref};
 
+mod dimensions;
 mod text;
 
 const FEATURES: &str = "2F4C1849";
@@ -1183,6 +1184,20 @@ pub struct History {
     /// The edge sets of each fillet that do not stand in the file's order ([`largest_first`]):
     /// their names as they stand, each with its place in the file.
     pub reordered: Vec<Vec<(String, usize)>>,
+    /// Its sketches with their dimensions and constraints, where they are read
+    /// ([`History::with_dimensions`]).
+    pub dimensioned: Option<Box<Dimensions>>,
+}
+
+/// What a history has besides when its sketches follow their dimensions
+/// (docs/fusion/MAPPING.md "Dimensions and constraints of a sketch").
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Dimensions {
+    /// By the feature's name: the sketch with its points fixed, and with its dimensions.
+    pub sketches: Vec<(String, Value, Value)>,
+    pub params: Vec<Value>,
+    pub users: Vec<String>,
+    pub losses: Vec<Loss>,
 }
 
 /// Another way to ask SolidCraft for the same fillet or chamfer (docs/fusion/MAPPING.md "A
@@ -1267,6 +1282,23 @@ impl History {
             [] => json!({ "type": "linked_faces", "links": face_links(self.features.get(place)) }),
             _ => json!({ "type": "points", "points": points }),
         }
+    }
+
+    /// The history with the sketches that follow their dimensions; none: it has none.
+    /// Its other sketches hold their curves fixed all the same.
+    pub fn with_dimensions(&self) -> Option<History> {
+        let mut out = self.clone();
+        let with = *out.dimensioned.take()?;
+        for (name, plain, sized) in with.sketches {
+            for f in &mut out.features {
+                match f {
+                    Feature::Sketch { name: n, sketch, .. } if *n == name && *sketch == plain => *sketch = sized.clone(),
+                    _ => {}
+                }
+            }
+        }
+        (out.params, out.users, out.losses) = (with.params, with.users, with.losses);
+        Some(out)
     }
 
     /// The history with the outlines [`History::outlined`] drawn, in place of the links to the
@@ -13472,6 +13504,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     let mut out = History::default();
     let mut sketches: HashMap<u64, Sketch> = HashMap::new();
     let mut wanted: Vec<&Parameter> = Vec::new();
+    // (the sketch's feature, its tables with fixed points, with its dimensions)
+    let mut sized_sketches: Vec<(String, Value, dimensions::Dimensioned)> = Vec::new();
     let mut distances: Vec<(usize, &Parameter)> = Vec::new();
     let mut side_values: Vec<(usize, &'static str, &Parameter)> = Vec::new();
     let mut offsets: Vec<(usize, &Parameter)> = Vec::new();
@@ -14408,6 +14442,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             if levels.is_empty() {
                 levels.push((0.0, Vec::new()));
             }
+            let lowest = levels[0].0;
             // the curves of each height a sketch of their own, on the parallel plane there
             let mut read: Vec<Sketch> = Vec::with_capacity(levels.len());
             for (height, own) in levels {
@@ -14433,6 +14468,11 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 });
             }
             let mut first = read.remove(0);
+            if let (true, 0.0, Feature::Sketch { name, sketch, .. }) = (read.is_empty(), lowest, &out.features[first.place]) {
+                if let Some(sized) = dimensions::dimensioned(design, object, &first.curves, sketch, &by_item) {
+                    sized_sketches.push((name.clone(), sketch.clone(), sized));
+                }
+            }
             first.others = read;
             sketches.insert(object, first);
             continue;
@@ -17220,21 +17260,36 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         return Err(refusal("no-extrude", "", "the timeline holds no extrude".into()));
     }
     // in front the user parameters its parameters name, and those these name
-    let mut users: Vec<&Parameter> = Vec::new();
-    let mut ask: Vec<&Parameter> = wanted.clone();
-    while let Some(p) = ask.pop() {
-        for word in words(&p.expression) {
-            if let Some(user) = all.iter().find(|u| u.item.is_none() && u.name == word).filter(|u| !users.iter().any(|x| std::ptr::eq(*x, *u))) {
-                users.push(user);
-                ask.push(user);
+    let with_users = |wanted| {
+        let wanted: Vec<&Parameter> = wanted;
+        let mut users: Vec<&Parameter> = Vec::new();
+        let mut ask = wanted.clone();
+        while let Some(p) = ask.pop() {
+            for word in words(&p.expression) {
+                if let Some(user) = all.iter().find(|u| u.item.is_none() && u.name == word).filter(|u| !users.iter().any(|x| std::ptr::eq(*x, *u))) {
+                    users.push(user);
+                    ask.push(user);
+                }
             }
         }
-    }
-    let user = |p: &Parameter| p.item.is_none() && (users.iter().any(|x| std::ptr::eq(*x, p)) || rest.is_some_and(|r| r.contains(p.name.as_str())));
+        let user = |p: &Parameter| p.item.is_none() && (users.iter().any(|x| std::ptr::eq(*x, p)) || rest.is_some_and(|r| r.contains(p.name.as_str())));
+        let features = wanted.len();
+        let mut wanted: Vec<&Parameter> = all.iter().filter(|p| user(p)).chain(wanted).collect();
+        wanted.dedup_by(|a, b| std::ptr::eq(*a, *b));
+        let names: Vec<String> = wanted[..wanted.len() - features].iter().map(|p| p.name.clone()).collect();
+        (names, wanted)
+    };
     let features = wanted.len();
-    let mut wanted: Vec<&Parameter> = all.iter().filter(|p| user(p)).chain(wanted).collect();
-    wanted.dedup_by(|a, b| std::ptr::eq(*a, *b));
-    out.users = wanted[..wanted.len() - features].iter().map(|p| p.name.clone()).collect();
+    // the same with the parameters of its sketches' dimensions behind them
+    let mut sizes: Vec<&Parameter> = Vec::new();
+    for item in sized_sketches.iter().flat_map(|s| &s.2.items) {
+        if let Some(p) = by_item.get(item).copied().filter(|p| !wanted.iter().chain(&sizes).any(|w| std::ptr::eq(*w, *p))) {
+            sizes.push(p);
+        }
+    }
+    let sized_wanted = with_users(wanted.iter().chain(&sizes).copied().collect());
+    let (users, wanted) = with_users(wanted);
+    out.users = users;
     let (params, values) = parameters(&wanted, &mut out.losses);
     let written: BTreeSet<&str> = values.iter().map(|v| v.0.as_str()).collect();
     out.params = params;
@@ -17537,7 +17592,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     lose("pcb-drills", drills, "the drill holes of a board come from its PCB layout, which is not in the file: they are one cut of circles, each with the place and the size of the hole the file keeps, as plain numbers");
     lose("primitive-fixed", standing, "a box, a cylinder or a sphere stands where the file has it: it no longer follows the plane, the face or the point it was placed on");
     lose("extrude-to-face", to_faces + holes_to_faces, "an extrude or a hole to a face has the length it has in the file: it no longer follows the face, nor the parameter of its offset from it or, where the face is curved, of its other side's length");
-    lose("sketch-fixed", sketches - outlines, "the constraints, dimensions and free points of sketches are not read: each sketch holds its curves fixed where the file has them");
+    lose("sketch-fixed", sketches - outlines, "the constraints and dimensions of these sketches are not all carried over: each holds its curves fixed where the file has them (a whole circle may still follow its own diameter or radius)");
     lose("align-fixed", aligns, "an Align moves its bodies as far as the file says: it no longer follows the points, edges and faces it laid on each other");
     lose("move-fixed", moves_by_parameters, "a Move by distances or by an angle moves its bodies or faces as far as the file says: it no longer follows its parameters");
     lose("faces-not-moved", faces_not_moved, "a MoveFace that changes no face, having no motion or one along its faces only, is left out");
@@ -17594,8 +17649,34 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             None => out.losses.push(Loss { code, count: neutral[n], message: message.to_string() }),
         }
     }
+    if !sized_sketches.is_empty() {
+        let (users, wanted) = sized_wanted;
+        let mut losses: Vec<Loss> = out.losses.iter().filter(|l| !PARAMETER_LOSSES.contains(&l.code)).cloned().collect();
+        let (params, values) = parameters(&wanted, &mut losses);
+        let whole = sized_sketches.iter().filter(|s| s.2.whole).count();
+        for (code, less) in [("sketch-fixed", whole), ("parameters-of-sketches", sizes.len())] {
+            for l in losses.iter_mut().filter(|l| l.code == code) {
+                l.count = l.count.saturating_sub(less);
+            }
+        }
+        losses.retain(|l| l.count > 0);
+        let written: BTreeSet<&str> = values.iter().map(|v| v.0.as_str()).collect();
+        let sketches = sized_sketches.into_iter().map(|(name, plain, mut sized)| {
+            // a dimension whose parameter is not kept has its value alone
+            for k in sized.sketch["constraints"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+                if k.get("param").and_then(Value::as_str).is_some_and(|p| !written.contains(p)) {
+                    k.remove("param");
+                }
+            }
+            (name, plain, sized.sketch)
+        });
+        out.dimensioned = Some(Box::new(Dimensions { sketches: sketches.collect(), params, users, losses }));
+    }
     Ok(out)
 }
+
+/// What [`parameters`] may say of a parameter it does not keep as typed.
+const PARAMETER_LOSSES: [&str; 4] = ["parameter-text", "parameter-unit", "parameter-name", "parameter-value"];
 
 /// By component, the body objects its base features, Forms, Convert Meshes and PCB layers hold in the timeline of the
 /// design in the archive `data` and no RemoveBody removed, by their body records

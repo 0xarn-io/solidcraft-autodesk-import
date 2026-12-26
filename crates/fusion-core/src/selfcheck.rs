@@ -1257,7 +1257,17 @@ impl Decided {
 /// asked first with these cuts to the other side ([`History::cuts_turned`]). Last, one refused or
 /// that gives other solids is asked with the new pieces of its Splits named in another order
 /// ([`History::pieces_renamed`]).
+///
+/// Before all that, a history whose sketches follow their dimensions
+/// ([`History::with_dimensions`]) is asked so: kept when it gives the stored solids, else the
+/// same history with these sketches fixed is what is decided on.
 fn decide(candidate: import::Candidate, host: &mut Option<&mut dyn Host>, keep: bool) -> Decided {
+    if let Some(sized) = candidate.history.as_ref().ok().and_then(History::with_dimensions).filter(|_| host.is_some()) {
+        let first = decide_as_read(import::Candidate { history: Ok(sized), ..candidate.clone() }, host, false);
+        if first.about["outcome"] == "history" {
+            return first;
+        }
+    }
     let drawn = candidate.history.as_ref().ok().and_then(History::with_picked_faces);
     let unchained = candidate.history.as_ref().ok().and_then(History::without_chains).map(|mut h| {
         h.tell_turns();
@@ -1895,7 +1905,7 @@ fn title(code: &str) -> (&'static str, &'static str) {
 /// The title of a loss of the history, what its count counts and its severity.
 fn history_title(code: &str) -> (&'static str, &'static str, &'static str) {
     match code {
-        "sketch-fixed" => ("Sketches without constraints and dimensions", "sketch", "degraded"),
+        "sketch-fixed" => ("Sketches without all their constraints and dimensions", "sketch", "degraded"),
         "suppressed" => ("Suppressed or rolled-back features left out", "feature", "degraded"),
         "features-of-parent" => ("Features of the component a body was moved out of", "feature", "degraded"),
         "pasted-bodies" => ("Pasted bodies written as solids", "feature", "degraded"),
@@ -3200,6 +3210,50 @@ mod tests {
             let got = decide(candidate(1, "Part", Ok(h.clone())), &mut Some(&mut host as &mut dyn Host), true);
             assert_eq!((got.about["reason"].clone(), host.asked), (answer, asked), "{first}");
         }
+    }
+
+    #[test]
+    fn sketches_follow_their_dimensions_only_when_that_gives_the_stored_solid() {
+        /// Builds `sized` mm³ from a sketch with dimensions, else what the file stores.
+        struct Sized {
+            sized: f64,
+            asked: usize,
+        }
+        impl Host for Sized {
+            fn look(&mut self, design: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>) -> Result<Value, String> {
+                let mut bytes = Vec::new();
+                design(&mut bytes).map_err(|e| e.to_string())?;
+                let design: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                self.asked += 1;
+                let sketch = design["features"].as_array().unwrap().iter().find(|f| f["type"] == "sketch").unwrap();
+                let volume = if sketch["sketch"]["constraints"].as_array().is_some_and(|c| !c.is_empty()) { self.sized } else { 8.0 };
+                Ok(json!({ "timeline": [], "parameters": [{ "name": "d2", "value": 2.0 }], "bodies": [built(volume, [1.0; 3])] }))
+            }
+        }
+        let mut h = a_history();
+        let Feature::Sketch { name, sketch, .. } = &h.features[0] else { unreachable!() };
+        let mut sized = sketch.clone();
+        sized["constraints"] = json!([{ "type": "diameter", "c": 0, "value": 2.0, "id": "k1", "param": "d1" }]);
+        let mut params = h.params.clone();
+        params.push(json!({ "name": "d1", "expr": "2 mm", "unit": "mm" }));
+        let with = crate::history::Dimensions { sketches: vec![(name.clone(), sketch.clone(), sized)], params, users: h.users.clone(), losses: Vec::new() };
+        h.dimensioned = Some(Box::new(with));
+        for keep in [false, true] {
+            for (volume, asked, names) in [(8.0, 1, vec!["d2", "d1"]), (9.0, 2, vec!["d2"])] {
+                let mut host = Sized { sized: volume, asked: 0 };
+                let got = decide(candidate(1, "Part", Ok(h.clone())), &mut Some(&mut host as &mut dyn Host), keep);
+                let given: Vec<String> = got.history.unwrap().params.iter().map(|p| p["name"].as_str().unwrap().to_string()).collect();
+                assert_eq!((got.about["outcome"].clone(), got.about["reason"].clone(), host.asked, given), (json!("history"), Value::Null, asked, names.iter().map(|n| n.to_string()).collect()));
+            }
+        }
+        // another component's parameter of that name: the dimension follows its own
+        let mut other = h.with_dimensions().unwrap();
+        other.distinct(&mut std::collections::BTreeSet::from(["d1".to_string()]));
+        let Feature::Sketch { sketch, .. } = &other.features[0] else { unreachable!() };
+        assert_eq!((&sketch["constraints"][0]["param"], &other.params[1]["name"]), (&json!("d1_2"), &json!("d1_2")));
+        // nothing to ask: the sketches as they always were
+        let got = decide(candidate(1, "Part", Ok(h.clone())), &mut None, true);
+        assert_eq!(got.history.unwrap().params.len(), 1);
     }
 
     #[test]
