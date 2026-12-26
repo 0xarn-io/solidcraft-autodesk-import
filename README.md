@@ -5,11 +5,15 @@ An unofficial build of the SolidCraft plugin from this fork, for trying the Fusi
 on top of the official 0.5.1. The official releases are at
 [patrickiel/solidcraft-autodesk-import](https://github.com/patrickiel/solidcraft-autodesk-import/releases).
 
-- Built from commit `0f31720e23b95a486d7247355a2afc1857ef74ce`. The code targets SolidCraft 0.72.1; it was tested on 0.73.0 only.
+- Built from commit `f3e15fbbb906f8eb79e724755d1985cbe2069b34`. The code targets SolidCraft 0.72.1; it was tested on 0.73.0 only.
 - It carries the version number 0.5.1, the same as the code it is based on: it is not the official 0.5.1.
-- SHA-256: `f990296bd261826679f2b0d54c5cc3c9eee39dc818434d48867e24cd8fb4a7d5`
+- New: the dimensions and constraints of a Fusion sketch open as editable ones when that gives
+  the stored solid; else the sketch stays fixed as before. Not read yet: polygons, offsets of
+  curves, ellipses, links to projected curves.
+- SHA-256: `90c6c1580baf02f8b235b12e6a034a4eec3b23f8a5077cf99d7b3e0e948c7f32`
 - Tested: `solidcraft-cli plugin check` and an import of the five designs of
-  the branch `sample-files`, each opened with its feature history. The project's full corpus of
+  the branch `sample-files`, each opened with its feature history, and 24 changes
+  of a sketch dimension in plain test parts, each with the expected volume. The project's full corpus of
   designs was not run.
 
 Install: download `autodesk-import.zip`, then in SolidCraft Preferences > Plugins >
