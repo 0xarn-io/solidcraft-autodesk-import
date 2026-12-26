@@ -2708,7 +2708,7 @@ SolidCraft refuses it and names a sketch, or a feature made of one, those sketch
 sketch fixed is what is decided on, as if no dimension had been read. Without a host nothing is
 asked and the sketches are fixed.
 
-That a sketch then moves as in Fusion is measured, by command line and by plugin alike: 45 plain
+That a sketch then moves as in Fusion is measured, by command line and by plugin alike: 46 plain
 sketches, 250 changes of one parameter, volume and centre as Fusion gives them for 209. The other 41
 are changes of curves held as above, of sketches the file leaves with open degrees of freedom
 (each program moves those its own way) or of holes moved onto the plate's rim. **Trap:** after a change of a pattern's
