@@ -849,7 +849,9 @@ fn healed(first: &str, rest: &[&str]) -> bool {
 fn notes(warning: &str) -> Vec<String> {
     // the advice behind the words has a "; " of its own
     let warning = warning.replace("the cut removes no material; check where its profile lies, the direction and the distance", "the cut removes no material");
-    warning.split("; ").map(String::from).collect()
+    // the points of the edges it speaks of, which SolidCraft lists behind its words since 0.73.0
+    let point = |n: &str| n.starts_with("a point on ") || n.strip_prefix('(').and_then(|n| n.strip_suffix(')')).is_some_and(|n| n.split(", ").all(|c| c.parse::<f64>().is_ok()));
+    warning.split("; ").filter(|n| !point(n)).map(String::from).collect()
 }
 
 /// What SolidCraft warns of a cut, a hole or cut copies that meet no material: the feature
@@ -1277,14 +1279,33 @@ const REFUSED_SKETCHES: usize = 4;
 /// SolidCraft's refusal speaks of some of these sketches, it is asked again with those fixed,
 /// at most [`REFUSED_SKETCHES`] times. Else the same history with all of them fixed is what is
 /// decided on.
+///
+/// The history kept is asked once more with what follows a body by SolidCraft's names of its edges
+/// ([`linked`]).
 fn decide(candidate: import::Candidate, host: &mut Option<&mut dyn Host>, keep: bool) -> Decided {
+    let as_read = candidate.clone();
+    let kept = decide_without_names(candidate, host, keep);
+    linked(as_read, kept, host)
+}
+
+/// [`decide`] with every edge a feature picks told by a point on it, and projected curves fixed.
+fn decide_without_names(candidate: import::Candidate, host: &mut Option<&mut dyn Host>, keep: bool) -> Decided {
     let mut but = BTreeSet::new();
     for _ in 0..=REFUSED_SKETCHES {
         let sized = candidate.history.as_ref().ok().and_then(|h| h.with_dimensions_but(&but)).filter(|_| host.is_some());
         let Some(sized) = sized else { break };
         let first = decide_as_read(import::Candidate { history: Ok(sized), ..candidate.clone() }, host, false);
         if first.about["outcome"] == "history" {
-            return linked(&candidate, first, host);
+            return first;
+        }
+        // the tangent chains off that the file marks so, before its sketches are given up
+        let unchained = candidate.history.as_ref().ok().filter(|_| first.about["reason"] == "history-differs").and_then(History::without_chains);
+        if let Some(mut h) = unchained.and_then(|h| h.with_dimensions_but(&but)) {
+            h.tell_turns();
+            let second = decide_as_read(import::Candidate { history: Ok(h), ..candidate.clone() }, host, false);
+            if second.about["outcome"] == "history" {
+                return second;
+            }
         }
         let why = first.about["message"].as_str().filter(|_| first.about["reason"] == "history-rebuild");
         let blamed = why.zip(candidate.history.as_ref().ok()).map(|(why, h)| h.blamed(why)).unwrap_or_default();
@@ -1342,12 +1363,19 @@ fn decide(candidate: import::Candidate, host: &mut Option<&mut dyn Host>, keep: 
 }
 
 /// The history `kept`, which gives the stored solids, with the curves its sketches project from
-/// bodies and other sketches linked to them (docs/fusion/MAPPING.md "Projected curves"), when it
-/// gives the stored solids so too; else as it is, those curves fixed. A sketch SolidCraft names
-/// in a refusal is asked again without its links, at most [`REFUSED_SKETCHES`] times.
-fn linked(candidate: &import::Candidate, kept: Decided, host: &mut Option<&mut dyn Host>) -> Decided {
+/// bodies and other sketches linked to them (docs/fusion/MAPPING.md "Projected curves") and the
+/// edges of its fillets and chamfers named (there, "The edges of a fillet or chamfer by name"),
+/// when it gives the stored solids so too; else as it is, those curves fixed and those edges told
+/// by a point. A feature SolidCraft names in a refusal is asked again without, at most
+/// [`REFUSED_SKETCHES`] times; when the refusal names none, the links are asked for alone, then
+/// the names.
+fn linked(candidate: import::Candidate, kept: Decided, host: &mut Option<&mut dyn Host>) -> Decided {
+    if kept.about["outcome"] != "history" || !kept.about["reason"].is_null() {
+        return kept;
+    }
     let Some(h) = kept.history.as_ref() else { return kept };
-    let places = h.projecting();
+    let (sketches, blends): (BTreeSet<usize>, BTreeSet<usize>) = (h.projecting().into_iter().collect(), h.blends().into_iter().collect());
+    let places: Vec<usize> = sketches.union(&blends).copied().collect();
     let Some(asked) = host.as_mut().filter(|_| !places.is_empty()) else { return kept };
     let document = alone_document(&candidate.name, h);
     let features = document["features"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -1356,18 +1384,21 @@ fn linked(candidate: &import::Candidate, kept: Decided, host: &mut Option<&mut d
     let Some(at) = places.iter().map(before).collect::<Option<Vec<usize>>>() else { return kept };
     let edges = asked.edges(&mut |out| serde_json::to_writer(out, &document).map_err(std::io::Error::other), &at).unwrap_or_default();
     let edges: BTreeMap<usize, Value> = places.iter().copied().zip(edges).collect();
+    let mut fewer = [&blends, &sketches].into_iter().filter(|_| !blends.is_empty() && !sketches.is_empty());
     let mut but = BTreeSet::new();
     for _ in 0..=REFUSED_SKETCHES {
-        let Some(with) = h.with_links(&edges, first, &but) else { break };
-        let second = decide_as_read(import::Candidate { history: Ok(with), ..candidate.clone() }, host, false);
-        if second.about["outcome"] == "history" {
-            return second;
-        }
-        let why = second.about["message"].as_str().filter(|_| second.about["reason"] == "history-rebuild").unwrap_or_default();
         let tried = but.len();
-        but.extend(places.iter().zip(&at).filter(|(_, at)| features[**at]["name"].as_str().is_some_and(|n| names(why, n))).map(|(p, _)| *p));
+        if let Some(with) = h.with_links(&edges, first, &but) {
+            let second = decide_as_read(import::Candidate { history: Ok(with), ..candidate.clone() }, host, false);
+            if second.about["outcome"] == "history" {
+                return second;
+            }
+            let why = second.about["message"].as_str().filter(|_| second.about["reason"] == "history-rebuild").unwrap_or_default();
+            but.extend(places.iter().zip(&at).filter(|(_, at)| features[**at]["name"].as_str().is_some_and(|n| names(why, n))).map(|(p, _)| *p));
+        }
         if but.len() == tried {
-            break;
+            let Some(without) = fewer.next() else { break };
+            but = without.clone();
         }
     }
     kept
@@ -2971,6 +3002,13 @@ mod tests {
             "2 edges that the picked edges run on into smoothly are still sharp because tangent_chain: false chamfers only the picked edges (to blend them too, pick them in another chamfer, which may fail where the edges meet)",
         ];
         for sharp in sharp {
+            // since 0.73.0 with a point on each of the edges behind it
+            for points in ["; a point on it: (55.944, 38.960, 10.000)", "; a point on each: (57.657, 37.657, 10.000); (-26.000, 40.000, 10.000)"] {
+                let told = format!("{sharp}{points}");
+                assert_eq!((said(&feature(&told)), noted(&json!({ "timeline": [feature(&told)] }), chain_left_sharp)), (None, vec![format!("Fillet5: {sharp}")]));
+                let other = format!("{told}; something else");
+                assert_eq!(said(&feature(&other)), Some(other.as_str()));
+            }
             assert_eq!((said(&feature(sharp)), noted(&json!({ "timeline": [feature(sharp)] }), chain_left_sharp)), (None, vec![format!("Fillet5: {sharp}")]));
         }
     }
@@ -3351,6 +3389,55 @@ mod tests {
         // nothing to ask: the sketches as they always were
         let got = decide(candidate(1, "Part", Ok(h.clone())), &mut None, true);
         assert_eq!(got.history.unwrap().params.len(), 1);
+    }
+
+    #[test]
+    fn the_edges_of_a_fillet_are_named_only_when_that_gives_the_stored_solid() {
+        /// Builds what the file stores, but `named` mm³, or a refusal, from a fillet with names.
+        struct Names {
+            named: Result<f64, &'static str>,
+            asked: usize,
+        }
+        impl Host for Names {
+            fn look(&mut self, design: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>) -> Result<Value, String> {
+                let mut bytes = Vec::new();
+                design(&mut bytes).map_err(|e| e.to_string())?;
+                let design: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                self.asked += 1;
+                let names: Vec<&str> = design["features"].as_array().unwrap().iter().filter(|f| f["edge_names"].is_array()).map(|f| f["name"].as_str().unwrap()).collect();
+                let volume = match self.named {
+                    Ok(volume) if !names.is_empty() => volume,
+                    Err(refused) if names.contains(&refused) => return Err(format!("{refused}: the reference no longer exists as it was picked")),
+                    _ => 8.0,
+                };
+                Ok(json!({ "timeline": [], "parameters": [{ "name": "d2", "value": 2.0 }], "bodies": [built(volume, [1.0; 3])] }))
+            }
+
+            fn edges(&mut self, design: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>, at: &[usize]) -> Result<Vec<Value>, String> {
+                let mut bytes = Vec::new();
+                design(&mut bytes).map_err(|e| e.to_string())?;
+                let design: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                let edge = json!({ "name": format!("F{0}:a|F{0}:b", design["features"][1]["id"]), "start": [0.0, 0.0, 0.0], "mid": [1.0, 0.0, 0.0], "end": [2.0, 0.0, 0.0], "length": 2.0 });
+                Ok(at.iter().map(|_| json!([{ "body": "B", "edges": [edge] }])).collect())
+            }
+        }
+        let mut h = a_history();
+        for name in ["Fillet1", "Fillet2"] {
+            h.features.push(Feature::Fillet { name: name.into(), edges: vec![[1.0, 0.0, 0.0]], radius: "1 mm".into(), body: None });
+        }
+        // one refused is asked for another way too before its name is given up
+        for (named, asked, given) in [(Ok(8.0), 2, vec![2, 3]), (Ok(9.0), 2, vec![]), (Err("Fillet1"), 4, vec![3])] {
+            let mut host = Names { named, asked: 0 };
+            let got = decide(candidate(1, "Part", Ok(h.clone())), &mut Some(&mut host as &mut dyn Host), false);
+            assert_eq!((got.about["outcome"].clone(), host.asked), (json!("history"), asked));
+            assert_eq!(got.history.unwrap().picks.into_keys().collect::<Vec<_>>(), given);
+        }
+        // a history that is not the stored solid, kept as asked for, is not asked for again
+        let mut host = Names { named: Ok(8.0), asked: 0 };
+        let mut other = candidate(1, "Part", Ok(h));
+        other.stored = Some(vec![built(7.0, [1.0; 3])]);
+        let got = decide(other, &mut Some(&mut host as &mut dyn Host), true);
+        assert_eq!((got.about["reason"].clone(), host.asked), (json!("history-differs"), 1));
     }
 
     #[test]

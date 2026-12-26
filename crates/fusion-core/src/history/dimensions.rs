@@ -217,11 +217,66 @@ fn runs_as(piece: &Piece, [s, m, e]: [V2; 3]) -> bool {
     }
 }
 
-/// An edge of SolidCraft's: its body, its name, its start, middle and end.
+/// An edge of SolidCraft's: its body, its name, its start, middle and end, its length.
 struct Named<'a> {
     body: &'a Value,
     name: &'a str,
     at: [[f64; 3]; 3],
+    length: Option<f64>,
+}
+
+impl Named<'_> {
+    /// Whether the point `p` is on it: on the line or the arc its three points and its length
+    /// say it is, or else in its middle.
+    fn holds(&self, p: [f64; 3]) -> bool {
+        let [s, m, e] = self.at;
+        let less = |a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|k| a[k] - b[k]);
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let is = |length: f64| self.length.is_some_and(|l| (l - length).abs() <= SAME_EDGE);
+        if apart(p, m) <= SAME_EDGE {
+            return true;
+        }
+        let long = apart(s, e);
+        if long > SAME_EDGE && is(long) {
+            let t = dot(less(p, s), less(e, s)) / (long * long);
+            return (0.0..=1.0).contains(&t) && apart(p, [0, 1, 2].map(|k| s[k] + t * (e[k] - s[k]))) <= SAME_EDGE;
+        }
+        if long <= SAME_EDGE {
+            // a full circle: its plane is not told
+            let r = apart(s, m) / 2.0;
+            return is(2.0 * PI * r) && (apart(p, [0, 1, 2].map(|k| (s[k] + m[k]) / 2.0)) - r).abs() <= SAME_EDGE;
+        }
+        // the arc from s over m to e: its middle, halfway, is on the line from the chord's to the centre
+        let half = [0, 1, 2].map(|k| (s[k] + e[k]) / 2.0);
+        let rise = apart(m, half);
+        if rise <= SAME_EDGE {
+            return false;
+        }
+        let r = (long * long / 4.0 + rise * rise) / (2.0 * rise);
+        let up = less(m, half).map(|c| c / rise);
+        let centre = [0, 1, 2].map(|k| m[k] - r * up[k]);
+        let across = less(e, s).map(|c| c / long);
+        let turn = (long / 2.0).atan2(r - rise);
+        if !is(2.0 * turn * r) {
+            return false;
+        }
+        let v = less(p, centre);
+        let (x, y) = (dot(v, up), dot(v, across));
+        let on = [0, 1, 2].map(|k| centre[k] + x * up[k] + y * across[k]);
+        apart(p, on) <= SAME_EDGE && (x.hypot(y) - r).abs() <= SAME_EDGE && y.atan2(x).abs() <= turn
+    }
+}
+
+/// SolidCraft's names of the edges that hold the points `picked`, each on one edge of `edges`
+/// (of its body `body`, where that is told) whose name no other edge there has. None: one of them is not found so.
+pub(super) fn edge_names(picked: &[[f64; 3]], body: Option<&str>, edges: &Value) -> Option<Vec<String>> {
+    let edges: Vec<Named> = named_edges(edges).into_iter().filter(|n| body.is_none_or(|b| n.body == b)).collect();
+    let of = |p: &[f64; 3]| {
+        let mut found = edges.iter().filter(|n| n.holds(*p));
+        let one = found.next().filter(|_| found.next().is_none())?;
+        (!one.name.is_empty() && edges.iter().filter(|n| n.name == one.name).count() == 1).then(|| one.name.to_string())
+    };
+    picked.iter().map(of).collect()
 }
 
 /// The edges a host gives for one place of the timeline: `[{"body", "edges": [...]}]`.
@@ -231,7 +286,7 @@ fn named_edges(bodies: &Value) -> Vec<Named<'_>> {
     for b in bodies.as_array().into_iter().flatten() {
         for e in b["edges"].as_array().into_iter().flatten() {
             if let (Some(name), Some(s), Some(m), Some(z)) = (e["name"].as_str(), place(&e["start"]), place(&e["mid"]), place(&e["end"])) {
-                out.push(Named { body: &b["body"], name, at: [s, m, z] });
+                out.push(Named { body: &b["body"], name, at: [s, m, z], length: e["length"].as_f64() });
             }
         }
     }
@@ -352,6 +407,11 @@ pub(super) fn placed(name: &str, first: u64) -> Option<String> {
     renamed(name, "F", &|id| Some(format!("F@{}", id.checked_sub(first)?)))
 }
 
+/// The name `name` that [`placed`] gave, in a history whose first feature is `first`.
+pub(super) fn numbered(name: &str, first: u64) -> String {
+    renamed(name, "F@", &|k| Some(format!("F{}", first + k))).unwrap_or_default()
+}
+
 /// The sketch's links written for a history whose first feature is `first`: the other way
 /// around as [`placed`].
 pub(super) fn write_links(sketch: &mut Value, first: u64) {
@@ -360,8 +420,7 @@ pub(super) fn write_links(sketch: &mut Value, first: u64) {
             l["source"]["sketch"] = json!(first + l["source"]["sketch"].as_u64().unwrap_or_default());
         }
         for key in ["edge_name", "vertex_name"] {
-            let name = l[key].as_str().and_then(|n| renamed(n, "F@", &|k| Some(format!("F{}", first + k))));
-            if let Some(name) = name {
+            if let Some(name) = l[key].as_str().map(|n| numbered(n, first)) {
                 l[key] = json!(name);
             }
         }
@@ -2217,6 +2276,48 @@ mod tests {
         assert_eq!(sketch, got.sketch);
         // seen from another plane they do not run as the lines
         assert_eq!(projected("pjface", 10.0).taken, projected("pjface", 0.0).taken);
+    }
+
+    #[test]
+    fn a_picked_edge_is_named_by_the_one_edge_that_holds_its_point() {
+        let mut edges = plate();
+        for e in edges[0]["edges"].as_array_mut().unwrap() {
+            let at = |k: &str| [0, 1, 2].map(|n| e[k][n].as_f64().unwrap());
+            e["length"] = json!(apart(at("start"), at("end")));
+        }
+        let r = 5.0;
+        let half = r / 2f64.sqrt();
+        let more = [
+            json!({ "name": "arc", "start": [r, 0.0, 20.0], "mid": [half, half, 20.0], "end": [0.0, r, 20.0], "length": r * PI / 2.0 }),
+            json!({ "name": "circle", "start": [30.0, 20.0, 10.0], "mid": [20.0, 20.0, 10.0], "end": [30.0, 20.0, 10.0], "length": 10.0 * PI }),
+            json!({ "name": "spline", "start": [0.0, 0.0, 30.0], "mid": [5.0, 5.0, 30.0], "end": [10.0, 0.0, 30.0], "length": 40.0 }),
+        ];
+        edges[0]["edges"].as_array_mut().unwrap().extend(more);
+        let names = |edges: &Value, body: Option<&str>, at: &[[f64; 3]]| edge_names(at, body, edges);
+        let one = |at: [f64; 3]| names(&edges, None, &[at]).map(|n| n[0].clone());
+        // a point anywhere on a line, an arc or a circle; of another curve its middle
+        assert_eq!(one([3.0, 0.0, 10.0]).as_deref(), Some("F7:side:l1|F7:top"));
+        assert_eq!(one([r * 0.2f64.cos(), r * 0.2f64.sin(), 20.0]).as_deref(), Some("arc"));
+        assert_eq!(one([25.0, 25.0, 10.0]).as_deref(), Some("circle"));
+        assert_eq!(one([5.0, 5.0, 30.0]).as_deref(), Some("spline"));
+        // beside them, behind the arc's end, or on the corner of three
+        for at in [[3.0, 0.1, 10.0], [r * 0.2f64.cos(), -r * 0.2f64.sin(), 20.0], [2.0, 0.0, 30.0], [60.0, 40.0, 10.0]] {
+            assert_eq!(one(at), None);
+        }
+        // all of them or none, in their order
+        let two = [[30.0, 40.0, 10.0], [60.0, 40.0, 5.0]];
+        assert_eq!(names(&edges, Some("Body1"), &two), Some(vec!["F7:side:l3|F7:top".to_string(), "F7:side:l2|F7:side:l3".to_string()]));
+        assert_eq!(names(&edges, None, &[two[0], [1.0; 3]]), None);
+        // of the body that is told; a name two edges have names neither
+        assert_eq!(names(&edges, Some("Body2"), &two), None);
+        let mut twice = json!([edges[0].clone(), edges[0].clone()]);
+        twice[1]["body"] = json!("Body2");
+        for e in twice[1]["edges"].as_array_mut().unwrap() {
+            for k in ["start", "mid", "end"] {
+                e[k][0] = json!(e[k][0].as_f64().unwrap() + 100.0);
+            }
+        }
+        assert_eq!((names(&twice, None, &two), names(&twice, Some("Body1"), &two).is_some()), (None, true));
     }
 
     #[test]

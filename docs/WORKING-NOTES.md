@@ -27,6 +27,10 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   there. Without the name it loads and stands still; with a name no edge has the sketch fails.
   Two linked lines that share a point lose a constraint at the first change: each needs points of
   its own. A free curve may end on a linked point (0.73.0).
+- A fillet's or chamfer's `edge_names` win over the points in `edges`: a wrong point is no matter, a
+  name no edge has fails the feature ("the reference ... no longer exists as it was picked"). An empty name falls
+  back to the point with a warning; `null` instead gives a wrong model without a word. `edge_refs`
+  changed nothing in what was tried (0.73.0).
 - `sketch.solve` after `sketch.edit {sketch}` gives a sketch's open degrees of freedom (`dof`).
 - `sketch.project {axis}` gives a stub from −100 to 100 mm; it does not close a profile region.
 - A second projection of the same edge in one sketch is refused; make it once and reuse the id.

@@ -2718,9 +2718,25 @@ follows an edge only by its own name for it (`edge_name`, `F1:+x|F1:+z`), which 
 
 A name's feature numbers are kept by place in the history (`F@0`) until it is written. The
 sketch's plane itself stays where the file has it: it does not follow the face it was made on.
-Measured on 9 plain designs, command line and plugin alike: 40 of 43 changes of one parameter
-give Fusion's volume and centre; the other 3 lose the picked edge of a fillet or a chamfer in
-front of the sketch (written as a point, without a name).
+Measured on 9 plain designs, command line and plugin alike: all 43 changes of one parameter
+give Fusion's volume and centre.
+
+**The edges of a fillet or chamfer by name.** SolidCraft finds an edge that is told by a point
+alone only while an edge is there: after a change of size the feature fails ("none of the selected edges
+exist any more"). With its own names (`edge_names`, one for each point) it follows the body. They
+are got and tried in the same step as the links above (`selfcheck::linked`), for every history
+that gives the stored solids:
+
+- The host gives the edges right before the feature. A point's edge is the one that holds it: a
+  line, an arc or a circle as its three points and its length say, any other curve only at its middle; of
+  the feature's `body` where that is told.
+- A feature gets the names of all its edges or none: one with an empty name among others gets a
+  warning. None when a point has no edge or two, or two edges there have the same name.
+- A refused feature keeps its points and the rest is asked again. When the refusal names no
+  feature, the links are asked for without the names, then the names without the links.
+
+Measured on 10 plain designs, command line and plugin alike: all 73 changes of one parameter give
+Fusion's volume and centre; 61 without the names.
 
 **The check decides** (`selfcheck::decide`): the history with these sketches
 (`History::with_dimensions`) is asked first and kept when it gives the stored solids. When
@@ -2752,11 +2768,14 @@ first way that builds is kept, and the next refused blend has its turn. When one
 way, or something else is refused, the history stays as it was, refused. The edges and the size are
 the file's in every way and the solids are compared all the same. A pattern or mirror that repeats
 the blend repeats all its pieces. A history that builds other solids than the stored ones is asked
-once more with the chains off that the file marks so (`History::without_chains`).
+once more with the chains off that the file marks so (`History::without_chains`), first with its
+sketches following their dimensions.
 With the chain off SolidCraft builds the picked edges and warns of those they run on into ("N edges
 that the picked edges run on into smoothly are still sharp because tangent_chain: false ..."). That
 refuses no history (`selfcheck::chain_left_sharp`): Fusion leaves them sharp too, and the bodies are
 compared (loss `chain-left-sharp`, degraded).
+SolidCraft 0.73.0 lists a point on each such edge behind these words (`; a point on each: (x, y, z);
+...`): `selfcheck::notes` leaves them out.
 Loss `blend-by-edge` (degraded), counted by blends; one whose chain is off as in the file no longer counts in
 `tangent-chain-default`.
 

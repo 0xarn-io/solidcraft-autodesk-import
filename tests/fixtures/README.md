@@ -32,4 +32,5 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/dimensions/cvspline.f3d`, `fitspline.f3d` | a spline by control points; one through points (held fixed) |
 | `fusion/dimensions/onface.f3d`, `untied.f3d` | a sketch on a face with projected edges; points at one place that nothing ties |
 | `fusion/dimensions/pjface.f3d`, `pjvert.f3d`, `pjsk.f3d` | a circle placed from a face's projected outline; from a projected corner; from the projected lines of another sketch |
+| `fusion/dimensions/blends.f3d` | a fillet of two sets; a chamfer of two distances without its tangent chain, on an edge that runs into a rounded corner |
 | `fusion/Plant Platform.f3d` | an extrude of two bodies, a join that makes them one, a cut, a chamfer, a circular pattern and a Combine of its copies |

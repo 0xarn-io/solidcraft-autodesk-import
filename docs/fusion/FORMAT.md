@@ -4722,10 +4722,10 @@ set version 0 and in part of version 2); two bytes (`00 00` or `01 00` up to str
   fillet or a chamfer"). 113 sets have only it, 162 have both holders.
 - **B and L** are 1 in most: B is 0 in 70 of 2574 chamfers (27 designs, e.g. 9 of the
   chamfers of `front_idler.f3d` of `VoronDesign__Voron-Trident`), L is 0 in 229 of 2324
-  sets, about one in ten, as F of a fillet's edge set is. One of them is the tangent chain
-  by the look, **not proved**: no design that builds tells them apart (27 components with
-  both 1 are the same with the chain and without)
-  (`docs/TEST-FILES-WANTED.md`).
+  sets, about one in ten, as F of a fillet's edge set is. **L is the tangent chain** of the set:
+  of seven plain designs with one chamfer each, made for this, L is 0 in the two whose chain
+  was switched off and 1 in the five others, B 1 in all; one of the two is `blends.f3d` (2 and 3 mm on an edge that
+  runs into a rounded corner), and SolidCraft gives the two stored solids only without the chain. What B says is open.
 - The holders, selections, copies and recipes are a fillet's ("Fillet"). The copies under
   chamfers: 11211 straight, 8309 circular, 841 `C46D3EEB`, 392 `2319971D`, 267
   `98E8921B`; 92 selections have several copies or none, or are of

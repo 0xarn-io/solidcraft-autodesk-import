@@ -1189,6 +1189,9 @@ pub struct History {
     pub dimensioned: Option<Box<Dimensions>>,
     /// Of a history whose sketches follow their dimensions: what of each does not.
     pub rests: Vec<dimensions::Rest>,
+    /// By the place of a fillet or chamfer SolidCraft's names of its edges, in their order, with
+    /// the places of the features they speak of ([`History::with_links`]).
+    pub picks: BTreeMap<usize, Vec<String>>,
 }
 
 /// What a history has besides when its sketches follow their dimensions
@@ -1366,17 +1369,34 @@ impl History {
         self.rests.iter().filter(|r| !r.taken.is_empty()).map(|r| r.sketch).collect()
     }
 
+    /// The places of its fillets and chamfers with edges that have no names yet
+    /// ([`History::with_links`]).
+    pub fn blends(&self) -> Vec<usize> {
+        let is = |(k, f): (usize, &Feature)| matches!(f, Feature::Fillet { edges, .. } | Feature::Chamfer { edges, .. } if !edges.is_empty() && !self.picks.contains_key(&k)).then_some(k);
+        self.features.iter().enumerate().filter_map(is).collect()
+    }
+
     /// The history with the projected curves of its sketches linked to the edges, corners and
-    /// curves they are taken from (docs/fusion/MAPPING.md "Projected curves"), but for the
-    /// sketches at the places `but`. `edges`: by a sketch's place the edges SolidCraft has in
+    /// curves they are taken from (docs/fusion/MAPPING.md "Projected curves") and the edges of
+    /// its fillets and chamfers named (there, "The edges of a fillet or chamfer by name"), but for
+    /// the features at the places `but`. `edges`: by a feature's place the edges SolidCraft has in
     /// front of it, `[{"body", "edges": [...]}]`, in a design where the history's first feature
-    /// has the id `first`. None: nothing can be linked.
+    /// has the id `first`. None: nothing can be linked or named.
     pub fn with_links(&self, edges: &BTreeMap<usize, Value>, first: u64, but: &BTreeSet<usize>) -> Option<History> {
         let mut out = self.clone();
         let mut any = false;
         for rest in out.rests.iter_mut().filter(|r| !r.taken.is_empty() && !but.contains(&r.sketch)) {
             let Some(Feature::Sketch { sketch, .. }) = out.features.get_mut(rest.sketch) else { continue };
             any |= dimensions::link(sketch, rest, edges.get(&rest.sketch).unwrap_or(&Value::Null), &|name| dimensions::placed(name, first));
+        }
+        for place in self.blends().into_iter().filter(|p| !but.contains(p)) {
+            let (Feature::Fillet { edges: picked, body, .. } | Feature::Chamfer { edges: picked, body, .. }) = &self.features[place] else { continue };
+            let names = edges.get(&place).and_then(|e| dimensions::edge_names(picked, body.as_deref(), e));
+            let names = names.and_then(|n| n.iter().map(|n| dimensions::placed(n, first)).collect::<Option<Vec<String>>>());
+            if let Some(names) = names {
+                out.picks.insert(place, names);
+                any = true;
+            }
         }
         out.tell_rests();
         any.then_some(out)
@@ -1602,6 +1622,9 @@ impl History {
             for (k, edge) in edges.into_iter().enumerate() {
                 let mut one = written.clone();
                 one["edges"] = json!([edge]);
+                if let Some(name) = written["edge_names"].get(k) {
+                    one["edge_names"] = json!([name]);
+                }
                 if k > 0 {
                     one["name"] = json!(format!("{} edge {}", written["name"].as_str().unwrap_or_default(), k + 1));
                     one["id"] = json!(next);
@@ -2512,6 +2535,9 @@ impl History {
         }
         dimensions::write_profiles(&mut out, first);
         out.iter_mut().filter_map(|f| f.get_mut("sketch")).filter(|s| s.is_object()).for_each(|s| dimensions::write_links(s, first));
+        for (place, names) in &self.picks {
+            out[*place]["edge_names"] = names.iter().map(|n| dimensions::numbered(n, first)).collect();
+        }
         if self.turns.is_empty() {
             return out;
         }
@@ -19706,6 +19732,18 @@ mod tests {
         assert_eq!(thrice, [[10.0, 1.0, 0.0], [10.0, 10.0, 0.0], [10.0, 19.0, 0.0]]);
     }
 
+    /// `blends.f3d`: a fillet of two sets and a chamfer of 2 and 3 mm whose tangent chain is off,
+    /// on an edge that runs into a rounded corner.
+    #[test]
+    fn the_tangent_chain_of_a_chamfer_is_off_where_the_file_says_so() {
+        let path = format!("{}/../../tests/fixtures/fusion/dimensions/blends.f3d", env!("CARGO_MANIFEST_DIR"));
+        let (_, meta, bulk) = structure::streams(&std::fs::read(path).unwrap()).unwrap();
+        let meta = structure::meta(&meta).unwrap();
+        let design = Design::new(&meta, &bulk).unwrap();
+        let sets: Vec<(u8, Vec<(u32, Option<u8>)>)> = design.of(CHAMFER).into_iter().map(|c| chamfer_sets(&design, c).unwrap()).map(|(b, s)| (b, s.iter().map(|s| (s.kind, s.lead)).collect())).collect();
+        assert_eq!(sets, [(1, vec![(2, Some(0))])]);
+    }
+
     #[test]
     fn a_blend_asked_for_another_way_is_repeated_with_all_its_pieces() {
         let fillet = |name: &str, edges: usize| Feature::Fillet { name: name.into(), edges: (0..edges).map(|k| [k as f64, 0.0, 0.0]).collect(), radius: "d6".into(), body: None };
@@ -19733,6 +19771,16 @@ mod tests {
         assert_eq!(written[4]["features"], json!([5, 8, 9, 6]));
         each.tell_turns();
         assert_eq!(each.losses.iter().map(|l| (l.code, l.count)).collect::<Vec<_>>(), [("tangent-chain-default", 1), ("blend-by-edge", 1)]);
+
+        // its edges by SolidCraft's names, each piece with its own, under the numbers it is written with
+        assert_eq!(each.blends(), [0, 1]);
+        let edge = |k: usize| json!({ "name": format!("F5:a|F5:b{k}"), "start": [k, -1.0, 0.0], "mid": [k, 0.0, 0.0], "end": [k, 1.0, 0.0], "length": 2.0 });
+        let edges: BTreeMap<usize, Value> = [(0, json!([{ "body": "B", "edges": [edge(0), edge(1), edge(2)] }])), (1, json!([{ "body": "B", "edges": [edge(7)] }]))].into();
+        let named = each.with_links(&edges, 5, &BTreeSet::new()).unwrap();
+        let of = |h: &History| h.written(11, 2).iter().map(|f| f["edge_names"].clone()).collect::<Vec<_>>();
+        assert_eq!(of(&named), [json!(["F11:a|F11:b0"]), json!(["F11:a|F11:b1"]), json!(["F11:a|F11:b2"]), Value::Null, Value::Null]);
+        // the second has no edge there: told by its point still
+        assert_eq!((named.blends(), each.with_links(&edges, 5, &[0].into())), (vec![1], None));
     }
 
     #[test]
