@@ -2,7 +2,7 @@
 """Check the importer's rebuild of each Inventor part against the solid stored in the part.
 
 usage: python3 tools/check.py [DIR_OR_FILE ...] [--sample N | --percent P [--seed S]] [--jobs J] [--timeout SECONDS] [--out DIR] [--pictures | --no-pictures]
-                              [--no-cache] [--retry-timeouts | --only-timeouts] [--no-document]
+                              [--no-cache] [--retry-timeouts | --only-timeouts | --only-new-timeouts] [--no-document]
                               [--no-assemblies | --only-assemblies] [--assembly-sample N] [--keep-assemblies] [--plugin | --plugin-history] [--recheck]
        (default: tests/fixtures/; --sample takes the same N parts every time; --percent P takes
         the same P percent of the parts and of the assemblies every time, each file judged by its
@@ -94,6 +94,11 @@ them more time. --only-timeouts refuses when the report is of another set of par
 run (check-report.run.json: the importer's hash, the SolidCraft build, whether the plugin
 column was measured) or was written by another importer binary or SolidCraft build: rows of
 two importers are not mixed.
+--only-new-timeouts is --only-timeouts for the new timeouts of the last run alone (`new_timeouts`
+of its records, the parts' and the assemblies'): the second start a release round gives the files
+that had a result in the run before (docs/RELEASING.md). The files kept from the runs before stay
+kept. It refuses when that run had no report of a run before to compare with, and starts nothing
+when the list is empty.
 
 Only one run at a time writes to an output folder: a run holds the lock out/check.lock (released
 when the process ends, also when it is killed) and a second run on the same folder stops at once,
@@ -106,8 +111,13 @@ REFERENCE, TIMEOUT, ERROR are counted apart and never in the parts' numbers), ea
 one summary line per kind, "Parts (.ipt)" and "Assemblies (.iam)", then a section for each;
 check-report.json stays the parts' list, check-assemblies.json is the assemblies' (with
 check-assemblies.md, .html, .log and .run.json: the importer's hash, the SolidCraft build,
-whether --plugin was measured, the time). The parts' reports are written before the assemblies
-start and again with them at the end. --no-assemblies leaves them out, --only-assemblies checks
+whether --plugin was measured, the time). check-assemblies.md also says how many assemblies are
+fully imported, shape only and not yet (check_assembly.imported): each placed part's answer is
+the plugin column of the parts' report of the same importer and SolidCraft build, and the parts
+that report does not cover are asked once after the assemblies (placed_answers;
+check-assemblies.parts.json), apart from every count of the parts; not with --no-document. The
+parts' reports are written before the assemblies start and again with them at the end.
+--no-assemblies leaves them out, --only-assemblies checks
 nothing else (the parts' reports stay as they are), --assembly-sample N takes the same N
 assemblies every time, --keep-assemblies keeps their designs and STEP files (else only their
 reports stay). --only-timeouts also checks again the assemblies of the last report that ran out
@@ -350,7 +360,8 @@ def not_started(row, field='differences'):
 def new_timeouts(rows, base, name='part'):
     """The new timeouts of the run whose rows are `rows`, against the report of the run before
     (`base`.prev.json): [{file, before, route}] for each file that had a result there and is
-    TIMEOUT now; a part also by its plugin's route, when the script route has a result. None
+    TIMEOUT now; a part also by its plugin's route, when the script route has a result. `ended`
+    on a file whose process a signal ended: no result either, but not for the time limit. None
     when there is no report before to compare with."""
     if not os.path.exists(base + '.prev.json'): return None
     late = [r for r in rows if r['result'] == 'TIMEOUT' or plugin_timed_out(r.get('plugin') or {}) or (r.get('plugin') or {}).get('result') == 'TIMEOUT']
@@ -363,7 +374,9 @@ def new_timeouts(rows, base, name='part'):
         if not was: continue
         p, q = r.get('plugin') or {}, was.get('plugin') or {}
         if r['result'] == 'TIMEOUT':
-            if was['result'] != 'TIMEOUT': found.append({'file': r[name], 'before': was['result']})
+            if was['result'] != 'TIMEOUT':
+                found.append({'file': r[name], 'before': was['result']})
+                if any(check_assembly.is_ended(w) for w in r['differences'][:1]): found[-1]['ended'] = True    # as its kept mark says
         elif 'gives' in p:      # a part: what the plugin would give
             if q.get('gives') and not plugin_timed_out(q): found.append({'file': r[name], 'route': 'plugin', 'before': 'plugin gave ' + q['gives']})
         elif q.get('result') not in (None, 'TIMEOUT'): found.append({'file': r[name], 'route': 'plugin', 'before': q['result']})
@@ -389,6 +402,16 @@ def assembly_timed_out(row):
 
 PARTS_RUN = (('importer', 'importer binary'), ('solidcraft', 'SolidCraft build'), ('document', 'plugin column setting (--no-document)'))
 ASSEMBLIES_RUN = (('importer', 'importer binary'), ('solidcraft', 'SolidCraft build'), ('plugin', 'plugin column setting (--plugin)'))
+
+
+def new_names(record, noun):
+    """--only-new-timeouts: the names of the files that the record of the last run lists as its new
+    timeouts (a result in the run before it, TIMEOUT in it); exits when that run had no report
+    of a run before to compare with."""
+    found = record.get('new_timeouts')
+    if found is None:
+        sys.exit('--only-new-timeouts: the last run of the %s had no report of a run before to compare with, so its new timeouts are not known; --only-timeouts starts every timeout' % noun)
+    return {t['file'] for t in found}
 
 
 def last_run(base, paths, run, keys=PARTS_RUN, noun='parts'):
@@ -441,7 +464,7 @@ def plugin_gives(path, folder, row, left, timeout, cache=None):
     name = os.path.splitext(os.path.basename(path))[0]
     try: r = json.load(open(os.path.join(folder, name + '.plugin.json'), encoding='utf-8'))
     except (OSError, ValueError): return unknown(autodesk2sc._last_line(run[2], run[1])[:200])
-    keys = ('gives', 'reason', 'verdict', 'differences', 'notes', 'lost_features', 'lost_that_count', 'failed_features', 'unmeasured_bodies', 'left_out', 'fillet_ways', 'stopped', 'blocked', 'not_measured', 'document')
+    keys = ('gives', 'reason', 'verdict', 'differences', 'notes', 'lost_features', 'lost_that_count', 'failed_features', 'unmeasured_bodies', 'left_out', 'fillet_ways', 'stopped', 'blocked', 'not_measured', 'document', 'in_assembly')
     return {k: r[k] for k in keys if r.get(k) not in (None, [])}
 
 
@@ -463,16 +486,78 @@ def check_one(n, path, tops, out, pictures, timeout=TIMEOUT, cache=None, documen
         elif retry: ca.unmark_kept(mark)
     row['seconds'] = round(time.time() - start, 2)
     if document:
-        began = time.time()
-        mark = ca.kept_mark(marks, 'file', path, 'plugin')
-        why = (why if not_started(row) else None) or ca.kept_why(mark, timeout, retry)      # a part not started is started on no route
-        if why: row['plugin'] = {'gives': 'not known', 'reason': str(why) if isinstance(why, ca.Ended) else 'timeout: %s' % why}
-        else:
-            row['plugin'] = plugin_gives(path, os.path.join(out, 'parts', '%05d' % n), row, timeout - (began - start), timeout, cache)
-            if plugin_timed_out(row['plugin']): ca.mark_kept(mark, timeout, ca.is_ended(row['plugin']['reason']))
-            elif retry: ca.unmark_kept(mark)
-        row['plugin']['seconds'] = round(time.time() - began, 2)
+        row['plugin'] = plugin_route(path, os.path.join(out, 'parts', '%05d' % n), row, timeout - (time.time() - start), timeout, cache, retry, marks,
+                                     why if not_started(row) else None)      # a part not started is started on no route
     return row
+
+
+def plugin_route(path, folder, row, left, timeout, cache, retry, marks, why=None):
+    """plugin_gives with the rule of the kept timeouts: the route is not started when it is kept
+    (or for `why`), and kept when it has no result."""
+    ca, began = check_assembly, time.time()
+    mark = ca.kept_mark(marks, 'file', path, 'plugin')
+    why = why or ca.kept_why(mark, timeout, retry)
+    if why: p = {'gives': 'not known', 'reason': str(why) if isinstance(why, ca.Ended) else 'timeout: %s' % why}
+    else:
+        p = plugin_gives(path, folder, row, left, timeout, cache)
+        if plugin_timed_out(p): ca.mark_kept(mark, timeout, ca.is_ended(p['reason']))
+        elif retry: ca.unmark_kept(mark)
+    p['seconds'] = round(time.time() - began, 2)
+    return p
+
+
+def sha256(path):
+    import hashlib
+    with open(path, 'rb') as f: return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def parts_answers(base, run):
+    """{real path: what an assembly gets of the part (check_assembly.placed_gives)} of the parts' report `base`.json, when its record names
+    the same importer and SolidCraft build as `run` and the plugin's column was measured; else {}."""
+    try:
+        was = json.load(open(base + '.run.json', encoding='utf-8'))
+        if not was.get('document') or any(was.get(k) != run[k] for k in ('importer', 'solidcraft')): return {}
+        return {os.path.realpath(r['file']): check_assembly.placed_gives(r['plugin']) for r in json.load(open(base + '.json', encoding='utf-8')) if r.get('plugin')}
+    except (OSError, ValueError, KeyError): return {}
+
+
+def placed_answers(rows, answers, out, opt, cache, control, say, before=None):
+    """Adds to `answers` (parts_answers) what the plugin gives for the parts that the exact
+    assemblies of `rows` place and the parts' check does not cover (project_only: the thinned
+    GitHub projects; a sample's other parts), where an assembly hangs on it: a file of a covered
+    part's very content has its answer; each other content is asked once, on the plugin's route
+    alone, with the parts' cache, limit and kept timeouts. Never in the parts' counts. `before`:
+    the answers of the run that --only-timeouts goes on with. The record: {files, contents,
+    seconds, answers: {file: {gives, reason}}} of the parts not covered."""
+    retry = opt.get('retry', False) and not opt.get('new')      # --only-new-timeouts: the kept ones stay kept
+    started, found = time.time(), {f: a for f, a in (before or {}).items() if not (retry and plugin_timed_out(a))}
+    answers.update({f: a['gives'] for f, a in found.items() if f not in answers})
+    todo = check_assembly.undecided_parts(rows, answers)
+    size = lambda f: os.path.getsize(f) if os.path.isfile(f) else None
+    wanted, known = {size(f) for f in todo}, {}
+    for f in [f for f in answers if size(f) in wanted]:      # only a file of the same size can be the same content
+        if answers[f] != 'not known': known[sha256(f)] = answers[f]
+    of = collections.defaultdict(list)
+    for f in todo:
+        if size(f) is not None: of[sha256(f)].append(f)
+        else: found[f] = {'gives': 'not known', 'reason': 'no such file'}
+    for h in [h for h in of if h in known]:
+        for f in of.pop(h): found[f] = {'gives': known[h], 'reason': 'the answer of a checked part of the same content'}
+    if of: say('# placed parts: %d files that the parts\' check does not cover, each content once: %d' % (len(todo), len(of)))
+    folder = os.path.join(out, 'placed'); shutil.rmtree(folder, ignore_errors=True)
+
+    def one(item):
+        n, files = item
+        at = os.path.join(folder, '%05d' % n)
+        try: p = plugin_route(files[0], at, {'result': None}, opt['timeout'], opt['timeout'], cache, retry, cache)
+        except Exception as e: p = {'gives': 'not known', 'reason': '%s: %s' % (type(e).__name__, str(e)[:160])}
+        shutil.rmtree(at, ignore_errors=True)      # the designs are large; the answer is kept
+        return p
+    with control.pool() as pool: got = pool.map(one, list(enumerate(of.values())), control.files)
+    for files, p in zip(of.values(), got):
+        for f in files: found[f] = {'gives': check_assembly.placed_gives(p), 'reason': p.get('reason', '')}
+    answers.update({f: a['gives'] for f, a in found.items()})
+    return {'files': len(found), 'contents': len(of), 'seconds': round(time.time() - started), 'answers': found}
 
 
 def times(rows, timeout):
@@ -834,10 +919,12 @@ def run_checks(argv, control):
     for flag, value in (('--pictures', True), ('--no-pictures', False)):
         if flag in args: args.remove(flag); pictures = value
     no_cache, retry, document, only = '--no-cache' in args, '--retry-timeouts' in args, '--no-document' not in args, '--only-timeouts' in args
+    opt['new'] = '--only-new-timeouts' in args      # --only-timeouts, of the last run's new timeouts alone
+    only = only or opt['new']
     no_asm, only_asm, keep_asm = '--no-assemblies' in args, '--only-assemblies' in args, '--keep-assemblies' in args
     opt['plugin'] = 'history' if '--plugin-history' in args else '--plugin' in args
-    opt['recheck'], opt['retry'], opt['only'] = '--recheck' in args, retry or only, only
-    args = [a for a in args if a not in ('--no-cache', '--retry-timeouts', '--no-document', '--only-timeouts', '--no-assemblies', '--only-assemblies', '--keep-assemblies', '--plugin', '--plugin-history', '--recheck')]
+    opt['recheck'], opt['retry'], opt['only'], opt['document'] = '--recheck' in args, retry or only, only, document
+    args = [a for a in args if a not in ('--no-cache', '--retry-timeouts', '--no-document', '--only-timeouts', '--only-new-timeouts', '--no-assemblies', '--only-assemblies', '--keep-assemblies', '--plugin', '--plugin-history', '--recheck')]
     if any(a.startswith('-') for a in args): sys.exit(__doc__)
     tops = args or [os.path.join(ROOT, 'tests', 'fixtures')]
     asm = [] if no_asm else sorted(set(check_assembly.assemblies(tops)))
@@ -866,6 +953,9 @@ def run_checks(argv, control):
     run = {'importer': importer_hash(), 'solidcraft': solidcraft_build(), 'document': document, 'timeout': opt['timeout']}
     old = last_run(base, paths, run) if only else None
     asm_old = assemblies_again(asm, top, opt) if only else None      # before any work: it exits when the rows cannot be mixed
+    newly = new_names(old[1], 'parts') if opt['new'] else None
+    if opt['new'] and not (asm_old and asm_old[2]) and not any(timed_out(r) and r['part'] in newly for r in old[0]):
+        return print('--only-new-timeouts: the last run has no new timeout, nothing is started')
     title = KIND['assemblies']['title']
     not_checked = ('%s: not checked in this run (--no-assemblies)' % title if no_asm
                    else '%s: none in the folders checked' % title if not asm
@@ -893,12 +983,12 @@ def run_checks(argv, control):
     if old:      # each part keeps its number (its folder in check/parts/): the set and its order are the report's
         was = {os.path.abspath(r['file']): r for r in old[0]}
         old = [was[os.path.abspath(p)] for p in paths], old[1]
-        todo = [(n, p) for n, p in todo if timed_out(old[0][n])]
+        todo = [(n, p) for n, p in todo if timed_out(old[0][n]) and (newly is None or old[0][n]['part'] in newly)]
     held_back = sum(1 for _, p in todo if check_assembly.kept_why(check_assembly.kept_mark(kept, 'file', p, 'script'), opt['timeout'], opt['retry']))
     control.begin(top, 'Inventor', opt['jobs'], JOBS, ['parts'] + (['assemblies'] if asm else []), only)
     # the assemblies come after the parts: the header says how many, so that tools/progress.py reckons with them
     say('# check: %d parts%s, %s%s%d jobs, limit %g s, started %s' % (len(todo), ' (then %d assemblies)' % asm_todo if asm else '', kept_words(held_back),
-                                                                   'only the timeouts of the last report (%d parts), ' % len(paths) if old else '',
+                                                                   'only the %stimeouts of the last report (%d parts), ' % ('new ' if opt['new'] else '', len(paths)) if old else '',
                                                                    control.stage('parts'), opt['timeout'], datetime.datetime.now().isoformat(timespec='seconds')))
     control.speak(say)
     answers = lambda: len(glob.glob(os.path.join(cache, '*.json')))
@@ -984,15 +1074,17 @@ def write_report(base, rows, codes, reasons, others_md, others_html, section, ti
 
 def assemblies_again(asm, top, opt):
     """--only-timeouts: (the rows of the last assemblies' report in the order of `asm`, its record,
-    the numbers of the assemblies that ran out of time); None when there is no such report with
-    its record (the assemblies are not checked then); exits when its rows cannot be mixed with new
-    ones (as last_run for the parts)."""
+    the numbers of the assemblies that ran out of time; with --only-new-timeouts those of them
+    that its record lists as new); None when there is no such report with its record (the
+    assemblies are not checked then); exits when its rows cannot be mixed with new ones (as
+    last_run for the parts)."""
     base = os.path.join(top, KIND['assemblies']['report'])
     if not asm or not (os.path.exists(base + '.json') and os.path.exists(base + '.run.json')): return None
     rows, was = last_run(base, asm, {'importer': importer_hash(), 'solidcraft': solidcraft_build(), 'plugin': opt['plugin']}, ASSEMBLIES_RUN, 'assemblies')
     by = {os.path.abspath(r['file']): r for r in rows}
     rows = [by[os.path.abspath(p)] for p in asm]
-    return rows, was, [n for n, r in enumerate(rows) if assembly_timed_out(r)]
+    newly = new_names(was, 'assemblies') if opt.get('new') else None
+    return rows, was, [n for n, r in enumerate(rows) if assembly_timed_out(r) and (newly is None or r['assembly'] in newly)]
 
 
 def check_assemblies(asm, tops, top, opt, cache, keep, control, old=None):
@@ -1015,7 +1107,7 @@ def check_assemblies(asm, tops, top, opt, cache, keep, control, old=None):
     folder = os.path.join(cache, 'assemblies') if cache else None
     ca = check_assembly
     held_back = sum(1 for n in numbers if ca.kept_why(ca.kept_mark(folder, 'assembly', asm[n], 'command line'), opt['timeout'], opt.get('retry', False)))
-    tell('# assemblies: %d, %s%s%d jobs, limit %g s, started %s' % (len(numbers), kept_words(held_back), 'only the timeouts of the last report (%d assemblies), ' % len(asm) if old else '',
+    tell('# assemblies: %d, %s%s%d jobs, limit %g s, started %s' % (len(numbers), kept_words(held_back), 'only the %stimeouts of the last report (%d assemblies), ' % ('new ' if opt.get('new') else '', len(asm)) if old else '',
                                                                  control.stage('assemblies'), opt['timeout'], datetime.datetime.now().isoformat(timespec='seconds')))
     control.speak(tell)
     rows, asked, work = check_assembly.run_all([asm[n] for n in numbers], tops, out, control.n, opt['timeout'], folder,
@@ -1033,16 +1125,26 @@ def check_assemblies(asm, tops, top, opt, cache, keep, control, old=None):
         record = dict(old[1], marks=record['marks'] or old[1].get('marks', False),
                       retries=old[1].get('retries', []) + [{'assemblies': len(again), 'timeout': opt['timeout'], 'still': still,
                                                             'started': record['started'], 'seconds': record['seconds']}])
+    # what a user gets of each: only with the plugin's answers for the parts (not with --no-document)
+    split = None
+    if opt.get('document', True):
+        answers = parts_answers(os.path.join(top, 'check-report'), record)
+        try: before = json.load(open(base + '.parts.json', encoding='utf-8'))['answers'] if old else None
+        except (OSError, ValueError, KeyError): before = None
+        placed = placed_answers(rows, answers, out, opt, cache, control, tell, before)
+        json.dump(placed, open(base + '.parts.json', 'w', encoding='utf-8'), indent=1)
+        split = check_assembly.split_imported(rows, answers)
+        record.update(imported=split, placed_parts={k: placed[k] for k in ('files', 'contents', 'seconds')})
     found = new_timeouts(rows, base, 'assembly')
     record.update(new_timeouts=found, not_started=sum(not_started(r) for r in rows))
     new = new_lines(found, 'assemblies')
-    md, section = check_assembly.markdown(rows, opt['timeout']), check_assembly.page(rows, opt['timeout'])
+    md, section = check_assembly.markdown(rows, opt['timeout'], split), check_assembly.page(rows, opt['timeout'], split)
     open(base + '.md', 'w', encoding='utf-8').write('# Assembly check\n\n' + '\n'.join(new + [''] + md[2:]) + '\n')
     json.dump(rows, open(base + '.json', 'w', encoding='utf-8'), indent=1)
     json.dump(dict(record, assemblies=len(rows), sample=opt.get('assembly-sampled', False)), open(base + '.run.json', 'w', encoding='utf-8'), indent=1)
     open(base + '.html', 'w', encoding='utf-8').write('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
                                                       '%s<title>Assembly check</title><style>%s</style><main>%s</main></html>' % (FAVICON, CSS, section))
-    tell('\n' + KIND['assemblies']['title'] + ': ' + check_assembly.summary(rows) + ('\n' + check_assembly.plugin_summary(rows) if check_assembly.plugin_summary(rows) else '') + '\n' + check_assembly.times(rows)
+    tell('\n' + KIND['assemblies']['title'] + ': ' + check_assembly.summary(rows) + ('\n' + check_assembly.imported_line(split) if split else '') + ('\n' + check_assembly.plugin_summary(rows) if check_assembly.plugin_summary(rows) else '') + '\n' + check_assembly.times(rows)
          + held_line(rows) + retried + ('\nSolidCraft was asked for %d new part measures' % asked if cache else '') + '\n' + '\n'.join(new) + ('\n' + where if where else '') + '\nreport: %s.html, %s.md' % (base, base), last=True)
     return ([''] + md, section), rows, new
 
@@ -1053,6 +1155,7 @@ def assemblies_only(asm, tops, top, opt, no_cache, keep, control):
     only = opt['only']
     old = assemblies_again(asm, top, opt) if only else None
     if only and old is None: sys.exit('--only-timeouts needs the last assemblies\' report and its record (check-assemblies.run.json); run the whole set')
+    if opt.get('new') and not old[2]: return print('--only-new-timeouts: the last run has no new timeout, nothing is started')
     control.begin(top, 'Inventor', opt['jobs'], JOBS, ['assemblies'], only)
     cache = None if no_cache else cache_folder(opt['timeout'], opt['retry'], only)
     if cache and not opt['retry']: keep_before(top, cache, kinds=('assemblies',))

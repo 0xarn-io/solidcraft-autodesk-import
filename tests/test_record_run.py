@@ -1,6 +1,6 @@
 """tools/record_run.py counts a report and writes the table and the chart (no SolidCraft needed)."""
 from unittest import mock
-import json, os, sys, tempfile, unittest
+import json, os, re, sys, tempfile, unittest, xml.dom.minidom
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tools'))
 import record_run
 
@@ -8,18 +8,19 @@ import record_run
 
 def setUpModule():
     # Fusion's recorded runs are each test's own: none unless it writes them
+    # and no test writes the repository's README
     global FUSION_SAVED, FUSION_TMP
-    FUSION_SAVED, FUSION_TMP = record_run.FUSION_DATA, tempfile.TemporaryDirectory()
-    record_run.FUSION_DATA = os.path.join(FUSION_TMP.name, 'results-fusion.json')
+    FUSION_SAVED, FUSION_TMP = (record_run.FUSION_DATA, record_run.README), tempfile.TemporaryDirectory()
+    record_run.FUSION_DATA, record_run.README = (os.path.join(FUSION_TMP.name, n) for n in ('results-fusion.json', 'README.md'))
 
 
 def tearDownModule():
-    record_run.FUSION_DATA = FUSION_SAVED
+    record_run.FUSION_DATA, record_run.README = FUSION_SAVED
     FUSION_TMP.cleanup()
 
 
 class Fusion(unittest.TestCase):
-    def test_a_fusion_run_is_counted_in_designs_and_shown_without_a_bar(self):
+    def test_a_fusion_run_is_counted_in_designs(self):
         with tempfile.TemporaryDirectory() as tmp:
             report = os.path.join(tmp, 'check-fusion.json')
             rows = [{'file': 'a.f3d', 'design': '', 'result': 'SOLIDS', 'solids': 3, 'others': 1},
@@ -66,24 +67,102 @@ class Fusion(unittest.TestCase):
             self.assertIn('| 2 | 2026-12-03 | 2 | **50.0 %** | 0.0 % | 0.0 % | 0.0 % | 0.0 % | 0.0 % | 50.0 % | 0.0 % | 0.0 % |', text)
             self.assertIn('| 1 | 2026-12-02 | – | – | – | – | – | – | – | – | – | – |', text)      # a run without the stage: dashes
             self.assertIn('No run yet', ''.join(record_run.fusion_section([])))
-            self.assertEqual(record_run.not_open(), record_run.NOT_MEASURED)
             recorded = dict(run, run=1, date='2026-12-02', commit='abc', change='the first run')
             text = ''.join(record_run.fusion_section([recorded]))
             self.assertIn('| **Solids** | 2 | 50.0 % |', text)
             self.assertIn('- **Fusion run 1** (`abc`): the first run', text)
-            json.dump([recorded], open(record_run.FUSION_DATA, 'w'))
-            try:
-                self.assertEqual(record_run.not_open(), [('Fusion designs', '4 designs', 'In work: all solids read in 50 % of the designs; they do not open yet')])
-                self.assertIsNone(record_run.fusion_row())        # no run with the plugin stage: no bar
-                json.dump([dict(recorded, plugin=got['plugin'])], open(record_run.FUSION_DATA, 'w'))
-                with mock.patch.object(record_run, 'fusion_release', return_value=False):
-                    self.assertIsNone(record_run.fusion_row())    # no release opens Fusion files yet: no bar
-                with mock.patch.object(record_run, 'fusion_release', return_value='v0.3.0'):
-                    self.assertEqual(record_run.fusion_row()[1], ('Fusion designs', '2 .f3d and .f3z files', 'files', 2,
-                                     [('good', 'Exact', 1), ('solid', 'Incomplete (bodies left out)', 0), ('bad', 'Refused, unchecked or failed', 1)]))
-                    self.assertEqual(record_run.not_open(), [])   # the bar takes the place of the "in work" row
-            finally:
-                os.remove(record_run.FUSION_DATA)
+
+
+COMPONENT = lambda how, reason=None: dict({'outcome': how, 'checked': how == 'history'}, **({'reason': reason} if reason else {}))
+FILE = lambda outcome, *components: {'outcome': outcome, 'checked': KEPT in components, 'components': list(components)}
+KEPT, LOST, BASE = COMPONENT('history'), COMPONENT('solids', 'feature-kind'), COMPONENT('solids', 'base-features-only')
+READERS = {'inventor': {'readers': [{'name': 'Reader <A>', 'version': '1.2', 'date': '2026-11-28', 'full': 5, 'base': 20},
+                                    {'name': 'Reader B', 'version': '3', 'date': '2026-11-28', 'full': None, 'base': 20}]},
+           'fusion': {'readers': []}}
+INVENTOR = {'run': 5, 'date': '2026-12-01', 'parts': 24, 'no_solid': 4, 'plugin': {'history': 8, 'import_only': 7, 'exact_body': 4, 'history_unchecked': 5},
+            'assemblies': {'assemblies': 4, 'exact': 3}}
+FUSION = {'run': 2, 'date': '2026-12-02', 'plugin': {'files': 11, 'no_solid': 1, 'exact': 8,
+                                                      'exact_by_history': {'whole': 2, 'no_history': 1, 'partly': 2, 'solids': 3}}}
+
+
+class Overview(unittest.TestCase):
+    """The README's picture and block: fully imported, shape only, not yet, of the files that hold a solid."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        path = lambda n: os.path.join(self.tmp.name, n)
+        for name, value in (('CHART', path('overview.svg')), ('README', path('README.md')), ('READERS', path('readers.json'))):
+            p = mock.patch.object(record_run, name, value); p.start(); self.addCleanup(p.stop)
+        json.dump(READERS, open(record_run.READERS, 'w'))
+
+    def test_the_split_of_a_run(self):
+        self.assertEqual(record_run.split('inventor', INVENTOR), {'base': 20, 'full': 15, 'shape': 4, 'not_yet': 1})
+        self.assertEqual(record_run.split('fusion', FUSION), {'base': 10, 'full': 3, 'shape': 5, 'not_yet': 2})
+        self.assertIsNone(record_run.split('assemblies', INVENTOR))       # a run before the assemblies' was recorded
+        self.assertEqual(record_run.split('assemblies', {'assemblies': {'imported': {'full': 1, 'shape': 2, 'not_yet': 1}}}),
+                         {'base': 4, 'full': 1, 'shape': 2, 'not_yet': 1})
+
+    def test_a_run_without_the_split_gives_none(self):
+        self.assertIsNone(record_run.split('inventor', {'parts': 10, 'exact': 2}))
+        self.assertIsNone(record_run.split('inventor', {'parts': 10, 'no_solid': 1, 'plugin': {'history': 9}}))
+        old = {'run': 3, 'plugin': {'files': 11, 'no_solid': 1, 'exact': 8}}
+        self.assertIsNone(record_run.split('fusion', old))
+        self.assertEqual(record_run.last_split('fusion', [FUSION, old])[0], FUSION)      # the last run that has it
+        self.assertEqual(record_run.last_split('fusion', [old]), (None, None))
+        self.assertIn('Not measured yet', record_run.overview({'inventor': record_run.split('inventor', INVENTOR), 'fusion': None}))
+        record_run.overview({})
+
+    def test_the_exact_files_by_what_became_of_their_history(self):
+        of = lambda h, result='PLUGIN EXACT': {'result': result, 'history': h}
+        rows = [of(FILE('history', KEPT)), of(FILE('history', KEPT, BASE)), of(dict(BASE, components=[BASE])), of(FILE('partly', KEPT, LOST)),
+                of(FILE('solids', LOST)), of(None), of(FILE('history', KEPT), 'PLUGIN INCOMPLETE')]
+        self.assertEqual(record_run.exact_by_history(rows), {'whole': 2, 'no_history': 1, 'partly': 1, 'solids': 2})
+        self.assertIsNone(record_run.exact_by_history([of(None)]))        # a report that tells no history: nothing recorded
+
+    def test_the_picture_and_the_block(self):
+        open(record_run.README, 'w').write('before\n<!-- overview: x -->\nold\n<!-- /overview -->\nafter\n')
+        record_run.write_overview([INVENTOR], [FUSION])
+        svg, text = open(record_run.CHART).read(), open(record_run.README).read()
+        xml.dom.minidom.parseString(svg)
+        for said in ('>75 %<', '>20 %<', '>5 %<', '>30 %<', '>50 %<', '>Reader &lt;A&gt;<', '>25 %<', 'Other readers: not measured yet'):
+            self.assertIn(said, svg)
+        self.assertEqual([svg.count(f'height="13" rx="2.5" class="{k}"') for k in ('full', 'shape', 'not_yet')], [105, 70, 25])
+        self.assertNotIn('Reader B', svg + text)                          # no number: left out
+        self.assertTrue(text.startswith('before\n<!-- overview: x -->\n<p') and text.endswith('<!-- /overview -->\nafter\n'))
+        self.assertIn('10 real Fusion designs (run of 2 December 2026) and 20 real Inventor parts (run of 1 December 2026)', text)
+        self.assertIn('Of 4 real Inventor assemblies, 75 % open with every part in its place.', text)
+        self.assertIn('Reader <A> 1.2 (28 November 2026).', text)
+        # a reader's first count for the other system needs no code
+        json.dump(dict(READERS, fusion={'readers': [{'name': 'Reader C', 'version': '2', 'date': '2027-01-02', 'full': 4, 'base': 5}]}), open(record_run.READERS, 'w'))
+        record_run.write_overview([INVENTOR], [FUSION])
+        self.assertIn('>80 %<', open(record_run.CHART).read())
+        self.assertIn('Other Fusion readers, by version and day of the test: Reader C 2 (2 January 2027).', open(record_run.README).read())
+
+
+class Repository(unittest.TestCase):
+    """What is committed follows the recorded runs."""
+    docs = os.path.join(record_run.ROOT, 'docs')
+
+    def test_the_recorded_runs_have_their_split(self):
+        load = lambda name: {r['run']: r for r in json.load(open(os.path.join(self.docs, name)))}
+        inventor, fusion = load('results.json'), load('results-fusion.json')
+        self.assertEqual(record_run.split('inventor', inventor[77]), {'base': 16948, 'full': 12584, 'shape': 3867, 'not_yet': 497})
+        self.assertEqual(fusion[15]['plugin']['exact_by_history'], {'whole': 149, 'no_history': 89, 'partly': 89, 'solids': 227})
+        self.assertEqual(record_run.split('fusion', fusion[15]), {'base': 687, 'full': 238, 'shape': 316, 'not_yet': 133})
+        self.assertIsNone(record_run.split('fusion', fusion[14]))
+
+    def test_the_picture_and_the_readme_are_the_latest_runs(self):
+        runs, fruns = (json.load(open(os.path.join(self.docs, n))) for n in ('results.json', 'results-fusion.json'))
+        splits = {'fusion': record_run.last_split('fusion', fruns)[1], 'inventor': record_run.last_split('inventor', runs)[1]}
+        self.assertEqual(open(os.path.join(self.docs, 'img', 'overview.svg'), encoding='utf-8').read(), record_run.overview(splits),
+                         'run tools/record_run.py --render')
+        self.assertIn(record_run.readme_block(runs, fruns), open(os.path.join(record_run.ROOT, 'README.md'), encoding='utf-8').read())
+
+    def test_the_readme_names_only_pictures_that_exist(self):
+        text = open(os.path.join(record_run.ROOT, 'README.md'), encoding='utf-8').read()
+        named = [n for n in re.findall(r'(?:src="|\]\()([^")]+\.(?:svg|png))', text) if not n.startswith('http')]
+        self.assertIn('docs/img/overview.svg', named)
+        for name in named + ['docs/img/' + n for n in record_run.svgpng.CHARTS]:
+            self.assertTrue(os.path.exists(os.path.join(record_run.ROOT, name)), name)
 
 
 class RecordRun(unittest.TestCase):
@@ -93,6 +172,36 @@ class RecordRun(unittest.TestCase):
             self.assertIsNone(record_run.solidcraft_of(report))
             json.dump({'solidcraft': '0.49.1-258289760-1795608472'}, open(os.path.join(tmp, 'check-report.run.json'), 'w'))
             self.assertEqual(record_run.solidcraft_of(report), '0.49.1')
+
+    def test_a_row_lists_the_files_that_ran_out_of_time_by_name_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parts = [{'part': 'src/a/x.ipt', 'result': 'TIMEOUT'}, {'part': 'src/b/x.ipt', 'result': 'EXACT'},
+                     {'part': 'src/y.ipt', 'result': 'TIMEOUT'}, {'part': 'other/y.ipt', 'result': 'DIFFERS'},
+                     {'part': 'upload-1/secret.ipt', 'result': 'TIMEOUT'}, {'part': 'src/z.ipt', 'result': 'TIMEOUT'},
+                     {'part': 'src/w.ipt', 'result': 'EXACT'}]
+            found = [{'file': 'src/a/x.ipt', 'before': 'EXACT'}, {'file': 'src/y.ipt', 'before': 'EXACT'},
+                     {'file': 'upload-1/secret.ipt', 'before': 'EXACT'}, {'file': 'src/z.ipt', 'before': 'IMPORT ONLY'},
+                     {'file': 'src/w.ipt', 'route': 'plugin', 'before': 'plugin gave history'}]
+            got = record_run.late(found, parts, private={'upload-1'})
+            self.assertEqual(got, [{'file': 'x.ipt', 'before': 'EXACT', 'distinct': True},      # x.ipt would be all exact again
+                                   {'file': 'y.ipt', 'before': 'EXACT'},                        # another y.ipt differs anyway
+                                   {'before': 'EXACT', 'distinct': True},                       # a private upload: counted, not named
+                                   {'file': 'z.ipt', 'before': 'IMPORT ONLY'}])                 # the plugin's route alone: left out
+            self.assertEqual(record_run.late(None, parts), [])
+            cut = record_run.late([dict(found[0], ended=True)], parts, private={'upload-1'})
+            self.assertEqual(cut, [{'file': 'x.ipt', 'before': 'EXACT', 'ended': True}])         # ended by a signal: no part to count back
+            report = os.path.join(tmp, 'report.json'); json.dump(parts, open(report, 'w'))
+            self.assertNotIn('new_timeouts', record_run.measure(report))                        # no record, or none: nothing in the row
+            json.dump({'seconds': 5, 'new_timeouts': found[:1]}, open(os.path.join(tmp, 'report.run.json'), 'w'))
+            self.assertEqual(record_run.measure(report)['new_timeouts'], [{'file': 'x.ipt', 'before': 'EXACT', 'distinct': True}])
+            rows = [{'assembly': 'src/m.iam', 'result': 'TIMEOUT'}]
+            block = record_run.measure_assemblies(rows, {'new_timeouts': [{'file': 'src/m.iam', 'before': 'ASSEMBLY EXACT'}]})
+            self.assertEqual(block['new_timeouts'], [{'file': 'm.iam', 'before': 'ASSEMBLY EXACT'}])
+            self.assertNotIn('new_timeouts', record_run.measure_assemblies(rows, {'new_timeouts': []}))
+
+    def test_the_private_uploads_are_the_sources_whose_files_are_not_named(self):
+        self.assertEqual(record_run.unnamed_sources('fusion'), {'issue-16-flangecutter', 'upload-1a251d540ef94d6e'})
+        self.assertEqual(record_run.unnamed_sources('no-such-system'), set())
 
     def test_no_solid_has_a_column_of_its_own(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -119,9 +228,6 @@ class RecordRun(unittest.TestCase):
             self.assertIn('| &emsp;No solid in the file | 1 | 25.0 % |', table)
             self.assertIn('| 2 | 2026-11-21 | 4 | **50.0 %** | 25.0 % | 0.0 % | 0.0 % | 25.0 % | 25.0 % | 25.0 % | – |', table)
             self.assertIn('| 1 | 2026-11-20 | 4 | **25.0 %** | 25.0 % | 0.0 % | 0.0 % | 50.0 % | – | 25.0 % | – |', table)
-            chart = open(os.path.join(tmp, 'status.svg')).read()
-            self.assertIn('Not yet: 2 files', chart)
-            self.assertIn('Opens correctly: 2 files', chart)          # a file with no solid body counts as correct
 
 
 def assembly(name, result, placed=3, left=None, constraints=None, plugin=None):
@@ -158,7 +264,7 @@ class Kinds(unittest.TestCase):
     def render(self, runs):
         record_run.TABLE, record_run.CHART = (os.path.join(self.tmp.name, n) for n in ('RESULTS.md', 'status.svg'))
         record_run.render(runs)
-        return open(record_run.TABLE).read(), open(record_run.CHART).read()
+        return open(record_run.TABLE).read()
 
     def test_the_parts_phase_is_timed_when_its_record_says(self):
         self.assertNotIn('seconds', record_run.measure(self.report))      # a record written before the time was kept
@@ -167,6 +273,7 @@ class Kinds(unittest.TestCase):
 
     def test_the_assemblies_block(self):
         b = record_run.beside(self.report)['assemblies']
+        self.assertNotIn('imported', b)
         self.assertEqual((b['assemblies'], b['exact'], b['incomplete'], b['no_reference'], b['timeout'], b['differs']), (4, 1, 1, 1, 1, 0))
         self.assertEqual(b['percent']['exact'], 25.0)
         self.assertEqual(b['occurrences'], {'read': 16, 'placed': 6, 'suppressed': 4, 'left_out': 6, 'left_out_by_reason': {'part-no-solid': 4, 'part-not-found': 2}})
@@ -175,6 +282,15 @@ class Kinds(unittest.TestCase):
         self.assertNotIn('plugin', b)
         self.assertEqual(b['seconds'], 70)
         self.assertEqual(record_run.sampled(self.report, {'assemblies': b}), [])
+
+    def test_the_fully_imported_assemblies(self):
+        split = {'full': 1, 'shape': 0, 'not_yet': 2, 'unknown': 1, 'nothing_to_place': 1}
+        b = record_run.measure_assemblies(ASSEMBLIES, {'imported': split})
+        self.assertEqual(b['imported'], split)
+        self.assertEqual(record_run.split('assemblies', {'assemblies': b}), {'base': 3, 'full': 1, 'shape': 0, 'not_yet': 2})
+        text = self.render([dict(record_run.measure(self.report), run=1, date='2026-11-20', commit='abc', change='x', assemblies=b)])
+        self.assertIn('Fully imported (every part in place and itself fully imported): 1 of the 3 that hold a solid', text)
+        self.assertIn('(of them 1 exact with a part whose answer is not known)', text)
 
     def test_what_the_plugin_would_give_is_counted_when_measured(self):
         rows = [dict(r, plugin={'result': 'ASSEMBLY EXACT', 'totals': {'placed': 2}}) for r in ASSEMBLIES]
@@ -191,12 +307,11 @@ class Kinds(unittest.TestCase):
     def test_two_tables_and_the_old_runs(self):
         parts = record_run.measure(self.report)
         old = dict(parts, run=1, date='2026-11-20', commit='abc', change='parts only')
-        table, chart = self.render([old])
+        table = self.render([old])
         self.assertIn('### Parts (.ipt)', table)
         self.assertIn('No run has measured the assemblies yet', table)
-        self.assertNotIn('.iam', chart)                              # the parts alone
         new = dict(parts, run=2, date='2026-11-21', commit='def', change='with assemblies', assemblies=record_run.beside(self.report)['assemblies'])
-        table, chart = self.render([old, new])
+        table = self.render([old, new])
         self.assertIn('| 2 | 2026-11-21 | 2 | **50.0 %** |', table)    # the parts' row as before
         self.assertIn('| 1 | 2026-11-20 | 2 | **50.0 %** |', table)
         asm = table[table.index('## All runs'):].split('### Assemblies (.iam)')[1]
@@ -204,16 +319,9 @@ class Kinds(unittest.TestCase):
         self.assertNotIn('| 1 |', asm)                                # an old run has no assemblies: absent, not zero
         self.assertIn('| **Exact** | **1** | **25.0 %** |', table)
         self.assertIn('Constraints: 5 read, 3 written, 1 refused by SolidCraft, 1 not imported.', table)
-        self.assertIn('2 .ipt and 4 .iam files', chart)          # one bar for both kinds
-        fusion = open(os.path.join(self.tmp.name, 'status-fusion.svg')).read()   # each system its own picture
-        self.assertIn('Fusion: opens correctly', fusion)
-        self.assertNotIn('Fusion', chart)
-        self.assertIn('Opens correctly: 2 files', chart)              # 1 part correct, 1 assembly exact
-        self.assertIn('Not yet: 2 files', chart)
         later = dict(parts, run=3, date='2026-11-22', commit='ghi', change='parts only again')
-        table, chart = self.render([old, new, later])
+        table = self.render([old, new, later])
         self.assertIn('Measured in run 2, not in run 3.', table)
-        self.assertIn('assemblies: run 2,', chart)
 
 
 if __name__ == '__main__':

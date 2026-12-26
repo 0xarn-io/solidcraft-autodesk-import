@@ -7,6 +7,7 @@ use std::process::{Command, ExitCode};
 use inventor_core::geom::V3;
 use inventor_core::model::{FilletWay, Part, Step};
 use inventor_core::oracle::{self, Measure};
+use inventor_core::selfcheck::splits;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -38,6 +39,7 @@ const USAGE: &str =
        autodesk2sc designs.f3z --designs [-o OUTDIR]
        autodesk2sc design.f3d|.f3z --structure [-o OUTDIR]
        autodesk2sc design.f3d|.f3z --history-blockers
+       autodesk2sc design.f3d|.f3z --history-steps -o OUTDIR
 
   design.f3d, design.f3z  a Fusion file is written as a design of its exact solids: each
               component with its bodies, each occurrence where the file places it (a .f3z:
@@ -48,10 +50,14 @@ const USAGE: &str =
               as written is left out and named; --check-only stops before NAME.sc, --no-run
               asks SolidCraft nothing (docs/fusion/MAPPING.md \"Writing a design\"). A
               design of sketches, extrudes of one side, two sides or symmetric (by a distance or
-              through all, with taper angles, from the profile's plane or an offset), revolves by one angle about a line of the sketch's
-              plane, boxes and cylinders, fillets of one radius and chamfers of one distance on
-              straight and circular edges, and holes (simple, counterbore, countersink; by a
-              depth or through all) whose history gives exactly
+              through all, with taper angles, from the profile's plane or an offset), revolves
+              by one angle, two angles or symmetric about a line of the sketch's plane or a
+              cylinder's axis in it, sweeps of a region along the whole of a path of sketch
+              curves, round pipes along such a path, lofts between two sections of sketch
+              regions, boxes and cylinders, fillets of one radius and chamfers of one distance on
+              straight and circular edges, holes (simple, counterbore, countersink; by a
+              depth or through all), deleted faces, faces drafted about a plane, and splits
+              by planes, planar faces or sketch curves whose history gives exactly
               those solids in SolidCraft gets NAME.sc with that history, written as
               NAME.history.json too; the report's history says which it is and why
               (docs/fusion/MAPPING.md \"History\").
@@ -76,6 +82,9 @@ const USAGE: &str =
               its solid bodies and whether the reading gives it a history, and for one it
               refuses everything that stands in the way, not the first refusal alone
               (tools/fusion_blockers.py counts them over a folder). Reading only
+              --history-steps writes the solid bodies the file keeps of each step of a
+              component's history, a design steps-N-ID.json for each component
+              (tools/fusion_depart.py compares them with the history that was read)
 
   --references for an assembly: print as JSON the files it refers to (sub-assemblies followed
               down) and where they were found. --reach project
@@ -215,6 +224,9 @@ struct Args {
     /// For a Fusion file: what stands in the way of each component's history
     /// (`--history-blockers`).
     history_blockers: bool,
+    /// The bodies the file keeps of each step of a Fusion component's history
+    /// (`--history-steps`).
+    history_steps: bool,
     /// Whether `-o` was given.
     outdir_given: bool,
     plugin_reach: bool,
@@ -259,6 +271,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         designs: false,
         structure: false,
         history_blockers: false,
+        history_steps: false,
         outdir_given: false,
         plugin_reach: false,
         root: None,
@@ -344,6 +357,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--designs" => out.designs = true,
             "--structure" => out.structure = true,
             "--history-blockers" => out.history_blockers = true,
+            "--history-steps" => out.history_steps = true,
             "--year" => {
                 out.year = Some(
                     value("a year")?
@@ -372,8 +386,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
     }
     let fusion = autodesk_core::System::of_file_name(&out.part.to_string_lossy())
         == Some(fusion_core::SYSTEM);
-    if (out.designs || out.structure || out.history_blockers) && !fusion {
-        return Err("--designs, --structure and --history-blockers go with a Fusion file".into());
+    if (out.designs || out.structure || out.history_blockers || out.history_steps) && !fusion {
+        return Err("--designs, --structure, --history-blockers and --history-steps go with a Fusion file".into());
     }
     if out.check && !out.occurrences && !out.constraints && !out.features && !fusion {
         return Err(
@@ -937,6 +951,10 @@ fn as_plugin(
     let given = checked.given();
     out["gives"] = json!(given.as_str());
     out["reason"] = json!(given.reason());
+    // kept alone, but its stored solid where an assembly places it
+    if let Some((code, why)) = inventor_core::assembly_history::only_alone(&checked) {
+        out["in_assembly"] = json!({ "code": code, "why": why });
+    }
     out
 }
 
@@ -1392,7 +1410,15 @@ struct Asking<'a> {
 /// that way. `None` when there is none, or when it cannot be proven: no body of that moment
 /// in the file, more than one, or SolidCraft does not read it whole (docs/inventor/MAPPING.md "A fillet
 /// SolidCraft refuses, asked for another way").
-fn another_way(a: &Asking<'_>, part: &Part, fillet: &str) -> Option<(FilletWay, Part)> {
+///
+/// `builds`: SolidCraft builds the fillet, but not the file's body: one fillet for each edge
+/// is the only way asked then.
+fn another_way(
+    a: &Asking<'_>,
+    part: &Part,
+    fillet: &str,
+    builds: bool,
+) -> Option<(FilletWay, Part)> {
     let (folder, cache) = (a.args.outdir.as_path(), a.args.cache.as_deref());
     let at = part
         .steps
@@ -1408,7 +1434,10 @@ fn another_way(a: &Asking<'_>, part: &Part, fillet: &str) -> Option<(FilletWay, 
             .as_array()
             .is_some_and(|names| names.iter().any(|n| n == fillet))
     });
-    let mut ways = vec![FilletWay::PickedOnly];
+    let mut ways = match builds {
+        true => Vec::new(),
+        false => vec![FilletWay::PickedOnly],
+    };
     if asked.edges.len() > 1 && !repeated {
         ways.push(FilletWay::EdgeByEdge);
     }
@@ -1475,6 +1504,83 @@ fn another_way(a: &Asking<'_>, part: &Part, fillet: &str) -> Option<(FilletWay, 
     let _ = std::fs::remove_file(folder.join(&design));
     found
 }
+
+/// For a script (`commands`, of `part`) that runs to its end and builds another body than the
+/// stored solid although no lost feature counts: the script with the fillets of several edges
+/// at which it departs from the file's history written as one fillet for each edge, when
+/// SolidCraft builds the stored solid from it (`equals`: the check of a rebuild); docs/inventor/MAPPING.md
+/// "A fillet that builds another body". Each such fillet is proven like a refused one
+/// ([`another_way`]). The part, its script and its losses; beside them the walk through
+/// `commands` that found the first of them.
+fn by_edges(
+    a: &Asking<'_>,
+    part: &Part,
+    commands: &Value,
+    equals: &dyn Fn(&Rebuilt) -> bool,
+) -> (Option<(Part, Value, Vec<Value>)>, Halved) {
+    let ctx = depart::Ctx {
+        folder: &a.args.outdir,
+        cache: a.args.cache.as_deref(),
+        name: a.name,
+        source: a.source,
+        beside: a.beside,
+    };
+    let halved = |part: &Part, commands: &Value| -> Halved {
+        let commands = commands.as_array().map_or(&[][..], Vec::as_slice);
+        let mut walk = depart::Walk::new(&ctx, part, commands)?;
+        let parting = walk.find(&ctx, depart::Mode::Halving);
+        Ok((walk, parting))
+    };
+    let first = halved(part, commands);
+    let mut at = first.as_ref().ok().and_then(|(w, p)| w.feature(p));
+    let mut ways = a.ways.to_vec();
+    let mut part = part.clone();
+    while let (Some(feature), true) = (at, ways.len() < MAX_WAYS) {
+        let fillets: Vec<String> = part
+            .steps
+            .iter()
+            .filter_map(|s| splits(&part, s))
+            .filter(|f| f.feature == Some(feature))
+            .map(|f| f.name.clone())
+            .collect();
+        let asking = Asking { ways: &ways, ..*a };
+        let Some((name, converted)) = fillets.into_iter().find_map(|name| {
+            let (_, converted) = another_way(&asking, &part, &name, true)?;
+            Some((name, converted))
+        }) else {
+            break;
+        };
+        ways.push((name, FilletWay::EdgeByEdge));
+        part = converted;
+        let mut loss = inventor_core::loss_items(&part.losses);
+        loss.extend(inventor_core::loss_items(
+            &inventor_core::document::component_name(a.name)
+                .1
+                .into_iter()
+                .collect::<Vec<_>>(),
+        ));
+        let mut commands = inventor_core::script::write(&part, a.name);
+        free_again(&mut commands, &part, a.freed, &mut loss);
+        leave_out_again(&mut commands, a.left_out.to_vec(), &mut loss);
+        let cache = a.args.cache.as_deref();
+        let Some(r) = probe(&a.args.outdir, a.name, &commands, cache, a.beside)
+            .filter(|r| r.ok && r.unmeasured.is_none())
+        else {
+            break;
+        };
+        let commands = Value::Array(commands);
+        if equals(&r) {
+            return (Some((part, commands, loss)), first);
+        }
+        at = halved(&part, &commands)
+            .ok()
+            .and_then(|(w, p)| w.feature(&p));
+    }
+    (None, first)
+}
+
+/// A walk through a script and where it parts from the file's history, or why there is none.
+type Halved = Result<(depart::Walk, depart::Parting), String>;
 
 /// The most edge projections converted another way because SolidCraft refused them.
 const MAX_AVOIDED: usize = 12;
@@ -2415,6 +2521,9 @@ fn fusion(args: &Args) -> Result<u8, String> {
     if args.history_blockers {
         return fusion_design::history_blockers(args);
     }
+    if args.history_steps {
+        return fusion_design::history_steps(args);
+    }
     if args.emit != Emit::Step && !args.check && !args.designs && !args.structure {
         return fusion_design::design(args);
     }
@@ -2476,7 +2585,7 @@ fn fusion(args: &Args) -> Result<u8, String> {
         for one in &chosen {
             let blob = one.blob;
             let name = blob.name.as_str();
-            let read = match fusion_core::solid_of(blob, one.bodies.as_deref()) {
+            let read = match fusion_core::solid_of(blob, one.bodies.as_deref(), one.left_out) {
                 Err(blocked) => {
                     if !args.check {
                         println!("{label}{name}: no reference ({blocked})");
@@ -3005,7 +3114,7 @@ fn run(args: &Args) -> Result<u8, String> {
                     freed: &freed,
                     beside: &beside,
                 };
-                another_way(&asking, &part, &fillet)
+                another_way(&asking, &part, &fillet, false)
                     .map(|(way, converted)| (fillet, way, converted))
             });
             let other = match other {
@@ -3168,7 +3277,7 @@ fn run(args: &Args) -> Result<u8, String> {
                 freed: &[],
                 beside: &beside,
             };
-            let Some((way, converted)) = another_way(&asking, &part, &fillet) else {
+            let Some((way, converted)) = another_way(&asking, &part, &fillet, false) else {
                 break;
             };
             ways.push((fillet, way));
@@ -3190,7 +3299,68 @@ fn run(args: &Args) -> Result<u8, String> {
                 &beside,
             );
         }
-        rebuilt = Some(r);
+        let file_bbox = part.file_bbox;
+        let checked = |r: &Rebuilt, output: &Value| {
+            check(
+                &args.outdir,
+                &reference,
+                &step_file,
+                file_bbox.as_ref(),
+                r,
+                import_only(output, args.emit),
+                args.cache.as_deref(),
+            )
+        };
+        let mut found = checked(&r, &output);
+        let mut halved = None;
+        // It builds, but not the stored solid, and no lost feature counts: a fillet of
+        // several edges may be the one that is not the file's (a document is not walked
+        // through feature by feature)
+        let differs = |(json, _): &(Value, String)| {
+            json["kind"] == "stored solid" && json["verdict"] == "differs"
+        };
+        if args.emit == Emit::Script
+            && r.ok
+            && r.unmeasured.is_none()
+            && differs(&found)
+            && part.steps.iter().any(|s| splits(&part, s).is_some())
+            && left_out
+                .iter()
+                .all(|l| l.loss["code"] == "constraint-refused")
+            && oracle::lost_that_count(&part.features, &part.losses).is_empty()
+        {
+            let asking = Asking {
+                args,
+                name: &name,
+                source: &source,
+                avoid: &avoid,
+                ways: &ways,
+                left_out: &left_out,
+                freed: &freed,
+                beside: &beside,
+            };
+            let equals = |r: &Rebuilt| !differs(&checked(r, &output));
+            match by_edges(&asking, &part, &output, &equals) {
+                (None, walk) => halved = Some(walk),
+                (Some((by_edges, commands, losses)), _) => {
+                    part = by_edges;
+                    loss = losses;
+                    output = commands;
+                    report = inventor_core::summary(&part);
+                    write(input.clone(), &output)?;
+                    r = rebuild(
+                        &args.outdir,
+                        &input,
+                        &format!("{name}.sc"),
+                        args.emit,
+                        args.cache.as_deref(),
+                        &beside,
+                    );
+                    found = checked(&r, &output);
+                }
+            }
+        }
+        rebuilt = Some((r, found, halved));
     }
     let count = match args.emit {
         Emit::Script | Emit::Step => format!("{} commands", output.as_array().map_or(0, Vec::len)),
@@ -3206,16 +3376,7 @@ fn run(args: &Args) -> Result<u8, String> {
     report["not_carried_over"] = json!(inventor_core::not_carried_over(&part));
     let mut status = 0;
     let mut outcome = String::new();
-    if let Some(r) = rebuilt {
-        let (mut checked, words) = check(
-            &args.outdir,
-            &reference,
-            &step_file,
-            part.file_bbox.as_ref(),
-            &r,
-            import_only(&output, args.emit),
-            args.cache.as_deref(),
-        );
+    if let Some((r, (mut checked, words), halved)) = rebuilt {
         // A script's rebuild that differs although no feature is lost: the feature after
         // which it departs from the history kept with the stored solid is named
         // (docs/inventor/MAPPING.md "Where a rebuild departs"). --depart compares feature by feature.
@@ -3231,11 +3392,17 @@ fn run(args: &Args) -> Result<u8, String> {
                 beside: &beside,
             };
             let commands = output.as_array().map_or(&[][..], Vec::as_slice);
-            let mut walk = depart::Walk::new(&ctx, &part, commands);
+            // walked through already when a fillet of several edges might be the reason
+            let (mut walk, parting) = match halved {
+                Some(Ok((walk, parting))) => (Ok(walk), Some(parting)),
+                Some(Err(why)) => (Err(why), None),
+                None => (depart::Walk::new(&ctx, &part, commands), None),
+            };
             if unexplained {
                 match &mut walk {
                     Ok(walk) => {
-                        let parting = walk.find(&ctx, depart::Mode::Halving);
+                        let parting =
+                            parting.unwrap_or_else(|| walk.find(&ctx, depart::Mode::Halving));
                         checked["departs"] = walk.departs(&parting);
                         loss.push(inventor_core::loss_items(&[walk.loss(&parting)]).remove(0));
                     }
@@ -3598,6 +3765,8 @@ mod tests {
         assert!(args(&["d.f3z", "--as-plugin", "--keep-history"]).unwrap().keep_history);
         // and only a Fusion design has blockers of it to list
         assert!(args(&["d.f3d", "--history-blockers"]).unwrap().history_blockers);
+        assert!(args(&["d.f3d", "--history-steps", "-o", "out"]).unwrap().history_steps);
+        assert!(args(&["d.ipt", "--history-steps"]).is_err());
         assert!(args(&["p.ipt", "--history-blockers"]).is_err());
     }
 

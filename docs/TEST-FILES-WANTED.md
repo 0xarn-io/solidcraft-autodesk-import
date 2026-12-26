@@ -114,7 +114,7 @@ after the extrude ("Extrude", "Profile" and "Checked by volume").
 
 ### 9. A fillet with and without the tangent chain
 
-Settles what the byte F of a fillet's edge set says, and the tangency weight
+Confirms the byte F of a fillet's edge set, which one file shows so far, and the tangency weight
 (`docs/fusion/FORMAT.md` "Fillet").
 
 1. A sketch on XY: a rectangle 40 × 20 mm with two corners rounded by sketch fillets of
@@ -127,8 +127,8 @@ Settles what the byte F of a fillet's edge set says, and the tangency weight
 
 ### 10. Chamfers: the tangent chain, two distances, distance and angle
 
-Settles what the bytes B and L of a chamfer say and which face of an edge takes which
-distance (`docs/fusion/FORMAT.md` "Chamfer").
+Settles what the bytes B, L and X of a chamfer say, and what the dialog's flip changes: which
+face takes which distance is read from the edge's direction (`docs/fusion/FORMAT.md` "Chamfer").
 
 1. The body of sample 9 (rectangle 40 × 20 mm with two corners rounded 5 mm, extruded
    10 mm). Chamfer 1 mm, "Equal distance", on one straight top edge that runs into a
@@ -145,8 +145,8 @@ distance (`docs/fusion/FORMAT.md` "Chamfer").
 
 ### 11. An extrude's start and extents
 
-Settles a start offset on an extrude that runs against its sketch's normal, the byte P of
-an extent to an object, and which face such an extent names (`docs/fusion/FORMAT.md`
+Settles a start offset on an extrude that runs against its sketch's normal and an extent to
+a face the sketch does not lie parallel to (`docs/fusion/FORMAT.md`
 "Extrude": "Start offset", "Through all", "To an object").
 
 1. A box 40 × 40 × 10 mm from a sketch on XY, extruded upwards. Export as `ext-base.f3d`.
@@ -157,11 +157,6 @@ an extent to an object, and which face such an extent names (`docs/fusion/FORMAT
 3. From `ext-base.f3d`: the circle sketched on the box's top face, cut with Extent "To
    Object", the box's bottom face: `ext-to-bottom.f3d`. The same sketch, cut "To Object"
    to one of the box's side faces with the direction it needs: `ext-to-side.f3d`.
-   From `ext-base.f3d`: the circle on XY, extruded 5 mm with Start "Object", the box's top
-   face, and Offset 3 mm: `ext-from-top-offset.f3d`; the same with the direction flipped:
-   `ext-from-top-offset-flipped.f3d`. The circle on XY, cut "To Object" to the top face
-   with Offset 2 mm and with −2 mm: `ext-to-top-plus.f3d`, `ext-to-top-minus.f3d`. Say
-   between which heights each stands or cuts (the sign of an offset from a face).
 4. From `ext-base.f3d`: the circle on XY, cut with Extent "All" upwards: `ext-all-up.f3d`;
    a box made 10 mm downwards instead and the same cut "All" downwards: `ext-all-down.f3d`.
 5. Give the volume Fusion shows for each.
@@ -231,9 +226,8 @@ hole is stored with (`docs/fusion/FORMAT.md` "Hole").
 
 ### 15. Combine
 
-Settles the operation 2, which lump of an extrude has which body record, the second byte
-of a body record and how bodies of another component are named (`docs/fusion/FORMAT.md`
-"Combine").
+Settles the operation 2, which lump of an extrude has which body record and the second byte
+of a body record (`docs/fusion/FORMAT.md` "Combine").
 
 1. Two boxes as two bodies, each from its own sketch on XY and its own extrude as a new
    body: 40 × 30 × 10 mm at the origin's corner, 20 × 20 × 20 mm from (30, 10). Export as
@@ -248,17 +242,14 @@ of a body record and how bodies of another component are named (`docs/fusion/FOR
    corner, 20 × 10 mm from (30, 0)), both extruded 5 mm in one extrude (two bodies); a
    third box 60 × 4 × 4 mm from (0, 3) as a new body; Combine, Cut, target the larger of
    the two, tool the third box: `combine-lumps.f3d`.
-5. A design with a component holding a box and the root holding a second box that
-   overlaps it; Combine, Cut, target the component's box, tool the root's:
-   `combine-across.f3d`.
-6. Give the bodies Fusion lists in each and their volumes.
+5. Give the bodies Fusion lists in each and their volumes.
 
 
 ### 16. Sketch splines and ellipses in a profile
 
 Settles a profile bounded by a spline, an ellipse or an elliptic arc (no corpus file
-builds one), the numbering of the pieces of a cut ellipse, and the line subclasses
-`16DEFC4D`, `F279874A`, `EA3B930A` (`docs/fusion/FORMAT.md` "Entities").
+builds one) and the numbering of the pieces of a cut ellipse (`docs/fusion/FORMAT.md`
+"Entities").
 
 1. A sketch on XY with one ellipse, centre (0, 0), major radius 12 mm along a line 30° to
    X, minor radius 7 mm; extruded 5 mm as a new body: `ellipse.f3d`.

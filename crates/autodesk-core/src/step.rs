@@ -1185,6 +1185,7 @@ const SMALLEST_PER_UNCERTAINTY: f64 = 2.0;
 /// reaches the size of a thin face ([`Solid::band`], [`thinnest_face`]), and when
 /// a face is written in pieces (`winding.rs`: the pieces' edges are shorter than the stored).
 pub fn uncertainty(solid: &Solid) -> f64 {
+    let solid = &*crate::intersect::refined(solid);
     let wanted = wanted_uncertainty(solid);
     if wanted > UNCERTAINTY
         && !crate::winding::plan(solid, &thin_ring_outers(solid))
@@ -1312,6 +1313,17 @@ pub fn renamed<'a>(text: &'a str, name: &str, other: &str) -> Option<(String, &'
 
 /// The STEP file for `solid`; `name` becomes the product name.
 pub fn write(solid: &Solid, name: &str) -> String {
+    write_as(solid, name, false)
+}
+
+/// The STEP file for the surface body `surface` ([`crate::brep::Bodies::read_open`]), each of
+/// its shells an open one; SolidCraft reads such a file as surface bodies.
+pub fn write_open(surface: &Solid, name: &str) -> String {
+    write_as(surface, name, true)
+}
+
+fn write_as(solid: &Solid, name: &str, open: bool) -> String {
+    let solid = &*crate::intersect::refined(solid);
     let name = string(name);
     let mut w = Writer {
         text: String::new(),
@@ -1570,14 +1582,20 @@ pub fn write(solid: &Solid, name: &str) -> String {
                     logical((face.forward == as_stored) != void)
                 )));
             }
-            let shell = w.add(&format!("CLOSED_SHELL('',({}))", list(&face_ids)));
+            let shell = w.add(&format!(
+                "{}_SHELL('',({}))",
+                if open { "OPEN" } else { "CLOSED" },
+                list(&face_ids)
+            ));
             shells.push(if void {
                 w.add(&format!("ORIENTED_CLOSED_SHELL('',*,#{shell},.F.)"))
             } else {
                 shell
             });
         }
-        items.push(if shells.len() == 1 {
+        items.push(if open {
+            w.add(&format!("SHELL_BASED_SURFACE_MODEL('',({}))", list(&shells)))
+        } else if shells.len() == 1 {
             w.add(&format!("MANIFOLD_SOLID_BREP('',#{})", shells[0]))
         } else {
             w.add(&format!(
@@ -1588,7 +1606,12 @@ pub fn write(solid: &Solid, name: &str) -> String {
         });
     }
     let representation = w.add(&format!(
-        "ADVANCED_BREP_SHAPE_REPRESENTATION('',({}),#{geometry})",
+        "{}_SHAPE_REPRESENTATION('',({}),#{geometry})",
+        if open {
+            "MANIFOLD_SURFACE"
+        } else {
+            "ADVANCED_BREP"
+        },
         list(&items)
     ));
     w.add(&format!(

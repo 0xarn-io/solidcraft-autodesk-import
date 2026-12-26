@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-18",
+  "updated": "2026-12-23",
   "intro": "Each milestone is usable when it is done, and they come in this order.",
   "readme_link": "Every milestone with its steps: [detailed roadmap]{link}.",
   "milestones": [
@@ -292,7 +292,8 @@
         },
         {
           "text": "Remaining sketch lines, removed bodies, shell",
-          "state": "not started"
+          "state": "done",
+          "done": "2026-12-22T21:20:05+01:00"
         },
         {
           "text": "Mirrors of features, bodies moved from another component",
@@ -300,15 +301,16 @@
         },
         {
           "text": "Extrudes to an object, profiles of sketch text",
-          "state": "not started"
-        },
-        {
-          "text": "Tapped holes and other hole forms, circuit board bodies",
           "state": "in progress"
         },
         {
+          "text": "Tapped holes and other hole forms, circuit board bodies",
+          "state": "done",
+          "done": "2026-12-23T02:10:39+01:00"
+        },
+        {
           "text": "Remaining pattern and revolve forms, sweep, modelled threads",
-          "state": "not started"
+          "state": "in progress"
         },
         {
           "text": "Count by whole files: what keeps each file from its full history after the listed steps, ranked",
@@ -324,6 +326,11 @@
           "text": "Designs whose structure is not read: the design segment outside an active folder",
           "state": "done",
           "done": "2026-12-18T22:49:31+01:00"
+        },
+        {
+          "text": "Deleted faces and drafted faces",
+          "state": "done",
+          "done": "2026-12-23T04:25:33+01:00"
         }
       ]
     },

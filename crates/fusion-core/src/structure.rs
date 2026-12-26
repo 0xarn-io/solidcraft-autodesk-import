@@ -18,6 +18,9 @@ const BLOB_HISTORY: &str = "74CA4562-59F8-4C97-8AD1-F8297C21F9AA";
 const BLOB_MODEL: &str = "40DCC3F41D-E94F-B3B1-3E95-9B6ABE572C";
 /// What the design keeps for the display of a body: a box and a motion.
 const BODY_BOX: &str = "702B9CD2-537C-429E-8CC4-22BEEEB98C37";
+/// A mesh body, and the list of a component's mesh bodies (docs/fusion/FORMAT.md "Mesh bodies").
+const MESH_BODY: &str = "EA90DA22-556C-4C61-89BB-20C2681B7A9D";
+const MESHES_OF: &str = "443807AD-8025-41A3-8A50-5157579C3D78";
 /// A timeline: the items of the history, in order (docs/fusion/FORMAT.md "The timeline").
 const TIMELINE: &str = "B65B5682-9355-44C7-8AFC-823058C4A36B";
 /// The timeline item that says a feature made an occurrence.
@@ -73,6 +76,8 @@ pub struct BlobList {
     pub history: bool,
     /// The bodies: (the body's key in the blob, the id of its body object).
     pub bodies: Vec<(u64, u64)>,
+    /// The bodies it lists and stores too, but the timeline took out of the design.
+    pub left_out: Vec<(u64, u64)>,
 }
 
 /// What a body object keeps for the display (docs/fusion/FORMAT.md "Bodies", the box
@@ -536,7 +541,7 @@ fn component_name(d: &[u8], version: u32) -> Option<String> {
 }
 
 /// A blob object: the member it names, its bodies and its container.
-fn blob_object(d: &[u8], id: u64, model: bool, version: u32) -> Option<(String, Vec<(u64, u64)>, Ref)> {
+pub(crate) fn blob_object(d: &[u8], id: u64, model: bool, version: u32) -> Option<(String, Vec<(u64, u64)>, Ref)> {
     let (_, at) = header(d, id)?;
     let mut c = Cursor { d, p: at };
     if c.take(2)? != [0, 0] {
@@ -555,14 +560,19 @@ fn blob_object(d: &[u8], id: u64, model: bool, version: u32) -> Option<(String, 
 }
 
 /// The references of `d` to objects of `ids`, in order: the id and where the reference starts.
+/// The part of each class an object derives from repeats the object's own id: a byte 1 inside
+/// that number starts no reference.
 pub(crate) fn references_at(d: &[u8], ids: &BTreeSet<u64>, version: u32) -> Vec<(u64, usize)> {
     let mut out = Vec::new();
     let mut p = HEADER.min(d.len());
+    // each part of an object repeats its own id: a byte 1 in there starts none
+    let own = d.get(HEADER - 8..HEADER).unwrap_or_default();
+    let inside = |p: usize| (1..8).any(|k| d.get(p - k..p - k + 8) == Some(own));
     while let Some(step) = d[p..].iter().position(|&b| b == 1) {
         p += step;
         let mut c = Cursor { d, p };
         match reference(&mut c, version).and_then(Ref::id) {
-            Some(id) if ids.contains(&id) => {
+            Some(id) if ids.contains(&id) && !inside(p) => {
                 out.push((id, p));
                 p = c.p;
             }
@@ -597,6 +607,24 @@ pub(crate) fn timeline_items(d: &[u8], id: u64, version: u32) -> Option<Vec<u64>
 fn flags_clear(d: &[u8], states: &BTreeSet<u64>, version: u32) -> bool {
     let at = references_at(d, states, version).last().map(|&(_, p)| p);
     at.is_some_and(|p| p >= HEADER + 2 && d[p - 2..p] == [0, 0])
+}
+
+/// Whether the timeline item `d` is not in effect ([`out_of_effect`]).
+pub(crate) fn suppressed(d: &[u8], states: &BTreeSet<u64>, version: u32) -> bool {
+    out_of_effect(d, states, version).is_some()
+}
+
+/// Why the timeline item `d` is not in effect (docs/fusion/FORMAT.md "Suppressed and rolled
+/// back"), by the two bytes in front of its reference to its state object: `01 00` it is
+/// suppressed (false), the second one 1 it stands behind the timeline's marker (true). None
+/// for `00 00`, or when no such flags are found.
+pub(crate) fn out_of_effect(d: &[u8], states: &BTreeSet<u64>, version: u32) -> Option<bool> {
+    let at = references_at(d, states, version).last().map(|&(_, p)| p).filter(|p| *p >= HEADER + 2)?;
+    match d[at - 2..at] {
+        [1, 0] => Some(false),
+        [0 | 1, 1] => Some(true),
+        _ => None,
+    }
 }
 
 /// What a Remove feature removes: the reference that ends where its first text of 36 GUID
@@ -666,6 +694,8 @@ fn left_by_timeline<'a>(
     Some(left)
 }
 
+/// The code of the bodies a RemoveBody of the timeline removed.
+pub(crate) const REMOVED_BODY: &str = "body-removed-by-feature";
 /// The code of the bodies the timeline used up and the design leaves out, and what it says.
 pub(crate) const USED_UP: &str = "body-used-up";
 pub(crate) const USED_UP_MESSAGE: &str = "a body a Combine used up as a tool, or a join took in whole, is not in the design";
@@ -702,10 +732,18 @@ impl Structure {
         let used_up = crate::history::used_up(&meta, bulk);
         // and so is a body that was moved into a new component, which stores its own
         let moved_out = crate::history::moved_out(&meta, bulk);
-        // and one a RemoveBody took away
+        // and so is one a RemoveBody removed
         let removed = crate::history::removed(&meta, bulk);
         for _ in 0..crate::history::joints(&meta, bulk) {
             lose(losses, "joints", "the timeline's joints, as-built joints, grounds, motion links and geometric relationships are not imported: every occurrence stands where the file places it, and all are held there together");
+        }
+        for _ in 0..crate::history::sheet_metal(&meta, bulk) {
+            lose(losses, "sheet-metal-rules", "the timeline's conversions to sheet metal are not imported: each body stays as it is, without its sheet metal rule and flat pattern");
+        }
+        let meshes: BTreeSet<u64> = of(MESH_BODY).into_iter().map(|(id, _)| id).collect();
+        let held: BTreeSet<u64> = of(MESHES_OF).into_iter().flat_map(|(_, d)| references_to(d, &meshes, version)).collect();
+        for _ in held {
+            lose(losses, "body-mesh", "mesh bodies are not imported: the design has its solids only");
         }
         for (guid, history) in [(BLOB_HISTORY, true), (BLOB_MODEL, false)] {
             for (id, d) in of(guid) {
@@ -717,7 +755,8 @@ impl Structure {
                 if name.is_empty() {
                     continue;
                 }
-                bodies.retain(|(_, body)| {
+                let mut left_out = Vec::new();
+                bodies.retain(|&(key, ref body)| {
                     let gone = used_up.contains(body);
                     if gone {
                         lose(losses, USED_UP, USED_UP_MESSAGE);
@@ -728,9 +767,13 @@ impl Structure {
                     }
                     let taken = !gone && !moved && removed.contains(body);
                     if taken {
-                        lose(losses, "body-removed", "a body the timeline's RemoveBody took away is not in the design");
+                        lose(losses, REMOVED_BODY, "a body the timeline's RemoveBody removed is not in the design");
                     }
-                    !gone && !moved && !taken
+                    let out = gone || moved || taken;
+                    if out {
+                        left_out.push((key, *body));
+                    }
+                    !out
                 });
                 let component = container
                     .id()
@@ -739,6 +782,7 @@ impl Structure {
                     name,
                     history,
                     bodies,
+                    left_out,
                 });
             }
         }
@@ -1311,6 +1355,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_byte_1_inside_an_objects_own_id_starts_no_reference() {
+        // the id 0x17012c of the object, repeated at the head of a second part, holds a byte 1
+        // that reads as a reference to the object 0x17
+        let own = 0x17012c_u64.to_le_bytes();
+        let mut d = [vec![3, 0, 0, 0, b'1', b'2', b'3'], own.to_vec(), vec![3, 0, 0, 0, b'2', b'3', b'6'], own.to_vec(), vec![0; 8]].concat();
+        let ids = BTreeSet::from([0x17]);
+        assert_eq!(references_at(&d, &ids, 8), []);
+        let at = d.len();
+        d.extend(plain(0x17, 8));
+        assert_eq!(references_at(&d, &ids, 8), [(0x17, at)]);
+    }
+
+    #[test]
     fn a_reference_has_three_forms() {
         let read = |bytes: &[u8], version| {
             let mut c = Cursor { d: bytes, p: 0 };
@@ -1356,6 +1413,18 @@ pub(crate) mod tests {
             assert_eq!(named.name.as_deref(), Some("Board:1"));
             assert_eq!(named.transform[1], [0.0, 1.0, 0.0, 0.0]);
             assert_eq!(named.transform[2][3], 0.0);
+        }
+    }
+
+    #[test]
+    fn the_mesh_bodies_a_component_lists_are_named_as_left_out() {
+        for version in [3, 8] {
+            // 72 is what a Convert Mesh made a solid of: no list names it
+            let bodies = [70, 71, 72].map(|id| (MESH_BODY, id, "", vec![0, 0]));
+            let lists = [(MESHES_OF, 60, "", list(&[70, 71], 3, version)), (MESHES_OF, 61, "", list(&[], 20, version))];
+            let (meta, bulk) = streams(version, &[bodies.to_vec(), lists.to_vec()].concat(), &[]);
+            let losses = Structure::of(&meta, &bulk).unwrap().losses;
+            assert_eq!(losses.iter().find(|l| l.code == "body-mesh").map(|l| l.count), Some(2));
         }
     }
 

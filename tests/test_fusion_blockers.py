@@ -57,7 +57,8 @@ class Counts(unittest.TestCase):
     def test_the_last_check_says_how_its_candidates_ended(self):
         component = lambda outcome, reason=None: {'outcome': outcome, 'reason': reason}
         report = {'designs': [{'opened': {'history': {'components': [component('history'), component('solids', 'history-differs'),
-                                                                     component('solids', 'feature-kind'), component('base', 'base-features-only')]}}},
+                                                                     component('solids', 'feature-kind'), component('base', 'base-features-only'),
+                                                                     component('base', 'forms-only')]}}},
                               {'opened': None}]}
         self.assertEqual(fusion_blockers.ended(report), "The last check's reading candidates: 2, of them 1 history kept, 1 history-differs")
 
@@ -104,6 +105,9 @@ class Whole(unittest.TestCase):
         self.assertEqual(fusion_blockers.step('feature-kind: 0BADF00D'), ('reading', 'feature-kind: 0BADF00D', 'medium', False))
         self.assertEqual(fusion_blockers.step(MOVED), ('no chain', MOVED, None, False))
         self.assertEqual(fusion_blockers.step('move-body: bodies of another component')[0], 'reading')
+        # a PCBExtrude holds no profile: no step reads it, a PCBHole is a step
+        self.assertEqual(fusion_blockers.step('feature-kind: PCBExtrude')[0], 'no chain')
+        self.assertEqual(fusion_blockers.step('feature-kind: PCBHole'), ('reading', 'PCBHole', 'small', True))
         for name, size, starts in fusion_blockers.STEPS:
             self.assertIn(size, fusion_blockers.SIZES)
             self.assertEqual(fusion_blockers.step(starts[0])[1], name)

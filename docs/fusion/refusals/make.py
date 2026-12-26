@@ -73,7 +73,7 @@ def outline(id_, z, corners):
 
 
 def design(name, features):
-    return {'format': 'solidcraft/96', 'name': name, 'units': 'mm', 'params': [], 'features': features, 'components': [{'id': 2, 'name': name, 'parent': 0}],
+    return {'format': 'solidcraft/101', 'name': name, 'units': 'mm', 'params': [], 'features': features, 'components': [{'id': 2, 'name': name, 'parent': 0}],
             'occurrences': [{'id': 3, 'component': 2, 'parent': 0, 'name': name + ':1', 'grounded': True,
                              'transform': [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]}]}
 
@@ -121,7 +121,42 @@ def designs():
     foot = [plate, extrude(5, 4, [(15, 10)], '4 mm', direction='negative'), blend('fillet', 6, [(15, 3.85, 0)], '1 mm'), wall, extrude(8, 7, [(15, 14)], '6 mm', 'join')]
     out['round-at-a-foot-onto-a-rounded-edge'] = design('round-at-a-foot-onto-a-rounded-edge', foot + [blend('fillet', 9, [(15, 8, 0)], '1.5 mm')])
     out['round-at-a-foot-onto-a-rounded-edge.both-pieces'] = design('round-at-a-foot-onto-a-rounded-edge.both-pieces', foot + [blend('fillet', 9, [(15, 8, 0), (29, 8, low)], '1.5 mm')])
-    # 5. A round at the foot of a rod, a little wider than the ring of the disc around it: a
+    # 5. Chamfers that meet at a step on a cylinder wall: a ring (radii 20 and 30) of two
+    # sectors of 30 degrees, one 5 mm and one 10 mm high, so the step's riser stands between
+    # them; 1 mm on the low sector's inner arc (z = 5) and on the riser's inner edge. Built as
+    # a body and a join, the two sectors' walls stay two faces of each cylinder and the
+    # chamfers are refused; as one extrude and a cut it is the same solid, and builds. With
+    # the step's foot (the concave edge between the low sector's top and the riser) it is
+    # refused both ways; the same three edges between planes build.
+    def at(r, degrees, *z):
+        return (round(r * math.cos(math.radians(degrees)), 9), round(r * math.sin(math.radians(degrees)), 9)) + z
+    spokes = [at(30, 0), at(30, 30), at(30, 60)], [('circle', 0, 20.0), ('circle', 0, 30.0), ('line', 0, 1), ('line', 0, 2), ('line', 0, 3)]
+    level = {'type': 'custom', 'plane': {'origin': [0.0, 0.0, 5.0], 'x_dir': [1.0, 0.0, 0.0], 'y_dir': [0.0, 1.0, 0.0]}}
+    joined = [sketch(4, XY, *spokes), extrude(5, 4, [at(25, 15)], '5 mm'), extrude(6, 4, [at(25, 45)], '10 mm', 'join')]
+    cut = [sketch(4, XY, *spokes), extrude(5, 4, [at(25, 15), at(25, 45)], '10 mm'), sketch(6, level, *spokes), extrude(7, 6, [at(25, 15)], '5 mm', 'cut')]
+    arc, riser, foot = at(20, 15, 5), at(20, 30, 7.5), at(25, 30, 5)
+    out['chamfers-at-a-step-on-a-cylinder'] = design('chamfers-at-a-step-on-a-cylinder', joined + [blend('chamfer', 8, [arc, riser], '1 mm')])
+    out['chamfers-at-a-step-on-a-cylinder.possible'] = design('chamfers-at-a-step-on-a-cylinder.possible', cut + [blend('chamfer', 8, [arc, riser], '1 mm')])
+    out['chamfers-at-a-step-on-a-cylinder.foot'] = design('chamfers-at-a-step-on-a-cylinder.foot', cut + [blend('chamfer', 8, [arc, riser, foot], '1 mm')])
+    stair = sketch(4, XZ, [(0, 0), (30, 0), (30, 10), (20, 10), (20, 5), (0, 5)], [('line', 1, 2), ('line', 2, 3), ('line', 3, 4), ('line', 4, 5), ('line', 5, 6), ('line', 6, 1)])
+    out['chamfers-at-a-step-on-planes'] = design('chamfers-at-a-step-on-planes', [stair, extrude(5, 4, [(10, 2)], '10 mm', direction='negative'), blend('chamfer', 6, [(10, 0, 5), (20, 0, 7.5), (20, 5, 5)], '1 mm')])
+    # Builds, and is not the solid: an extrude of a face with a hole that touches its outer
+    # edge at a corner. A plate of 100 x 100 x 5 mm with a square hole standing on its corner
+    # at the middle of one side; its top face taken 5 mm further as a body of its own. The
+    # same with the hole 1 mm away from the side.
+    top = {'type': 'custom', 'plane': {'origin': [50.0, 20.0, 5.0], 'x_dir': [1.0, 0.0, 0.0], 'y_dir': [0.0, 1.0, 0.0]}}
+    face = {'type': 'sketch', 'id': 6, 'name': 'Sketch6', 'plane': top, 'component': 2,
+            'sketch': {'points': [{'id': 'origin', 'pos': [0.0, 0.0], 'fixed': True}], 'curves': [], 'constraints': [],
+                       'links': [{'id': 'j1', 'kind': 'project', 'source': {'type': 'face', 'at': [50.0, 20.0, 5.0], 'body': ''}}]}}
+    taken = {**extrude(7, 6, [], '5 mm'), 'profiles': {'type': 'linked_faces', 'links': ['j1']}}
+    for name, y in (('face-with-a-hole-at-its-edge', 100), ('face-with-a-hole-near-its-edge', 99)):
+        side = [(0, 0), (100, 0), (100, 100), (50, 100), (0, 100)]
+        points = side + ([] if y == 100 else [(50, y)]) + [(60, y - 10), (50, y - 20), (40, y - 10)]
+        first = 4 if y == 100 else 6
+        rest = [len(points) - 2, len(points) - 1, len(points)]
+        lines = [(1, 2), (2, 3), (3, 4), (4, 5), (5, 1)] + list(zip([first] + rest, rest + [first]))
+        out[name] = design(name, [sketch(4, XY, points, [('line', a, b) for a, b in lines]), extrude(5, 4, [(50, 20)], '5 mm'), face, taken])
+    # 6. A round at the foot of a rod, a little wider than the ring of the disc around it: a
     # rod of radius 6 on the middle of a disc of radius 20, so the ring is 14 mm wide; the
     # foot rounded with 15 mm. The ball then touches the rod and the disc's rim, 1 mm past
     # the flat: its centre is 21 from the axis, at the height where it is 15 from the rim.
@@ -137,7 +172,7 @@ def designs():
     drawn = sketch(4, XZ, [(0, -5), (20, -5), (20, 0), (6, h), (6, 40), (0, 40), (21, h)],
                    [('line', 1, 2), ('line', 2, 3), ('arc', 7, 4, 3), ('line', 4, 5), ('line', 5, 6), ('line', 6, 1)])
     out['round-a-little-wider-than-the-ring-around-a-rod.possible'] = design('round-a-little-wider-than-the-ring-around-a-rod.possible', [drawn, revolve(5, 4, [(3, 10)])])
-    # 6. A full round of a thin curved rim past rounded corners: a wall 2 mm thick on a
+    # 7. A full round of a thin curved rim past rounded corners: a wall 2 mm thick on a
     # cylinder of radius 20 over 80 degrees, 50 high; the two upper corners rounded with 10
     # mm (the edges across the wall), then both edges of the upper rim rounded with 1 mm,
     # half the wall. With 0.9 mm it builds; without the corners it builds; one edge builds.
@@ -153,7 +188,7 @@ def designs():
     out['full-round-of-a-rim-past-rounded-corners'] = design('full-round-of-a-rim-past-rounded-corners', wall('1 mm'))
     out['full-round-of-a-rim-past-rounded-corners.narrower'] = design('full-round-of-a-rim-past-rounded-corners.narrower', wall('0.9 mm'))
     out['full-round-of-a-rim-past-rounded-corners.no-corners'] = design('full-round-of-a-rim-past-rounded-corners.no-corners', wall('1 mm', False))
-    # 7. A shell of a loft from an outline with a rounded notch to one without: a square of
+    # 8. A shell of a loft from an outline with a rounded notch to one without: a square of
     # 60 mm with corners of 5 mm, a notch 20 wide and 10 deep in one side with all four
     # corners rounded with 4 mm, lofted 10 mm down to the square without the notch; hollowed
     # to walls of 1 mm, the lower face taken away. With walls of 0.5 mm, with the notch

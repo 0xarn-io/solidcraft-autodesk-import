@@ -122,6 +122,9 @@ pub struct Blocked {
 /// The reason when every body of the stored model was read and none is a solid of the part
 /// (sketch-only parts, skeletons, surfaces only). `oracle::no_solid` tells it apart.
 pub const NO_SOLID: &str = "no solid body";
+/// The reason of a body with a free edge or a two-sided face: a surface, not a solid
+/// ([`Bodies::read_open`] reads it).
+pub const NOT_CLOSED: &str = "solid body is not closed";
 
 impl Blocked {
     pub fn one(reason: impl Into<String>) -> Blocked {
@@ -886,6 +889,9 @@ pub struct Solid {
     /// surface at the seven points the reader checks anyway. 0 for a model whose edges all
     /// lie on their faces.
     pub edge_off: f64,
+    /// For every edge of `edges` the same distance from the faces it bounds; on a face on a
+    /// spline surface that of the face's edges together.
+    pub edge_offs: Vec<f64>,
     /// The length (mm) of the shortest edge, along its ends and seven points between them;
     /// 0 when no edge was measured.
     pub shortest_edge: f64,
@@ -1142,6 +1148,7 @@ struct Behind {
 /// node it was made of.
 pub struct Parsed {
     version: u32,
+    tops: usize,
     records: Vec<Record>,
     definitions: Vec<usize>,
     /// Where the history's own fields start (after the marker's name).
@@ -1178,6 +1185,7 @@ impl Parsed {
             .ok_or_else(|| malformed("no ASM BinaryFile4 text"))?;
         let mut p = at + MAGIC.len();
         let version = i32_at(node, p).ok_or_else(|| malformed("short header"))? as u32;
+        let tops = i32_at(node, p + 8).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
         p += 16;
         // three texts, then mm per unit and two tolerances
         for i in 0..6 {
@@ -1196,12 +1204,20 @@ impl Parsed {
         let (records, definitions, _) = scan_to(node, &mut p, false, may_end, &mut names)?;
         Ok(Parsed {
             version,
+            tops,
             records,
             definitions,
             behind_at: p,
             names: RefCell::new(names),
             behind: OnceCell::new(),
         })
+    }
+
+    /// How many records stand at the top by the stream's header, its own record 0 among them:
+    /// those come first and nothing refers to them (docs/fusion/FORMAT.md, the header's third
+    /// number).
+    pub fn tops(&self) -> usize {
+        self.tops
     }
 
     /// The records of the current model.
@@ -1766,6 +1782,8 @@ struct Reader<'a> {
     /// 0 for a plain vertex or edge.
     point_gaps: Vec<f64>,
     edge_gaps: Vec<f64>,
+    /// Whether a body that is not closed is taken as its open shells ([`Bodies::read_open`]).
+    open: bool,
 }
 
 /// A step that could not be done; the reason is already in `Reader::reasons`.
@@ -2143,6 +2161,7 @@ impl<'a> Reader<'a> {
             .push(if reversed { (-from, -to) } else { (from, to) });
         self.out.gap = self.out.gap.max(gap);
         self.edge_gaps.push(gap);
+        self.out.edge_offs.push(0.0);
         let i = self.out.edges.len() - 1;
         let along = self.edge_points(i).0;
         let start = self.out.points[a];
@@ -2682,6 +2701,7 @@ impl<'a> Reader<'a> {
         if let Some(index) = surface {
             let surface = &self.out.surfaces[index];
             let mut off: f64 = 0.0;
+            let mut offs: Vec<(usize, f64)> = Vec::new();
             // an elliptical cone is written as a net on one side of its apex (docs/inventor/MAPPING.md):
             // the smallest scale of its cross-section the face reaches
             let apex = match *surface {
@@ -2707,16 +2727,19 @@ impl<'a> Reader<'a> {
                     for &(e, _) in uses {
                         let edge = &self.out.edges[e];
                         let ends = [self.out.points[edge.start], self.out.points[edge.end]];
+                        let mut own: f64 = 0.0;
                         for p in ends
                             .into_iter()
                             .chain(self.edge_points_in(e, OFF_SAMPLES).0)
                             .chain(self.edge_span_points(e))
                         {
-                            off = off.max(surface.distance(p).unwrap_or(0.0));
+                            own = own.max(surface.distance(p).unwrap_or(0.0));
                             if let Some((centre, axis)) = apex {
                                 least = least.min(surface.scale(dot(sub(p, centre), axis)));
                             }
                         }
+                        off = off.max(own);
+                        offs.push((e, own));
                     }
                 }
             }
@@ -2726,6 +2749,9 @@ impl<'a> Reader<'a> {
                 failed = true;
             } else if off.is_finite() {
                 self.out.edge_off = self.out.edge_off.max(off);
+                for (e, own) in offs {
+                    self.out.edge_offs[e] = self.out.edge_offs[e].max(own);
+                }
             }
         }
         // the vertices and edges of a face on a spline surface must lie on its net
@@ -2775,6 +2801,13 @@ impl<'a> Reader<'a> {
                 }
                 if !failed && furthest.get().is_finite() {
                     self.out.edge_off = self.out.edge_off.max(furthest.get());
+                    for l in &loops {
+                        if let Loop::Edges(uses) = l {
+                            for &(e, _) in uses {
+                                self.out.edge_offs[e] = self.out.edge_offs[e].max(furthest.get());
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2999,9 +3032,16 @@ impl<'a> Reader<'a> {
         let mut sheet = false;
         let mut solids = Vec::new();
         let result = self.body_solids(number, &mut sheet, &mut solids);
-        if sheet {
-            self.reasons.insert("solid body is not closed".into());
+        if sheet && !self.open {
+            self.reasons.insert(NOT_CLOSED.into());
+        } else if !sheet && self.open {
+            self.reasons.insert("body is closed".into());
         } else if result.is_ok() && self.reasons.len() == before {
+            // an open shell bounds nothing: each stands for itself
+            let solids = match self.open {
+                true => solids.into_iter().flatten().map(|s| vec![s]).collect(),
+                false => solids,
+            };
             for shells in solids {
                 let mut ranges = Vec::new();
                 for faces in shells {
@@ -3317,6 +3357,17 @@ impl Bodies {
     /// As [`read_bodies`] for the one body at the record number `body`; `node` is the
     /// stream the records were made of.
     pub fn read(&mut self, node: &[u8], body: usize) -> Result<Solid, Blocked> {
+        self.read_as(node, body, false)
+    }
+
+    /// The body at the record number `body` that [`Bodies::read`] refuses as [`NOT_CLOSED`]: a
+    /// surface body, each of its shells an entry of [`Solid::solids`] that bounds nothing. For
+    /// [`crate::step::write_open`] only; a closed body is refused.
+    pub fn read_open(&mut self, node: &[u8], body: usize) -> Result<Solid, Blocked> {
+        self.read_as(node, body, true)
+    }
+
+    fn read_as(&mut self, node: &[u8], body: usize, open: bool) -> Result<Solid, Blocked> {
         if self.bodies.binary_search(&body).is_err() {
             return Err(Blocked::one("malformed body"));
         }
@@ -3326,7 +3377,7 @@ impl Bodies {
             records: std::mem::take(&mut self.records),
             definitions: std::mem::take(&mut self.definitions),
         };
-        let read = body_at(&mut stream, body);
+        let read = body_at(&mut stream, body, open);
         self.records = stream.records;
         self.definitions = stream.definitions;
         match read {
@@ -3462,6 +3513,49 @@ pub fn read_as_made_in(parsed: &Parsed, node: &[u8], id: i32) -> Result<Solid, B
         }
     }
     model(stream, &[body], 0)
+}
+
+/// The solid bodies after each step of the history kept with the model
+/// (docs/fusion/FORMAT.md "The history behind the model"), the oldest step first: `each` is
+/// given the step's number from 1 and its bodies, each read on its own, or why it is no
+/// solid that is carried over.
+pub fn read_steps(parsed: &Parsed, node: &[u8], mut each: impl FnMut(usize, Vec<Result<Solid, Blocked>>)) -> Result<(), Blocked> {
+    let (mut stream, history) = parsed.with_history(node)?;
+    let own = stream.records.clone();
+    let is_body = |n: &usize| own.get(*n).is_some_and(|r| r.name == "body");
+    // the body records after each step, the oldest first
+    let mut bodies = BTreeSet::new();
+    let mut after = Vec::new();
+    for state in history.iter().rev() {
+        for change in &state.changes {
+            match change {
+                (None, Some(n)) if is_body(n) => drop(bodies.insert(*n)),
+                (Some(n), None) if is_body(n) => drop(bodies.remove(n)),
+                _ => {}
+            }
+        }
+        after.push(bodies.clone());
+    }
+    // put back step by step from the current model
+    let mut holds: Vec<usize> = (0..own.len()).collect();
+    let mut undone = Vec::new();
+    for state in history {
+        undone.push(undo(&mut stream, &own, &mut holds, state).ok_or_else(|| Blocked::one("malformed history (record outside the stream)"))?);
+    }
+    for (step, held) in undone.into_iter().rev().enumerate() {
+        redo(&mut stream, &own, &mut holds, held);
+        let read = after[step].iter().map(|&body| {
+            let one = Stream {
+                data: stream.data,
+                version: stream.version,
+                records: stream.records.clone(),
+                definitions: stream.definitions.clone(),
+            };
+            model(one, &[body], 0)
+        });
+        each(step + 1, read.collect());
+    }
+    Ok(())
 }
 
 /// The shell feature (its `index`) that made the owner of the attribute `record`, when the
@@ -4122,8 +4216,8 @@ fn makers_of(stream: &Stream<'_>, record: &Record) -> Vec<u32> {
 }
 
 /// The body at the record `body` of the model as `stream` has it now, when it is a closed
-/// solid the reader can carry over; else the reasons.
-fn body_at(stream: &mut Stream<'_>, body: usize) -> Result<Solid, Vec<String>> {
+/// solid (`open`: a body that is not closed) the reader can carry over; else the reasons.
+fn body_at(stream: &mut Stream<'_>, body: usize, open: bool) -> Result<Solid, Vec<String>> {
     let taken = Stream {
         data: stream.data,
         version: stream.version,
@@ -4131,6 +4225,7 @@ fn body_at(stream: &mut Stream<'_>, body: usize) -> Result<Solid, Vec<String>> {
         definitions: std::mem::take(&mut stream.definitions),
     };
     let mut reader = reader_of(taken, 0);
+    reader.open = open;
     reader.body(body);
     reader.bands();
     stream.records = std::mem::take(&mut reader.stream.records);
@@ -4609,7 +4704,7 @@ pub fn effects_on_solids_in(
         let mut solids_after = Vec::new();
         for &body in &touched {
             let kept = read.remove(&(step, body));
-            solids_after.push(kept.unwrap_or_else(|| body_at(&mut stream, body)));
+            solids_after.push(kept.unwrap_or_else(|| body_at(&mut stream, body, false)));
         }
         read.clear();
         if undo(&mut stream, &own, &mut holds, &history[step]).is_none() {
@@ -4618,7 +4713,7 @@ pub fn effects_on_solids_in(
         undone = step + 1;
         let mut effect = SolidEffect::NoSolidChanged;
         for (&body, after) in touched.iter().zip(solids_after) {
-            let before = body_at(&mut stream, body);
+            let before = body_at(&mut stream, body, false);
             let one = match (&before, &after) {
                 (Ok(b), Ok(a)) if same_records(b, a) => SolidEffect::NoSolidChanged,
                 (Ok(b), Ok(a)) if outline(b) == outline(a) => SolidEffect::FacesDivided,
@@ -4756,6 +4851,7 @@ fn reader_of(stream: Stream<'_>, other_bodies: usize) -> Reader<'_> {
         spans: Vec::new(),
         point_gaps: Vec::new(),
         edge_gaps: Vec::new(),
+        open: false,
     }
 }
 
@@ -4992,31 +5088,194 @@ impl Reader<'_> {
 }
 
 /// What an edge is to the one face it bounds.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Border {
     /// No border: the face meets it on both sides (a seam), or it is a point without a curve
     /// (the tip of a cone).
     Inner,
-    /// A border, with the point in the middle of its range, mm.
-    At(V3),
+    /// A border, with the point in the middle of its range and the points along it from one
+    /// end to the other (of a straight edge the two ends), mm.
+    At(V3, Vec<V3>),
 }
 
-/// The edges `edges` (keys of [`Named::edges`]) of faces that stand alone, by the same keys;
-/// one that does not read is left out.
-pub fn borders(
-    parsed: &Parsed,
-    node: &[u8],
-    edges: impl IntoIterator<Item = usize>,
-) -> HashMap<usize, Border> {
+/// The edges of a stream as they are asked for: one reading for all of them, as a stream's
+/// record table is large and every face asks.
+pub struct Edges<'a>(RefCell<Reader<'a>>);
+
+impl<'a> Edges<'a> {
+    pub fn of(parsed: &Parsed, node: &'a [u8]) -> Self {
+        Self(RefCell::new(reader_of(parsed.stream(node), 0)))
+    }
+
+    fn each<T>(
+        &self,
+        edges: impl IntoIterator<Item = usize>,
+        read: impl Fn(&mut Reader<'a>, usize) -> Option<T>,
+    ) -> HashMap<usize, T> {
+        let mut reader = self.0.borrow_mut();
+        edges
+            .into_iter()
+            .filter_map(|e| Some((e, read(&mut reader, e)?)))
+            .collect()
+    }
+
+    /// The edges `edges` (keys of [`Named::edges`]) of faces that stand alone, by the same keys;
+    /// one that does not read is left out.
+    pub fn borders(&self, edges: impl IntoIterator<Item = usize>) -> HashMap<usize, Border> {
+        self.each(edges, |reader, e| reader.border(e))
+    }
+
+    /// The points along the edges `edges` (keys of [`Named::edges`]) from one end to the other,
+    /// mm, by the same keys, whatever faces meet there; one that does not read is left out.
+    pub fn courses(&self, edges: impl IntoIterator<Item = usize>) -> HashMap<usize, Vec<V3>> {
+        self.each(edges, |reader, e| match reader.course(e, false)? {
+            Border::At(_, path) => Some(path),
+            Border::Inner => None,
+        })
+    }
+
+    /// Of the edges `edges` (keys of [`Named::edges`]) of faces that stand alone, by the same
+    /// keys: whether the face's loop runs against the edge, from its end to its start. Seen
+    /// against the face's outward normal the loop has the face on its left. One that does not
+    /// read, and one the face meets on both sides, is left out.
+    pub fn senses(&self, edges: impl IntoIterator<Item = usize>) -> HashMap<usize, bool> {
+        self.each(edges, |reader, e| reader.border_sense(e))
+    }
+}
+
+/// The point of an ellipse or a spline at its parameter `t`, mm; none for a line.
+fn point_at(curve: &Curve, t: f64) -> Option<V3> {
+    match curve {
+        Curve::Line { .. } => None,
+        Curve::Ellipse {
+            centre,
+            normal,
+            major,
+            radius,
+            ratio,
+        } => {
+            let (sin, cos) = t.sin_cos();
+            let minor = crate::geom::cross(*normal, *major);
+            let along = crate::geom::add(mul(*major, cos), mul(minor, sin * ratio));
+            Some(crate::geom::add(*centre, mul(along, *radius)))
+        }
+        Curve::Spline { knots, closed, .. } => {
+            let (first, last) = (knots[0], knots[knots.len() - 1]);
+            let t = if *closed {
+                first + (t - first).rem_euclid(last - first)
+            } else {
+                t
+            };
+            curve.spline_point(t)
+        }
+    }
+}
+
+/// An edge that bounds no face: the copy a model blob keeps of an edge a feature picked
+/// (docs/fusion/FORMAT.md "Sweep", "Edges of a body"). mm.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoneEdge {
+    pub curve: Curve,
+    /// The curve's own parameters where the edge starts and ends: on a circle or an ellipse
+    /// the angle from its major axis. On a line they are not given: its ends say it all.
+    pub range: Option<(f64, f64)>,
+    /// Where it starts and ends.
+    pub ends: (V3, V3),
+}
+
+/// The edges of `node` (split as `parsed`) that no coedge names, by the numbers of their
+/// records; one that does not read, or whose ends are not on its curve at its parameters,
+/// is left out.
+pub fn lone_edges(parsed: &Parsed, node: &[u8]) -> HashMap<usize, LoneEdge> {
     let mut reader = reader_of(parsed.stream(node), 0);
-    edges
+    let edges = |n: &usize| reader.stream.records[*n].name == "edge";
+    let numbers: Vec<usize> = (0..reader.stream.records.len()).filter(edges).collect();
+    numbers
         .into_iter()
-        .filter_map(|e| Some((e, reader.border(e)?)))
+        .filter_map(|n| Some((n, reader.lone_edge(n)?)))
+        .collect()
+}
+
+/// The vertices of `node` (split as `parsed`) by the numbers of their records, mm; one that
+/// does not read is left out. A model blob keeps the vertex a feature picked as it keeps an
+/// edge (docs/fusion/FORMAT.md "The point a selection names").
+pub fn vertices(parsed: &Parsed, node: &[u8]) -> HashMap<usize, V3> {
+    let mut reader = reader_of(parsed.stream(node), 0);
+    let vertices = |n: &usize| matches!(&*reader.stream.records[*n].name, "vertex" | "tvertex-vertex");
+    let numbers: Vec<usize> = (0..reader.stream.records.len()).filter(vertices).collect();
+    numbers
+        .into_iter()
+        .filter_map(|n| {
+            let at = reader.vertex(n).ok()?;
+            Some((n, reader.out.points[at]))
+        })
         .collect()
 }
 
 impl Reader<'_> {
+    fn border_sense(&mut self, number: usize) -> Option<bool> {
+        let coedge = self
+            .decode_either(number, "edge", "tedge-edge", |f, _| {
+                f.reference()?;
+                f.float()?;
+                f.reference()?;
+                f.float()?;
+                let coedge = f.reference()?;
+                f.at = f.end;
+                Ok(coedge)
+            })
+            .ok()??;
+        let found = self.coedge(coedge).ok()?;
+        (found.edge == number && found.partner.is_none_or(|p| p == coedge))
+            .then_some(found.reversed)
+    }
+
+    fn lone_edge(&mut self, number: usize) -> Option<LoneEdge> {
+        let (start, from, end, to, coedge, curve, reversed) = self
+            .decode(number, "edge", |f| {
+                let start = f.reference()?.ok_or(())?;
+                let from = f.float()?;
+                let end = f.reference()?.ok_or(())?;
+                let to = f.float()?;
+                let coedge = f.reference()?;
+                let curve = f.reference()?.ok_or(())?;
+                let reversed = f.flag()?;
+                f.at = f.end;
+                Ok((start, from, end, to, coedge, curve, reversed))
+            })
+            .ok()?;
+        if coedge.is_some() {
+            return None;
+        }
+        let (a, b) = (self.vertex(start).ok()?, self.vertex(end).ok()?);
+        let ends = (self.out.points[a], self.out.points[b]);
+        let curve = self.curve(curve).ok()?;
+        let curve = self.out.curves[curve].clone();
+        if matches!(curve, Curve::Line { .. }) {
+            return Some(LoneEdge {
+                curve,
+                range: None,
+                ends,
+            });
+        }
+        // as a border's: a curve that runs against the edge has the parameters negated
+        let (from, to) = if reversed { (-from, -to) } else { (from, to) };
+        let near = |t: f64, q: V3| {
+            point_at(&curve, t).is_some_and(|p| dot(sub(p, q), sub(p, q)) < 1e-4)
+        };
+        (near(from, ends.0) && near(to, ends.1)).then_some(LoneEdge {
+            curve,
+            range: Some((from, to)),
+            ends,
+        })
+    }
+
     fn border(&mut self, number: usize) -> Option<Border> {
+        self.course(number, true)
+    }
+
+    /// The edge as a border; one that two faces share is inner where `alone`.
+    fn course(&mut self, number: usize, alone: bool) -> Option<Border> {
         let (start, from, end, to, coedge, curve, reversed) = self
             .decode_either(number, "edge", "tedge-edge", |f, _| {
                 let start = f.reference()?.ok_or(())?;
@@ -5034,12 +5293,8 @@ impl Reader<'_> {
             return (start == end).then_some(Border::Inner);
         };
         let coedge = coedge?;
-        if self
-            .coedge(coedge)
-            .ok()?
-            .partner
-            .is_some_and(|p| p != coedge)
-        {
+        let partner = self.coedge(coedge).ok()?.partner;
+        if alone && partner.is_some_and(|p| p != coedge) {
             return Some(Border::Inner);
         }
         let (a, b) = (self.vertex(start).ok()?, self.vertex(end).ok()?);
@@ -5047,42 +5302,21 @@ impl Reader<'_> {
         let curve = self.curve(curve).ok()?;
         let curve = &self.out.curves[curve];
         // the parameters run along the edge: a curve that runs against it has them negated
-        let at = |t: f64| -> Option<V3> {
-            let t = if reversed { -t } else { t };
-            match curve {
-                Curve::Line { .. } => None,
-                Curve::Ellipse {
-                    centre,
-                    normal,
-                    major,
-                    radius,
-                    ratio,
-                } => {
-                    let (sin, cos) = t.sin_cos();
-                    let minor = crate::geom::cross(*normal, *major);
-                    let along = crate::geom::add(mul(*major, cos), mul(minor, sin * ratio));
-                    Some(crate::geom::add(*centre, mul(along, *radius)))
-                }
-                Curve::Spline { knots, closed, .. } => {
-                    let (first, last) = (knots[0], knots[knots.len() - 1]);
-                    let t = if *closed {
-                        first + (t - first).rem_euclid(last - first)
-                    } else {
-                        t
-                    };
-                    curve.spline_point(t)
-                }
-            }
-        };
+        let at = |t: f64| point_at(curve, if reversed { -t } else { t });
         if matches!(curve, Curve::Line { .. }) {
-            return Some(Border::At(mul(crate::geom::add(a, b), 0.5)));
+            return Some(Border::At(mul(crate::geom::add(a, b), 0.5), vec![a, b]));
         }
         // the ends say whether the parameters are read as they are meant
         let near = |p: Option<V3>, q: V3| p.is_some_and(|p| dot(sub(p, q), sub(p, q)) < 1e-4);
-        (near(at(from), a) && near(at(to), b))
-            .then(|| at((from + to) / 2.0))
-            .flatten()
-            .map(Border::At)
+        if !(near(at(from), a) && near(at(to), b)) {
+            return None;
+        }
+        let steps = match curve {
+            Curve::Spline { knots, .. } => (knots.len() * 4).clamp(32, 1024),
+            _ => (((to - from).abs() / std::f64::consts::TAU * 256.0).ceil() as usize).clamp(8, 256),
+        };
+        let path = (0..=steps).map(|k| at(from + (to - from) * k as f64 / steps as f64));
+        Some(Border::At(at((from + to) / 2.0)?, path.collect::<Option<_>>()?))
     }
 }
 
@@ -5241,8 +5475,9 @@ impl Reader<'_> {
 }
 
 /// Every face of the current model of `node` (split as `parsed`) that carries tags, whatever
-/// body it belongs to. A face whose tags are not laid out as read is left out.
-pub fn tagged_faces(parsed: &Parsed, node: &[u8]) -> Vec<TaggedFace> {
+/// body it belongs to, with the number of its record (0 is the stream's header record). A
+/// face whose tags are not laid out as read is left out.
+pub fn tagged_faces(parsed: &Parsed, node: &[u8]) -> Vec<(usize, TaggedFace)> {
     let mut reader = reader_of(parsed.stream(node), 0);
     let mut out = Vec::new();
     for number in 0..reader.stream.records.len() {
@@ -5266,7 +5501,7 @@ pub fn tagged_faces(parsed: &Parsed, node: &[u8]) -> Vec<TaggedFace> {
         let surface = surface
             .and_then(|s| reader.surface(s).ok())
             .map(|i| reader.out.surfaces[i].clone());
-        out.push(TaggedFace { tags, surface });
+        out.push((number, TaggedFace { tags, surface }));
     }
     out
 }
@@ -6079,6 +6314,7 @@ mod tests {
             vec![(&["asmheader"], vec![]), (&["spline", "surface"], fields)];
         let node = stream(&records);
         let mut reader = Reader {
+            open: false,
             stream: super::records(&node).unwrap(),
             out: Solid::default(),
             reasons: BTreeSet::new(),
@@ -6135,6 +6371,7 @@ mod tests {
             ];
             let node = stream(&records);
             let mut reader = Reader {
+                open: false,
                 stream: super::records(&node).unwrap(),
                 out: Solid::default(),
                 reasons: BTreeSet::new(),
@@ -6573,11 +6810,23 @@ mod tests {
                 (&["point"], point(ends[1])),
                 (&["ellipse", "curve"], circle),
             ]);
-            borders(&Parsed::of(&node).unwrap(), &node, [1]).remove(&1)
+            let parsed = Parsed::of(&node).unwrap();
+            // the loop runs with the edge
+            let sense = Edges::of(&parsed, &node).senses([1]).remove(&1);
+            assert_eq!(sense, (partner == -1).then_some(false));
+            let border = Edges::of(&parsed, &node).borders([1]).remove(&1);
+            // its course is told whether the face stands alone or not
+            let course = Edges::of(&parsed, &node).courses([1]).remove(&1);
+            match &border {
+                Some(Border::Inner) => assert!(course.is_some_and(|c| c.len() > 2)),
+                Some(Border::At(_, path)) => assert_eq!(course.as_ref(), Some(path)),
+                None => assert_eq!(course, None),
+            }
+            border
         };
         let (a, b) = ([1.0, 0.0, 5.0], [-1.0, 0.0, 5.0]);
         let at = |found: Option<Border>, p: V3| {
-            let Some(Border::At(q)) = found else {
+            let Some(Border::At(q, _)) = found else {
                 return false;
             };
             dot(sub(p, q), sub(p, q)) < 1e-12
@@ -6604,6 +6853,10 @@ mod tests {
             reasons(&records),
             ["mesh-surface", "solid body is not closed"]
         );
+        // asked for as a surface, only the face stands in the way
+        let node = stream(&records);
+        let open = Parsed::of(&node).unwrap().into_bodies().read_open(&node, 1).unwrap_err().reasons;
+        assert_eq!(open, ["mesh-surface"]);
         // the same body when the part does not call it a solid: left out
         let none = read(&stream(&records), &[]).unwrap_err().reasons;
         assert_eq!(none, ["no solid body"]);
@@ -6837,6 +7090,43 @@ mod tests {
         );
     }
 
+    /// A box of 1 cm without its last face (z = 1 cm): the faces are records 4 + 7 k, their
+    /// coedges the last four of the seven.
+    fn open_box() -> Vec<(&'static [&'static str], Vec<u8>)> {
+        let mut records = touching_boxes(&[[0.0; 3]], [0, 1, 2, 3]);
+        // the k-th reference of a record: a tag and an i32
+        let reference = |fields: &[u8], k: usize| i32::from_le_bytes(fields[5 * k + 1..5 * k + 5].try_into().unwrap());
+        let nothing = |fields: &mut Vec<u8>, k: usize| fields[5 * k + 1..5 * k + 5].copy_from_slice(&(-1i32).to_le_bytes());
+        assert_eq!(reference(&records[32].1, 0), 39);
+        nothing(&mut records[32].1, 0);
+        for (name, fields) in &mut records[..39] {
+            if *name == ["coedge"] && (42..46).contains(&reference(fields, 2)) {
+                nothing(fields, 2);
+            }
+        }
+        records
+    }
+
+    #[test]
+    fn a_body_that_is_not_closed_is_read_only_when_asked_for_as_a_surface() {
+        let node = stream(&open_box());
+        assert_eq!(reasons(&open_box()), [NOT_CLOSED]);
+        let mut bodies = Parsed::of(&node).unwrap().into_bodies();
+        assert_eq!(bodies.read(&node, 1).unwrap_err().reasons, [NOT_CLOSED]);
+        let s = bodies.read_open(&node, 1).unwrap();
+        assert_eq!((s.solids.len(), s.faces.len(), s.edges.len(), s.points.len()), (1, 5, 12, 8));
+        assert!(s.voids.iter().all(Vec::is_empty));
+        // asked again, it is no solid all the same
+        assert_eq!(bodies.read(&node, 1).unwrap_err().reasons, [NOT_CLOSED]);
+        let text = crate::step::write_open(&s, "surface");
+        for (word, count) in [("OPEN_SHELL(", 1), ("SHELL_BASED_SURFACE_MODEL(", 1), ("MANIFOLD_SURFACE_SHAPE_REPRESENTATION(", 1), ("ADVANCED_FACE(", 5), ("CLOSED_SHELL(", 0), ("MANIFOLD_SOLID_BREP(", 0), ("ADVANCED_BREP_SHAPE_REPRESENTATION(", 0)] {
+            assert_eq!(text.matches(word).count(), count, "{word}");
+        }
+        // a closed body is no surface
+        let node = stream(&touching_boxes(&[[0.0; 3]], [0, 1, 2, 3]));
+        assert_eq!(Parsed::of(&node).unwrap().into_bodies().read_open(&node, 1).unwrap_err().reasons, ["body is closed"]);
+    }
+
     #[test]
     fn distance_of_the_edges_from_their_faces() {
         let mut records = touching_boxes(&[[0.0; 3]], [0, 1, 2, 3]);
@@ -7048,6 +7338,7 @@ mod tests {
             }
             let node = stream(&records);
             let mut reader = Reader {
+                open: false,
                 stream: super::records(&node).unwrap(),
                 out: Solid::default(),
                 reasons: BTreeSet::new(),

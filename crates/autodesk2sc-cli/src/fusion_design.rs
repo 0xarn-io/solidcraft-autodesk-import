@@ -97,12 +97,23 @@ fn look_once(folder: &Path, input: &str) -> (Value, bool) {
     };
     let ran = run.status.code().is_some();
     match replies {
-        Some(Value::Array(mut r)) if r.len() == 2 && r[0].get("timeline").is_some() => (
-            json!({ "reply": { "timeline": r[0]["timeline"].take(), "parameters": r[0]["parameters"].take(), "bodies": r[1]["bodies"].take() } }),
-            ran,
-        ),
+        Some(Value::Array(mut r)) if r.len() == 2 && r[0].get("timeline").is_some() => {
+            selfcheck::all_words(&mut r[0]);
+            (
+                json!({ "reply": { "timeline": r[0]["timeline"].take(), "parameters": r[0]["parameters"].take(), "bodies": r[1]["bodies"].take() } }),
+                ran,
+            )
+        }
         _ => (json!({ "error": crate::failure(&run.stderr, &run.stdout) }), ran),
     }
+}
+
+/// Whether an answer about a history lacks the remarks its import's warning leaves out
+/// ("(+N more)"): one kept before they were asked for does.
+fn words_missing(answer: &Value) -> bool {
+    let timeline = || answer["reply"]["timeline"].as_array().into_iter().flatten();
+    timeline().any(|f| f["type"] != "BaseFeature")
+        && timeline().any(|f| f["type"] == "BaseFeature" && f["words"].is_null() && f["warning"].as_str().is_some_and(|w| w.ends_with(" more)")))
 }
 
 impl selfcheck::Host for CliHost<'_> {
@@ -118,6 +129,11 @@ impl selfcheck::Host for CliHost<'_> {
         let mut answer = asked(self.cache, folder, "fusion bodies look", &bytes, || {
             look_once(folder, STAGED)
         });
+        if words_missing(&answer) {
+            answer = asked(self.cache, folder, "fusion bodies look, all words", &bytes, || {
+                look_once(folder, STAGED)
+            });
+        }
         self.seconds += started.elapsed().as_secs_f64();
         let _ = std::fs::remove_file(folder.join(STAGED));
         match answer["error"].as_str() {
@@ -189,13 +205,55 @@ pub fn as_plugin(args: &Args) -> Result<u8, String> {
     Ok(0)
 }
 
+/// `--history-steps`: the solid bodies each component's blob keeps of the moments after each
+/// step of its history (`fusion_core::steps_of`), one design for each component,
+/// `steps-DESIGN-ID.json` (the design's number and the component's identifier): an import
+/// feature `STEP.BODY` for each body, `steps` how many steps the blob holds and `unread` the
+/// steps with a body that is not carried over. For `tools/fusion_depart.py`.
+pub fn history_steps(args: &Args) -> Result<u8, String> {
+    let shown = args.part.display();
+    let data = std::fs::read(&args.part).map_err(|e| format!("{shown}: cannot be read ({e})"))?;
+    std::fs::create_dir_all(&args.outdir).map_err(|e| format!("{}: {e}", args.outdir.display()))?;
+    for (number, (_, design)) in fusion_core::designs(&data).map_err(|e| format!("{shown}: {e}"))?.iter().enumerate() {
+        let Ok(structure) = fusion_core::structure::of_design(design) else { continue };
+        let blobs = fusion_core::solid_blobs(design).map_err(|e| format!("{shown}: {e}"))?;
+        for component in &structure.components {
+            let lists = |b: &&fusion_core::Blob| b.history && component.blobs.iter().any(|l| l.name == b.name);
+            for blob in blobs.iter().filter(lists) {
+                let (mut features, mut steps, mut unread) = (Vec::new(), 0, Vec::new());
+                let read = fusion_core::steps_of(blob, |step, bodies| {
+                    steps = step;
+                    for (body, solid) in bodies.into_iter().enumerate() {
+                        match solid {
+                            Ok(solid) => {
+                                let name = format!("{step}.{body}");
+                                let text = autodesk_core::step::write(&solid, &name);
+                                features.push(autodesk_core::design::import_feature(features.len() + 1, &name, &format!("{name}.step"), text, 0));
+                            }
+                            Err(why) => unread.push(json!([step, why.to_string()])),
+                        }
+                    }
+                });
+                if let Err(why) = read {
+                    unread.push(json!([0, why.to_string()]));
+                }
+                let mut document = autodesk_core::design::body_only("", component.name.as_deref().unwrap_or_default());
+                document["features"] = Value::Array(features);
+                let of = json!({ "component": component.name, "steps": steps, "unread": unread, "document": document });
+                let file = args.outdir.join(format!("steps-{}-{}.json", number + 1, component.id));
+                std::fs::write(&file, of.to_string()).map_err(|e| format!("{}: {e}", file.display()))?;
+            }
+        }
+    }
+    Ok(0)
+}
+
 /// `--history-blockers`: one line of JSON for the Fusion file. Each placed component with
 /// its solid bodies (`bodies` carried over, `left_out` not), what the reading says of its
 /// history (`history`: `read`, `base` for base features only, `refused`), the refusal the
 /// import gives (`refusal`) and everything that stands in the way (`reasons`, each with
-/// the features it is said of and whether it may only follow from another:
-/// `fusion_core::history::blockers`), and whether it has a second history to try, by its
-/// sketches' frames (`by_frame`). Nothing is written and SolidCraft is not asked.
+/// the features it is said of, whether it may only follow from another and what its first says:
+/// `fusion_core::history::blockers`). Nothing is written and SolidCraft is not asked.
 pub fn history_blockers(args: &Args) -> Result<u8, String> {
     use fusion_core::history;
     let shown = args.part.display();
@@ -211,8 +269,7 @@ pub fn history_blockers(args: &Args) -> Result<u8, String> {
         let left_out = read.short.get(&c).copied().unwrap_or(0);
         let (outcome, refusal) = match read.history.get(&c) {
             Some(Ok(_)) => ("read", None),
-            Some(Err(_)) if read.by_frame.contains_key(&c) => ("read", None),
-            Some(Err(r)) if r.code == history::BASE_ONLY => ("base", None),
+            Some(Err(r)) if history::nothing_to_rebuild(r.code) => ("base", None),
             Some(Err(r)) if r.code == history::NO_HISTORY => ("no-history", None),
             Some(Err(r)) => ("refused", Some(key(r.code, &r.what))),
             None => ("refused", Some("no-features: of the design".to_string())),
@@ -224,9 +281,9 @@ pub fn history_blockers(args: &Args) -> Result<u8, String> {
                 Some(id) => t.iter().find(|x| x.0 == id),
                 None => t.first().filter(|_| t.len() == 1),
             });
-            // base features only, and the import found other bodies stored: its refusal stands
-            for b in found.map(|x| x.1.as_slice()).unwrap_or_default().iter().filter(|b| b.code != history::BASE_ONLY) {
-                reasons.push(json!({ "reason": key(b.code, &b.what), "features": b.features, "follows": b.follows }));
+            // base features, Forms or a PCB layer only, and the import found other bodies stored: its refusal stands
+            for b in found.map(|x| x.1.as_slice()).unwrap_or_default().iter().filter(|b| !history::nothing_to_rebuild(b.code)) {
+                reasons.push(json!({ "reason": key(b.code, &b.what), "features": b.features, "follows": b.follows, "message": b.message }));
             }
             // a refusal of the import beside the reading's (a base feature's body, a
             // design whose components are not read), or the whole design's
@@ -245,7 +302,6 @@ pub fn history_blockers(args: &Args) -> Result<u8, String> {
             "left_out": left_out,
             "history": outcome,
             "refusal": refusal,
-            "by_frame": read.by_frame.contains_key(&c),
             "reasons": reasons,
         }));
     }
@@ -354,7 +410,10 @@ pub fn design(args: &Args) -> Result<u8, String> {
         Some("history") => println!(
             "feature history ({} sketches, {} extrudes, {} revolves, {} boxes and cylinders, {} fillets, {} chamfers, {} holes, {} Combines, {} parameters): {}",
             about["sketches"], about["extrudes"], about["revolves"], about["primitives"], about["fillets"], about["chamfers"], about["holes"], about["combines"], about["params"],
-            about["message"].as_str().unwrap_or("it gives exactly the stored solids")
+            about["message"].as_str().unwrap_or(match about["within_tolerance"].as_u64() {
+                None | Some(0) => "it gives exactly the stored solids",
+                Some(_) => "it gives the stored solids, some only within their own tolerance",
+            })
         ),
         Some("partly") => println!(
             "feature history of {} components ({} sketches, {} extrudes, {} revolves, {} boxes and cylinders, {} fillets, {} chamfers, {} holes, {} Combines, {} parameters), exact solids of {} (the first, {}: {})",
@@ -362,8 +421,16 @@ pub fn design(args: &Args) -> Result<u8, String> {
             about["reason"].as_str().unwrap_or_default(), about["message"].as_str().unwrap_or_default()
         ),
         _ if about["reason"] == fusion_core::history::BASE_ONLY => println!("exact solids of base features only: Fusion keeps no history of these bodies"),
+        _ if about["reason"] == fusion_core::history::FORMS_ONLY => println!("exact solids of Forms only: SolidCraft has no feature for a Form, its shape cannot be edited"),
+        _ if about["reason"] == fusion_core::history::LAYERS_ONLY => println!("exact solids of PCB layers only: the Fusion file stores no outline of them, they cannot be edited"),
         _ if about["reason"] == fusion_core::history::NO_HISTORY => println!("exact solids: the Fusion design stores no feature history"),
         _ => println!("exact solids, no feature history ({}): {}", about["reason"].as_str().unwrap_or_default(), about["message"].as_str().unwrap_or_default()),
+    }
+    if about["within_tolerance"].as_u64().unwrap_or(0) > 0 {
+        println!(
+            "within tolerance, not exact: {} stored solids of {} components (approximated faces, at most {} mm off)",
+            about["within_tolerance"], about["components_within_tolerance"], about["tolerance_mm"]
+        );
     }
     if about["components_no_history"].as_u64().unwrap_or(0) > 0 && about["reason"] != fusion_core::history::NO_HISTORY {
         println!("{} components of designs that store no feature history: exact solids", about["components_no_history"]);

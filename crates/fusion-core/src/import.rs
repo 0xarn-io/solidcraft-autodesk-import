@@ -37,7 +37,7 @@ pub struct Loss {
 const INFO: &[&str] = &[
     structure::USED_UP,
     "body-moved",
-    "body-removed",
+    structure::REMOVED_BODY,
     "blob-unnamed",
     "component-unnamed",
     "component-without-body-not-placed",
@@ -57,7 +57,9 @@ const REMOVED: &[&str] = &[
 ];
 const DEGRADED: &[&str] = &[
     JOINED,
+    "body-mesh",
     "joints",
+    "sheet-metal-rules",
     "occurrence-several-components",
     "root-occurrence-moved",
     design::OVER_OPEN_LIMIT,
@@ -404,9 +406,6 @@ pub struct Read {
     /// one component's; which component of a design of several a feature is in is not
     /// read. Whether a history gives the stored solids is `selfcheck::history`'s.
     pub history: BTreeMap<usize, Result<History, Refusal>>,
-    /// Of the components with a sketch whose frame is not its placement, the same history
-    /// with the sketches on their frames: the second candidate, where it reads.
-    pub by_frame: BTreeMap<usize, History>,
 }
 
 /// A component whose design's history was read or refused, for `selfcheck::history`.
@@ -418,9 +417,6 @@ pub struct Candidate {
     pub design: usize,
     pub name: String,
     pub history: Result<History, Refusal>,
-    /// The history to try when `history` is refused or does not pass the check
-    /// ([`Read::by_frame`]).
-    pub by_frame: Option<History>,
     /// The solid bodies written into it.
     pub bodies: usize,
     /// Solid bodies of it were not carried over, or which bodies are its own is not read.
@@ -463,6 +459,8 @@ struct Task {
     /// The blob among the design's ([`crate::blob_members`]).
     blob: usize,
     keys: Option<Vec<u64>>,
+    /// How many more bodies the list has, that are left out ([`structure::BlobList::left_out`]).
+    left_out: usize,
     /// Those of them that the timeline joined into another body.
     joined: Vec<u64>,
 }
@@ -507,10 +505,7 @@ fn read_designs(
         let mut bases: Option<Option<std::collections::HashMap<u64, std::collections::BTreeSet<u64>>>> = None;
         for &c in components {
             let refuse = |code: &'static str, what: &str, message: &str| Err(Refusal { code, what: what.into(), message: message.into() });
-            // the component the history is of, when its design is not read: the one it has
-            let of = out.plan.components[c].id.or(histories.as_ref().ok().filter(|h| h.0.len() == 1).map(|h| h.0[0].0));
-            let by_frame = histories.as_mut().ok().and_then(|h| h.1.iter().position(|x| Some(x.0) == of).map(|at| h.1.swap_remove(at).1));
-            let history = match (histories.as_mut().map(|h| &mut h.0), out.plan.components[c].id) {
+            let history = match (histories.as_mut(), out.plan.components[c].id) {
                 (Err(r), _) => Err(r.clone()),
                 (Ok(all), Some(id)) => match all.iter().position(|x| x.0 == id) {
                     Some(at) => all.swap_remove(at).1,
@@ -524,30 +519,36 @@ fn read_designs(
                 Some(id) => s.components.iter().find(|x| x.id == id).map(|x| (s, x)),
                 None => s.components.first().filter(|_| s.components.len() == 1).map(|x| (s, x)),
             });
-            // base features only: said so only when the stored bodies are exactly theirs
+            // base features, Forms or a PCB layer only: said so only when the stored bodies are exactly theirs
             let history = match history {
-                // a base feature beside other features: its bodies as it made them
+                // a Combine's tools that stand as the copies the file keeps
+                Ok(mut h) if !h.tools().is_empty() => match tool_steps(&designs[d].1, own.map(|x| x.0), &mut h) {
+                    Ok(()) => Ok(h),
+                    Err(why) => refuse("combine-body", "tool not read", &format!("a body that a Combine takes is not read ({why})")),
+                },
+                h => h,
+            };
+            let history = match history {
+                // a base feature beside other features, a Form: its bodies as it made them
                 Ok(mut h) if !h.base_bodies().is_empty() => match base_steps(&designs[d].1, own, &out.plan.components[c].name, &mut h) {
                     Ok(()) => Ok(h),
-                    Err(what) => refuse("base-feature-body", "body not read", &format!("a body of a base feature is not read ({what})")),
+                    Err((false, what)) => refuse("base-feature-body", "body not read", &format!("a body of a base feature is not read ({what})")),
+                    Err((true, what)) => refuse("form", "body not read", &format!("the body of a Form is not read ({what})")),
                 },
-                Err(r) if r.code == crate::history::BASE_ONLY => {
+                Err(r) if crate::history::nothing_to_rebuild(r.code) => {
                     let own = own.map(|x| x.1);
                     let stored: Option<std::collections::BTreeSet<u64>> = own.map(|x| x.body_blobs().flat_map(|l| l.bodies.iter().map(|b| b.1)).collect());
                     let theirs = bases.get_or_insert_with(|| crate::history::base_bodies(&designs[d].1));
                     let theirs = own.and_then(|x| theirs.as_ref()?.get(&x.id));
-                    match stored.is_some() && stored.as_ref() == theirs {
-                        true => Err(r),
-                        false => refuse("feature-kind", "BaseFeature", "the timeline holds features that are not read yet: BaseFeature"),
+                    match (stored.is_some() && stored.as_ref() == theirs, r.code) {
+                        (true, _) => Err(r),
+                        (false, crate::history::LAYERS_ONLY) => refuse("feature-kind", "PCBExtrude", "the timeline holds features that are not read yet: PCBExtrude (a layer whose stored bodies are not exactly those it names)"),
+                        (false, crate::history::BASE_ONLY) => refuse("feature-kind", "BaseFeature", "the timeline holds features that are not read yet: BaseFeature"),
+                        (false, _) => refuse("form", "bodies not the stored ones", "the timeline holds Forms only, and the stored bodies are not exactly those the Forms name"),
                     }
                 }
                 other => other,
             };
-            if let Some(mut h) = by_frame {
-                if h.base_bodies().is_empty() || base_steps(&designs[d].1, own, &out.plan.components[c].name, &mut h).is_ok() {
-                    out.by_frame.insert(c, h);
-                }
-            }
             out.history.insert(c, history);
         }
     }
@@ -576,7 +577,7 @@ fn read_designs(
                         match found {
                             Some((blob, _)) => {
                                 let joined = list.bodies.iter().filter(|b| s.joined.contains(&b.1)).map(|b| b.0).collect();
-                                tasks.push(Task { component: c, design: d, blob, keys: Some(keys), joined });
+                                tasks.push(Task { component: c, design: d, blob, keys: Some(keys), left_out: list.left_out.len(), joined });
                             }
                             None => {
                                 lose(&mut out.plan.losses, "blob-missing", keys.len(), "bodies listed in a blob that is not in the file are left out");
@@ -589,7 +590,7 @@ fn read_designs(
                     // which bodies are the design's is not read (`crate::design_blobs`)
                     let history = blobs.iter().any(|b| b.history);
                     for (blob, _) in blobs.iter().enumerate().filter(|(_, b)| b.history == history) {
-                        tasks.push(Task { component: c, design: d, blob, keys: None, joined: Vec::new() });
+                        tasks.push(Task { component: c, design: d, blob, keys: None, left_out: 0, joined: Vec::new() });
                     }
                 }
             }
@@ -602,7 +603,7 @@ fn read_designs(
         }
         let blob = members[&task.design][task.blob].read(&designs[task.design].1)?;
         let name = out.plan.components[task.component].name.clone();
-        out.take(task.component, &name, &blob, task.keys.as_deref(), &task.joined);
+        out.take(task.component, &name, &blob, task.keys.as_deref(), task.left_out, &task.joined);
         // a design's bytes are given up when its bodies are read
         if tasks[done + 1..].iter().all(|t| t.design != task.design) {
             designs[task.design].1 = Vec::new();
@@ -611,31 +612,115 @@ fn read_designs(
     Ok(out)
 }
 
+/// Gives each tool of the history `h` that stands as a copy its solid, from the record of
+/// the model blob that keeps it (docs/fusion/FORMAT.md "Combine").
+fn tool_steps(data: &[u8], structure: Option<&Structure>, h: &mut History) -> Result<(), String> {
+    let structure = structure.ok_or("the design's components are not read")?;
+    let members = crate::blob_members(data).map_err(|e| e.to_string())?;
+    let mut wanted: BTreeMap<String, Vec<(u64, usize)>> = BTreeMap::new();
+    for (holder, blob, record) in h.tools() {
+        wanted.entry(blob).or_default().push((holder, record));
+    }
+    for (name, tools) in wanted {
+        let member = members.iter().filter(|b| structure.folder.is_empty() || b.folder == structure.folder).find(|b| b.name == name);
+        let blob = member.ok_or("its blob is not in the file")?.read(data).map_err(|e| e.to_string())?;
+        let open = crate::open_blob(&blob, None, 0).map_err(|e| e.to_string())?;
+        for (holder, record) in tools {
+            if !open.asked.iter().any(|a| a.1 == record) {
+                return Err("the copy its blob keeps is no body".into());
+            }
+            let solid = open.body(record).map_err(|e| e.to_string())?;
+            h.set_tool(holder, step::write(&solid, "Tool"));
+        }
+    }
+    Ok(())
+}
+
 /// Gives each base feature's body of the history `h` its solid, read from the model blob
 /// of the component `own` in the design `data` that lists it (docs/fusion/FORMAT.md "Base
-/// features"); a body that is no solid is left out of the history, named. `Err`: a body
-/// that is not found or not carried over, and why.
-fn base_steps(data: &[u8], own: Option<(&Structure, &structure::Component)>, name: &str, h: &mut History) -> Result<(), String> {
-    let (structure, own) = own.ok_or("the design's components are not read")?;
-    let members = crate::blob_members(data).map_err(|e| e.to_string())?;
+/// features"), and each Form's body its own, from the record of the model blob that keeps
+/// it ("Form"), and the solid of a Convert Mesh as it was made ("Mesh bodies"); a body that is no solid is left out of the history, named. `Err`: a body
+/// that is not found or not carried over, whether it is a Form's, and why.
+fn base_steps(data: &[u8], own: Option<(&Structure, &structure::Component)>, name: &str, h: &mut History) -> Result<(), (bool, String)> {
+    let kept = h.kept_bodies();
+    let of_base = |why: String| (kept.len() == h.base_bodies().len(), why);
+    let (structure, own) = own.ok_or_else(|| of_base("the design's components are not read".into()))?;
+    let members = crate::blob_members(data).map_err(|e| of_base(e.to_string()))?;
     let mut wanted = h.base_bodies();
-    for list in own.blobs.iter().filter(|l| !l.history) {
-        let here: Vec<(u64, u64)> = list.bodies.iter().copied().filter(|b| wanted.contains(&b.1)).collect();
+    for (body, blob, record) in kept {
+        let of_form = |why: String| (true, why);
+        let member = members.iter().filter(|b| structure.folder.is_empty() || b.folder == structure.folder).find(|b| b.name == blob);
+        let blob = member.ok_or_else(|| of_form("its blob is not in the file".into()))?.read(data).map_err(|e| of_form(e.to_string()))?;
+        let open = crate::open_blob(&blob, None, 0).map_err(|e| of_form(e.to_string()))?;
+        if !open.asked.iter().any(|a| a.1 == record) {
+            return Err(of_form("the record its blob keeps for it is no body".into()));
+        }
+        match open.body(record) {
+            Ok(solid) => h.set_base(body, Some(step::write(&solid, name))),
+            Err(why) => {
+                let why = why.to_string();
+                if !check::not_a_solid(&why) && why != autodesk_core::brep::NO_SOLID {
+                    return Err(of_form(why));
+                }
+                if h.reshapes(body) {
+                    return Err(of_form(format!("a later feature changes it and it is no solid: {why}")));
+                }
+                match open.surface(record).ok().filter(|_| why == autodesk_core::brep::NOT_CLOSED) {
+                    Some(surface) => h.set_surface(body, step::write_open(&surface, name), [surface.solids.len(), surface.faces.len()]),
+                    None if h.names_base(body) => return Err(of_form(format!("a later feature names it and it is no solid: {why}"))),
+                    None => h.set_base(body, None),
+                }
+            }
+        }
+        wanted.retain(|b| *b != body);
+    }
+    let of_base = |why: String| (false, why);
+    // the solid a Convert Mesh made: no `.smb` keeps it, the history behind the model does
+    for body in std::mem::take(&mut h.converted) {
+        let list = structure.components.iter().flat_map(|c| &c.blobs).filter(|l| l.history).find_map(|l| Some((l, l.bodies.iter().chain(&l.left_out).find(|b| b.1 == body)?.0)));
+        let (list, key) = list.ok_or_else(|| of_base("no blob with a history lists the solid of a mesh".into()))?;
+        let member = members.iter().filter(|b| structure.folder.is_empty() || b.folder == structure.folder).find(|b| b.name == list.name);
+        let blob = member.ok_or_else(|| of_base("its blob is not in the file".into()))?.read(data).map_err(|e| of_base(e.to_string()))?;
+        match crate::as_made(&blob, key) {
+            Ok(solid) => h.set_base(body, Some(step::write(&solid, name))),
+            Err(why) => {
+                let why = why.to_string();
+                if !check::not_a_solid(&why) && why != autodesk_core::brep::NO_SOLID {
+                    return Err(of_base(why));
+                }
+                if h.names_base(body) {
+                    return Err(of_base(format!("a later feature names it and it is no solid: {why}")));
+                }
+                h.set_base(body, None);
+                // a surface: no solid of a mesh stands in the history
+                h.losses.iter_mut().filter(|l| l.code == "meshes-converted").for_each(|l| l.count -= 1);
+                h.losses.retain(|l| l.count > 0);
+            }
+        }
+        wanted.retain(|b| *b != body);
+    }
+    // a body moved into this component was imported in another one, whose blob lists it
+    let others = structure.components.iter().filter(|c| c.id != own.id);
+    for list in std::iter::once(own).chain(others).flat_map(|c| &c.blobs).filter(|l| !l.history) {
+        // those the timeline took out later too: the history starts with them, and each body's
+        // place in the blob is counted over all
+        let listed = || list.bodies.iter().chain(&list.left_out).copied();
+        let here: Vec<(u64, u64)> = listed().filter(|b| wanted.contains(&b.1)).collect();
         if here.is_empty() {
             continue;
         }
         let member = members.iter().filter(|b| structure.folder.is_empty() || b.folder == structure.folder).find(|b| b.name == list.name);
-        let blob = member.ok_or("its blob is not in the file")?.read(data).map_err(|e| e.to_string())?;
-        let keys: Vec<u64> = list.bodies.iter().map(|b| b.0).collect();
-        let open = crate::open_base_blob(&blob, &keys).map_err(|e| e.to_string())?;
+        let blob = member.ok_or_else(|| of_base("its blob is not in the file".into()))?.read(data).map_err(|e| of_base(e.to_string()))?;
+        let keys: Vec<u64> = listed().map(|b| b.0).collect();
+        let open = crate::open_base_blob(&blob, &keys).map_err(|e| of_base(e.to_string()))?;
         for (key, body) in here {
-            let record = open.asked.iter().find(|a| a.0 == Some(key)).ok_or(crate::NOT_IN_BLOB)?.1;
+            let record = open.asked.iter().find(|a| a.0 == Some(key)).ok_or_else(|| of_base(crate::NOT_IN_BLOB.into()))?.1;
             match open.body(record) {
                 Ok(solid) => h.set_base(body, Some(step::write(&solid, name))),
                 Err(why) => {
                     let why = why.to_string();
                     if !check::not_a_solid(&why) && why != autodesk_core::brep::NO_SOLID {
-                        return Err(why);
+                        return Err(of_base(why));
                     }
                     h.set_base(body, None);
                 }
@@ -645,15 +730,28 @@ fn base_steps(data: &[u8], own: Option<(&Structure, &structure::Component)>, nam
     }
     match wanted.is_empty() {
         true => Ok(()),
-        false => Err("no model blob lists it".into()),
+        false => Err(of_base("no model blob lists it".into())),
     }
+}
+
+/// The bodies SolidCraft measured of a stored solid, for the check of a history: the one body
+/// of a solid with approximated faces with the solid's `tolerance`. A solid of several
+/// separate pieces has one tolerance for all of them, which says nothing of one piece: its
+/// bodies are compared by the fixed limits.
+pub(crate) fn with_tolerance(measured: &[Value], tolerance: &Tolerance) -> Vec<Value> {
+    let mut bodies = measured.to_vec();
+    if let ([body], true) = (bodies.as_mut_slice(), tolerance.mm > 0.0) {
+        body["tolerance"] = json!({ "mm": tolerance.mm, "approximated_mm3": tolerance.approximated_mm3, "gap_mm": tolerance.gap_mm });
+    }
+    bodies
 }
 
 impl Read {
     /// The bodies of `blob` with `keys` (or all) as bodies of the component `c`; `joined`:
-    /// the keys of those the timeline joined into another body.
-    fn take(&mut self, c: usize, name: &str, blob: &crate::Blob, keys: Option<&[u64]>, joined: &[u64]) {
-        let open = match crate::open_blob(blob, keys) {
+    /// the keys of those the timeline joined into another body; `left_out`: how many more the
+    /// blob's list has.
+    fn take(&mut self, c: usize, name: &str, blob: &crate::Blob, keys: Option<&[u64]>, left_out: usize, joined: &[u64]) {
+        let open = match crate::open_blob(blob, keys, left_out) {
             Ok(open) => open,
             Err(why) => {
                 // a blob that holds no body at all is no loss when none was listed
@@ -720,7 +818,7 @@ impl Read {
 
     /// The design document and the report. The STEP texts move into the document.
     pub fn write(self) -> Imported {
-        let Read { root, plan, bodies, refused, mut short, history, mut by_frame, .. } = self;
+        let Read { root, plan, bodies, refused, mut short, history, .. } = self;
         let mut stored: Vec<Option<Vec<Value>>> = vec![Some(Vec::new()); plan.components.len()];
         let mut kept = vec![0usize; plan.components.len()];
         // per component, its bodies joined into another: the place among its solids, and
@@ -757,7 +855,7 @@ impl Read {
             let measured = |all: &Option<Vec<Value>>| all.as_ref().map_or(0, Vec::len);
             let before = measured(&stored[b.component]);
             match (b.alone.as_ref().and_then(|a| a["bodies"].as_array()), &mut stored[b.component]) {
-                (Some(measured), Some(all)) => all.extend(measured.iter().cloned()),
+                (Some(measured), Some(all)) => all.extend(with_tolerance(measured, &b.tolerance)),
                 (None, all) => *all = None,
                 _ => {}
             }
@@ -915,7 +1013,6 @@ impl Read {
                     design: plan.components[c].design,
                     name: plan.components[c].name.clone(),
                     history,
-                    by_frame: by_frame.remove(&c),
                     bodies: kept[c],
                     left_out: plan.components[c].id.is_none() || short.get(&c).copied().unwrap_or(0) > 0,
                     stored: stored[c].take(),
@@ -961,12 +1058,27 @@ pub struct Imported {
 /// The most bodies one loss item names (the report's `bodies_joined` lists them all).
 const MOST_NAMED: usize = 12;
 
+/// Takes the surface bodies the design's histories hold off the loss `body-no-solid`, which
+/// counts every one the designs list.
+fn carried(report: &mut Value) {
+    let surfaces = report["history"]["surfaces"].as_u64().unwrap_or(0);
+    let Some(losses) = report["loss"].as_array_mut().filter(|_| surfaces > 0) else { return };
+    for l in losses.iter_mut().filter(|l| l["code"] == "body-no-solid") {
+        l["count"] = json!(l["count"].as_u64().unwrap_or(0).saturating_sub(surfaces));
+    }
+    losses.retain(|l| l["code"] != "body-no-solid" || l["count"] != 0);
+    let left = report["totals"]["not_solids"].as_u64().unwrap_or(0).saturating_sub(surfaces);
+    report["totals"]["not_solids"] = json!(left);
+    report["totals"]["surfaces_placed"] = report["history"]["surfaces_placed"].clone();
+}
+
 /// Ends the report of [`Read::write`] and its design `json` of exact solids once the
 /// histories are decided. The bodies whose import features are `left_out` (joined into
 /// another body, and not built by the checked history of their component) go out of both,
 /// counted with the used-up ones; every other body the timeline joined into another is
 /// named ([`JOINED`]) as SolidCraft names it in the design, and listed in `bodies_joined`.
 pub fn settle(report: &mut Value, json: &mut Value, left_out: &std::collections::BTreeSet<u64>) {
+    carried(report);
     let gone = |id: &Value| id.as_u64().is_some_and(|id| left_out.contains(&id));
     let (mut bodies, mut solids, mut bodies_placed, mut solids_placed, mut step_bytes) = (0u64, 0u64, 0u64, 0u64, 0u64);
     // a part's new number; None: it is left out
@@ -1062,6 +1174,26 @@ mod tests {
     use super::*;
     use crate::structure::{BlobList, Occurrence, OtherDesign};
 
+    /// The surface bodies the histories hold are no loss any more; without one nothing changes.
+    #[test]
+    fn a_surface_body_in_a_history_is_not_left_out() {
+        let report = |listed: u64, held: u64| {
+            let mut r = json!({
+                "history": { "surfaces": held, "surfaces_placed": 2 * held },
+                "loss": [{ "code": "body-no-solid", "count": listed }, { "code": "sketch-fixed", "count": 1 }],
+                "totals": { "not_solids": listed },
+            });
+            carried(&mut r);
+            r
+        };
+        let some = report(3, 1);
+        assert_eq!((&some["loss"][0]["count"], &some["totals"]), (&json!(2), &json!({ "not_solids": 2, "surfaces_placed": 2 })));
+        let all = report(1, 1);
+        assert_eq!((all["loss"].as_array().unwrap().len(), &all["loss"][0]["code"]), (1, &json!("sketch-fixed")));
+        assert_eq!(report(3, 0)["loss"][0]["count"], 3);
+        assert_eq!(report(3, 0)["totals"], json!({ "not_solids": 3 }));
+    }
+
     fn component(id: u64, name: &str, bodies: usize) -> structure::Component {
         structure::Component {
             id,
@@ -1070,6 +1202,7 @@ mod tests {
                 name: format!("{name}.smb"),
                 history: false,
                 bodies: (0..bodies as u64).map(|k| (k, 100 + k)).collect(),
+                left_out: Vec::new(),
             }],
         }
     }

@@ -55,7 +55,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILES = os.path.join(ROOT, 'corpus', 'fusion', 'files')
-BIN = os.path.join(ROOT, 'target', 'release', 'autodesk2sc')
+sys.path.insert(0, ROOT)
+import autodesk2sc
+BIN = autodesk2sc.tool_path()
 EXTENSIONS = ('.f3d', '.f3z')
 FIRST = 'Reading only: a component freed here is a candidate that SolidCraft\'s check may still refuse (an upper bound).'
 
@@ -187,14 +189,14 @@ SIZES = {'small': 1, 'medium': 2, 'large': 4}
 # The steps of the plan (docs/STATUS.md "Order of the history work"): name, size, the starts of
 # the reasons it reads. The first step that matches a reason has it.
 STEPS = [
-    ('PCBExtrude, PCBHole', 'small', ('feature-kind: PCB',)),
+    ('PCBHole', 'small', ('feature-kind: PCBHole',)),
     ('Profile regions', 'medium', ('profile-curve', 'profile-pieces', 'profile-open', 'profile-regions')),
     ('Mirrors of features, mirrors about a face', 'medium', ('mirror-kind', 'mirror-plane', 'mirror-feature')),
     ('Profiles of faces', 'medium', ('profile-faces',)),
     ('Split', 'medium', ('feature-kind: Split',)),
     ('RemoveBody', 'small', ('feature-kind: RemoveBody',)),
     ('Sketch line subclasses, curves off the plane', 'medium', ('sketch-curve', 'sketch-3d')),
-    ('Shell', 'medium', ('feature-kind: Shell',)),
+    ('Shell', 'medium', ('feature-kind: Shell', 'shell')),
     ('Chamfers of two distances or an angle, other fillet kinds', 'small', ('chamfer-kind', 'fillet-kind')),
     ('Other hole forms', 'medium', ('hole-position', 'hole-kind', 'hole-layout')),
     ('Patterns of features', 'medium', ('pattern-kind: of features', 'circular-feature')),
@@ -204,20 +206,21 @@ STEPS = [
     ('Patterns along an origin axis', 'medium', ('pattern-direction: an origin axis',)),
     ('Other pattern forms', 'medium', ('pattern-kind', 'pattern-direction', 'circular-kind')),
     ('Other revolve forms', 'small', ('revolve-',)),
-    ('Profiles of a sketch text, of single curves, of several sketches', 'medium', ('profile-sketch',)),
+    ('Profiles of a sketch text, of single curves, of several sketches', 'medium', ('profile-sketch', 'extrude-thin')),
     ('OffsetFaces of other faces', 'medium', ('offset-faces',)),
-    ('Sweep', 'large', ('feature-kind: Sweep',)),
+    ('Sweep', 'large', ('feature-kind: Sweep', 'sweep-')),
+    ('Other Pipes', 'medium', ('pipe-',)),
     ('Tapped holes', 'small', ('hole-tapped',)),
     ('Box and Cylinder with no placement (`primitive-place`)', 'small', ('primitive-place',)),
     ('Modelled threads', 'medium', ('thread-modelled', 'thread-layout')),
-    ('Extrudes not along the sketch\'s normal', 'small', ('extrude-direction',)),
     ('ContourFlange (`7AFA0A65`)', 'large', ('feature-kind: 7AFA0A65',)),
     ('Moves and Combines with bodies of another component', 'large',
      ('move-body: bodies of another component', 'combine-component', 'pattern-body: bodies of another component',
       'circular-body: bodies of another component', 'mirror-body: bodies of another component')),
     ('DeleteFace', 'large', ('feature-kind: DeleteFace',)),
     ('MoveFace', 'large', ('feature-kind: MoveFace',)),
-    ('Loft', 'large', ('feature-kind: Loft',)),
+    ('Loft', 'large', ('feature-kind: Loft', 'loft-')),
+    ('Thicken', 'large', ('thicken-',)),
     ('PasteBodies', 'large', ('feature-kind: PasteBodies',)),
     ('Emboss', 'large', ('feature-kind: Emboss',)),
     ('Draft', 'medium', ('feature-kind: Draft',)),
@@ -225,8 +228,10 @@ STEPS = [
 ]
 # Class 3: a body no feature of its component makes (moved in, a base feature's, one of
 # several a feature made, the copy or piece of a mirror, pattern or Split): no step reads these.
-NO_CHAIN = ('move-body', 'combine-body', 'mirror-body', 'pattern-body', 'circular-body', 'bodies-of-another-component',
-            'base-feature-body', 'move-kind', 'no-features', 'combine-kind')
+# With them a PCBExtrude: its record holds no profile, so no reading gives its body
+# (docs/fusion/MAPPING.md "History": it stays refused for good).
+NO_CHAIN = ('move-body', 'combine-body', 'remove-body', 'mirror-body', 'pattern-body', 'circular-body', 'bodies-of-another-component',
+            'base-feature-body', 'move-kind', 'no-features', 'combine-kind', 'feature-kind: PCBExtrude')
 # The sizes of the reasons no step names: estimates.
 ESTIMATES = (('streams', 'large'), ('feature-kind: ComponentFromBodies', 'large'), ('feature-kind: ', 'medium'), ('', 'small'))
 READ, CHECK, NONE = 'reading', 'check', 'no chain'

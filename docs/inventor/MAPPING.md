@@ -42,6 +42,15 @@ Nothing may be skipped silently. A feature or sketch that raises while being con
 back (its commands removed) and reported as one loss item (`feature-error`, `sketch-error`);
 the rest of the part is still converted.
 
+**A history that cannot be read** (a damaged file: the design segment is missing, does not
+unpack or does not split into its nodes) costs the history, not the part, when the solid the
+file stores can be carried over: the part is converted with no parameters, sketches or
+features and the first loss item says so (`features-unreadable`, dropped, counts as a lost
+feature), so the plugin gives the exact body (with the option `content` = `history` a design
+without features, said by `history-kept`). Without such a solid the file is refused as
+before ("cannot be read"). No part of the corpus is such a file; `tests/test_damaged.py`
+makes them from the fixtures.
+
 ## Parameters
 
 One `parameters.add {name, expression}` per parameter node with a name.
@@ -681,7 +690,9 @@ gets that are not construction geometry, in the stored coordinates:
 1. Each curve is cut where it meets another curve and where another curve ends on it. Points
    within 2e-7 of the profile's size are one point; curves that come within 1e-6 of the size
    without crossing touch in one point (a line tangent to an arc). A curve drawn twice in the
-   same place counts once. Curves outside the box of the profile's loops are left out.
+   same place counts once, and so do two pieces between the same two points whose middles
+   lie within 1e-6 of the size (an arc that starts on a line and runs beside it to the
+   line's end: Fusion's `single chanel pipette holder (spring).f3d`, Sketch3). Curves outside the box of the profile's loops are left out.
 2. The pieces around each point are sorted by the direction in which they leave it (pieces that
    leave in the same direction, such as a line and an arc tangent to it, by how they bend). Going
    along a piece and taking the next piece clockwise at its end, again and again, walks around
@@ -690,7 +701,16 @@ gets that are not construction geometry, in the stored coordinates:
 3. The point of a region: from points on its boundary pieces (at 0.5, 0.21 and 0.79 of up to 24
    of them) straight into the region, half-way to the first curve met; of these the one that
    keeps the most distance from all curves. A region where no such point keeps more than 8e-7
-   of the size from the curves is left out (a sliver from rounding).
+   of the size from the curves is left out (a sliver from rounding). A walk of less area than 1e-7
+   of the size squared is no region. That leaves out long strips some micrometres wide, beside
+   a line that misses the profile's side: Fusion's reader picks those too (`docs/fusion/MAPPING.md`
+   "History", Extrude), Inventor's does not, because SolidCraft can take a strip's point for one of the
+   region beside it and then refuses the feature ("two profile points pick the same profile").
+   With strips `BA16.ipt`, `BA18.ipt` and `BA20.ipt` of `SlateRobotics__tr2-cad` become exact
+   (without them 5, 5 and 17 bodies for one), `2P.03.01.07.JW.FlapRibMid.ipt` of
+   `Jadbadawi__blood-transport-uav`, exact without, loses its Extrusion2. The strip's width does
+   not tell the two apart (refused: 0.9 and 14.5 µm, built: 0.7 µm). Lead: pick them, and ask
+   again without them when SolidCraft refuses the feature.
 4. The region belongs to the profile when its point does (rule above; inside a loop is counted
    along rays from the point across the loop's pieces as the file gives them, lines and arcs
    exactly).
@@ -948,17 +968,22 @@ writers) when all of this holds on the file's bodies before and after the featur
 - the step made no more round faces than the feature names edges (it rounded none besides);
 - one of the set's edges runs on smoothly at an end into an edge that is not of the set
   (`blend::runs_on`: the two leave their common end in opposite directions within 1e-4 rad;
-  lines, circles, ellipses, and splines that end there), and that edge is not in the body
-  after the step as it was;
-- an edge further along that smooth run is in the body after the step as it was.
+  lines, circles, ellipses, and splines that end there);
+- an edge further along that smooth run is in the body after the step as it was; or the edge
+  next to the named one is, and the two bend the same way (`blend::rounds_on`: both convex or
+  both concave, the faces beside each more than about 1 degree apart), so that SolidCraft's
+  chain takes it.
 
 `hotend mount.ipt` `Fillet2`: each of its two lines runs on into the arc an earlier round of
 the same radius left, and that into an edge the file did not round; SolidCraft's chain
-rounds all three. Such a set also gets a point for each piece of its edges that carries no
+rounds all three. `BA27.ipt` `Fillet1`: its four upright edges (z 0 to 25) run on straight down
+into the convex edges of the plate below (z -3 to 0), which the file rounds two features
+later. Such a set also gets a point for each piece of its edges that carries no
 edge id (`blend::pieces`, as a chamfer). Where the edge next to a named one is itself
-unchanged after the step the chain stays: SolidCraft's chain does not take it either, and
+unchanged after the step and bends the other way (a convex edge that runs on into a concave
+one) the chain stays: SolidCraft's chain does not take it either, and
 without the chain the round ends another way (`Gear Housing Case R.ipt` `Fillet13`,
-`suporte para arma.ipt`: exact with the chain, not without). Every other set keeps the
+`suporte para arma.ipt`: exact with the chain; the second not without). Every other set keeps the
 chain: it rounds nothing the file did not, and the script stays as it was. A command script writes `turn: "mitre"`: a new `solid.fillet` without
 `turn` is `auto` (it sweeps the corners the ball can pass), and the file's bodies are the
 mitred ones (`Arm - forearm r.ipt` `Fillet2`: 28 faces with auto for the file's 26, 0.64 mm³
@@ -1703,6 +1728,31 @@ the fillet is left out (`feature-refused`). A document gets the same treatment i
 and when that is a fillet the same ways are tried with the document cut after it. The plugin
 does the same on the design it stages (*The plugin's loop*, below).
 
+**A fillet that builds another body.** SolidCraft can build a fillet of several edges as one
+and give another valid body than the file's: where two of its rounds meet, one of them has to
+move, and Inventor made them in the order in which the file names the edges (a step lower than
+twice the radius, both its edges rounded: `xl320_box.ipt` `Fillet2`, `LE-2.2.ipt` `Fillet4`,
+`1_1-PlateGocator3.ipt` `Fillet3`; SolidCraft 0.62.0 refused them as one, 0.68.0 builds them as
+if the outer edge came first). So one fillet for each edge, in the file's order, is also tried
+when the rebuild runs to its end and DIFFERS from the stored solid, nothing SolidCraft refused
+is left out and no lost feature counts (`oracle::lost_that_count`):
+
+1. The first feature after which the bodies are not the file's is looked for by halving. The
+   script route takes the walk of "Where a rebuild departs"; the plugin's loop compares after
+   the features with a fillet of several edges only.
+2. When that feature has a fillet of several edges that no mirror or pattern repeats, the way
+   is proven as above: the body after the feature equals the file's of that moment. A feature
+   with several such fillets (one for each radius) has them tried one at a time, never two
+   together.
+3. The bodies at the end are compared with the stored solid. Equal (exact or within
+   tolerance): kept, with the loss `fillet-way`. Else the search goes on behind that fillet
+   (at most 8 of a part); when it ends without the stored solid, **every fillet stays as it
+   was**, and so do the script or design, its losses and its verdict.
+
+A part that is right already is not looked at again. Only the ways of a refused fillet include
+`tangent_chain: false`. `autodesk2sc --emit document` does not do this: it is not walked through
+feature by feature.
+
 The script file written is the one that ran. A design document is not stopped: SolidCraft
 opens it and marks the features it cannot build.
 
@@ -1740,7 +1790,9 @@ STEP), so the check's plugin column runs the plugin's own code.
      sketch; "... it is built from OTHER, which SolidCraft could not build" for what goes
      with it), and the feature's entry is marked lost. The design is written again, staged
      and looked at, and the loop goes on with what it shows.
-3. The last look is compared with the stored solid and `oracle::given` decides. A
+3. A history that is whole and differs has its fillets of several edges asked edge by edge
+   ("A fillet that builds another body", above; `selfcheck::by_edges`).
+4. The last look is compared with the stored solid and `oracle::given` decides. A
    feature SolidCraft refused counts as lost (`lost_that_count`), so a design with a refused
    feature is not handed out as "equals the stored solid" (a design can measure equal with a
    failed feature in it, `Nacelle.ipt`): the user gets the exact body, and
@@ -2108,7 +2160,8 @@ a rolled design, the STEP file for a body. It writes `NAME.plugin.json`: `gives`
 `verdict`, `differences`, `lost_features` (every lost feature), `lost_that_count` (those
 that stand in the way of the history; the others are proven to have left the solid as it
 was), the keys of the helps (`left_out`, `fillet_ways`, `stopped`, ...), `document` and
-`stored` (the measures). `NAME.document.json` is left as the design the plugin would hold.
+`stored` (the measures), `in_assembly` (`code`, `why`: the history is kept here, but an assembly
+places the part as its solid). `NAME.document.json` is left as the design the plugin would hold.
 `NAME.report.json` of every route lists the lost features with the finding as
 `not_carried_over` (`name`, `reason`, `solid`, `history`, `finding`), and the feature's
 `dropped` loss ends with the finding in words ("...; it did not change the solid: in the
@@ -2217,7 +2270,7 @@ cannot be rolled). The item says where, not why: the feature's inputs can be rig
 SolidCraft builds them differently (the table below). When SolidCraft says of the file's
 body at that feature that it needs repair, or that edges lie off their faces, the item says
 so: then the file's numbers may be the ones that are off. The plugin does not do this
-(`selfcheck` does not do it yet).
+(`selfcheck` looks only for a fillet to ask edge by edge).
 
 **The parts that differ although nothing is lost** (a survey of the corpus). The set:
 DIFFERS, and no dropped loss item of a feature, sketch, mirror source or edge (`feature-kind`,
@@ -2234,7 +2287,7 @@ DIFFERS, and no dropped loss item of a feature, sketch, mirror source or edge (`
 | Extent that is a stand-in | 21 / 9 | the feature has `extrude-extent` or `hole-extent` (to the next face, to a face, through all as a stand-in) and departs there (`Generator.ipt`, `DDR Connector.ipt`, `Structural Support.ipt`) | ours, known | named before (`extrude-extent`, `hole-extent`) |
 | Area only, 1e-5 to 1e-4 | 17 / 13 | volume equal, area off, and edges of the file's body lie up to 0.008 mm off their faces (SolidCraft's note on the STEP). `Piston Pin.ipt` by hand (a pin of radius 1.7399 cut by a cylinder of radius 6.9215 across it): area 168.08818 mm²; rebuilt 168.08815; the file's body as SolidCraft measures it 168.08265. The rebuild is right | the reference: `tolerance_mm` is 0 though the stored intersection curves are approximations | settled: the gap SolidCraft reports widens the area limit ("The gap SolidCraft finds"), these parts are WITHIN TOLERANCE |
 | A pattern leaves copies out | 16 / 4 | the pattern's change is a whole number of copies less in the file (`M178-1001.ipt`: 9 for 11 times 923.42 mm³); the list `8d6ef0be` names the copies | SolidCraft has no way to leave a copy out; the importer could write several patterns | named (`pattern-skipped`) |
-| A fillet of several edges whose radius is as wide as a face beside an edge, or wider | 11 / 6 | Inventor ends the round at the far edge of the narrow face; SolidCraft builds a round tangent to the wide face only, which takes the narrow face away and more: `overflow: "keep_edges"` ("Fillet") ends it as Inventor does for a fillet of one edge only (`tampa 2.ipt`, `platform.ipt`: exact since). `Hinge-Kikplate.ipt` (15 mm beside a face of 0.1 mm, two edges: exact when each edge is a fillet of its own), `00_Aluminiumrail_nutslider_block.ipt` (1 mm beside 0.5 mm), `Pool Noodle Part2 (26x28 robot).ipt`, `Bed Slider.ipt`, `LS Pillow Bearing Block.ipt`; `Frame_Z_Endstop_Mount_LM3048.ipt` presumed | SolidCraft's (WORKING-NOTES, fillets); a fillet for each edge is ours to try | located |
+| A fillet of several edges whose radius is as wide as a face beside an edge, or wider | 11 / 6 | Inventor ends the round at the far edge of the narrow face; SolidCraft builds a round tangent to the wide face only, which takes the narrow face away and more: `overflow: "keep_edges"` ("Fillet") ends it as Inventor does for a fillet of one edge only (`tampa 2.ipt`, `platform.ipt`: exact since). `Hinge-Kikplate.ipt` (15 mm beside a face of 0.1 mm, two edges: exact with a fillet for each edge, "A fillet that builds another body"), `00_Aluminiumrail_nutslider_block.ipt` (1 mm beside 0.5 mm), `Pool Noodle Part2 (26x28 robot).ipt`, `Bed Slider.ipt`, `LS Pillow Bearing Block.ipt`; `Frame_Z_Endstop_Mount_LM3048.ipt` presumed | SolidCraft's (WORKING-NOTES, fillets) | `Hinge-Kikplate.ipt` settled, the others located: a fillet for each edge does not give the file's body |
 | The second set of a fillet rounds further | 5 / 1 | `M178-4001-XX.ipt` `Fillet1`: sets of 1.905 and 3.81 mm, 8 edges each, 16 round faces. The file's one step takes 1222.90 mm³; the sets built one after the other with the chain 1214.81; with `tangent_chain: false` on the second set exactly the file's. The same switch on every second set whose edges end where the first set's do breaks `Engine Piston.ipt`, `10_Cube_1x1_IM.ipt` and `20_Cube_Insert_Laser_Decentered_Galvo_lid.ipt`, which are exact with the chain; what tells the two apart is not found (not the count of round faces) | ours | located |
 | A round whose centre lies on its edge | 2 / 2 | the step takes π/4 · r² along the edge, not (1 - π/4) · r²: `Base.ipt` `Fillet2` (10 mm: 15707.96 mm³ for 4292.04), `GT2 60T Pulley Powge.ipt` (0.6 mm on a rim of radius 12.5: 21.75 for 6.00). What in the feature says so is not read (FORMAT.md "Fillet", open) | ours | located |
 | A fillet on or between curved faces | 5 / 5 | `Arm.ipt`, `474-3507-1.ipt` (4 faces for the file's 3), `30_XYTabel_Aliexpress_cellSTORM_chiptray_clamp.ipt`, two more; not separated | not separated | located |
@@ -2491,7 +2544,7 @@ others within a second of before.
 | `straight-curve` | `LINE` through origin along direction |
 | `ellipse-curve`, ratio 1 | `CIRCLE`, placement (centre, normal, major), radius \|major\| |
 | `ellipse-curve`, ratio < 1 | `ELLIPSE`, same placement, semi-axes \|major\| and ratio · \|major\| |
-| `intcurve-curve` | `B_SPLINE_CURVE_WITH_KNOTS(degree, points, .UNSPECIFIED., closed, .F., multiplicities, knots, .UNSPECIFIED.)` with the stored knots and the full multiplicities (degree + 1 at both ends), points × 10; closed = stored closed or periodic. With weights the complex entity `(BOUNDED_CURVE() B_SPLINE_CURVE(..) B_SPLINE_CURVE_WITH_KNOTS(..) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE(weights) REPRESENTATION_ITEM(''))`. A curve whose `sense` is reversed is written turned round (points, weights, multiplicities reversed; knots reversed and negated), so that the edge rule stays the same |
+| `intcurve-curve` | `B_SPLINE_CURVE_WITH_KNOTS(degree, points, .UNSPECIFIED., closed, .F., multiplicities, knots, .UNSPECIFIED.)` with the stored knots and the full multiplicities (degree + 1 at both ends), points × 10; closed = stored closed or periodic. With weights the complex entity `(BOUNDED_CURVE() B_SPLINE_CURVE(..) B_SPLINE_CURVE_WITH_KNOTS(..) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE(weights) REPRESENTATION_ITEM(''))`. A curve whose `sense` is reversed is written turned round (points, weights, multiplicities reversed; knots reversed and negated), so that the edge rule stays the same. Between a plane and a torus the curve of the two surfaces is written instead: *The edge of a plane and a torus*, below |
 | `intcurve-curve` with `helix_int_cur` | the same entity with the spline made for the helix (reading rules): degree 7, no weights |
 | `spline-surface` with `helix_spl_line`, `helix_spl_circ` | `B_SPLINE_SURFACE_WITH_KNOTS` with the net made for it: degree 1 or 7 in u, 7 in v, no weights |
 | `ellipse-curve`, ratio > 1 | `ELLIPSE` with the placement's x along normal × major and the semi-axes swapped (the first must be the larger) |
@@ -2759,6 +2812,44 @@ the file with 1.E-5: bodies, faces, closed, warnings, volume (1e-7) and area (1e
 on 16, 12, 9 and 5 of them. So a tolerance near the smallest edge harms whatever the factor;
 what keeps a part safe is that u is the part's own gap and no more. With u = 3 · d the 411
 parts show no body, face, box or verdict change from a quotient of 0.9 up; 2 leaves room.
+
+**The edge of a plane and a torus** (`intersect::refined`, both systems). Such an edge is
+stored as a spline some µm off, on one side (`docs/inventor/FORMAT.md` "Spline curves"). The
+writer puts the curve of the two exact surfaces in its place, in the same parameters; the
+reader's solid keeps the stored one, faces and vertices stay. Conditions, else the curve is
+written as stored:
+
+- every edge on the curve lies between the same plane and the same torus, and the stored fit
+  tolerance is above 1e-6 mm;
+- the vertices lie within 1.E-5 mm of the curve;
+- every point asked of the stored spline moves onto both surfaces by no more than the stored
+  tolerance (Newton, the shortest step), and its first step s proves that there is one such
+  point about it: 4 · s · k ≤ sin φ (k the largest curvature of the torus there, φ the angle
+  between the surfaces; Kantorovich's condition). So near a point where the surfaces touch and
+  two branches cross, a point never lands on the other branch. The touching point itself (both
+  distances ≤ 1e-12 mm) stays.
+- the finer curves of the solid add at most 250,000 points to its text (some 27 MB, a tenth of
+  the design file SolidCraft opens); beyond it all its curves stay. `Rover_Full.f3d` (three
+  solids of 0.7 million more) would be a design of 287 MB, which SolidCraft does not open;
+  `wheel.ipt` (`github/TimofeyTishkin__Inventor/BOBR`) gains 1.8 million, the next solid 0.1.
+
+Each knot span is cut into 1, 2, 4 ... 64 cubic pieces until the pieces are within 1e-6 mm of the
+curve at their quarters. d of *The uncertainty written* is then taken with 1e-6 mm for these
+edges (`Solid::edge_offs` keeps d per edge), so u falls where they were the furthest off.
+
+Checked (SolidCraft 0.68.0). By hand, `1.000 Standoff (8-32, Aluminum).f3d` (a hexagon with
+rounded ends and a bore): 6 sides + 2 torus zones + 2 flat rings + bore = 933.90811 mm²; the
+STEP measures 933.90811, with the stored curves 933.95972. On Inventor parts whose rebuilt history
+had such edges as its only difference, the area of rebuild and stored solid agreed to 1e-6 ...
+3e-5 with the stored curves and to 1e-9 ... 1e-10 with these (`Clutch Nut.ipt`,
+`Shock Bushing.ipt`, `Shock Body 1.3 Length.ipt`, `DIN 128 - A8.ipt`). SolidCraft reads the
+stored solids of the ten `Powersports Water Pump Assembly.f3d` and `Water Pump Base
+Isolated.f3d` whole with these edges; with the stored ones it left faces out. The area Inventor keeps
+in the file does not decide it: it is itself off by 1e-5 on these parts (nearer on 15, further
+on 12). A lower u can bring a part under the limits above that kept 1.E-5 before
+(`Zespół1_Shrinkwrap_1.ipt`: now 0.0024, and SolidCraft joins 2 of its 1575 faces; volume the
+same to 1e-11). Edges of two other exact surfaces (two cylinders, two tori) are off the same way
+and are written as stored.
 
 **Thin faces** (measured on 0.49.1). With a raised u SolidCraft read 7 corpus stored solids
 open ("left out: face #N") and moved the volume of one (`Tapa de botones.ipt`, +0.0018 %);
@@ -3505,6 +3596,20 @@ mixes rows only of the same) and `check-assemblies.log` (each kind has its own l
 `tools/record_run.py` records the assemblies as the block `assemblies` of the run (never added
 to the parts' counts); `tools/check.py` `KINDS` lists the kinds, so drawings will be one more.
 
+**Fully imported, shape only, not yet** (`check_assembly.imported`; the row's `imported` and
+`imported_by`, beside the verdict): full = ASSEMBLY EXACT and the parts' check says `history` or
+`import only` of every part it places; shape = ASSEMBLY EXACT with a part `exact body` or
+`history unchecked`, or a feature or weld of the assembly there as a solid or only named
+(`assembly-feature-as-solid`, `assembly-weld-as-solid`, `assembly-feature-not-imported`; a cosmetic
+weld is none). Constraints do not count. A part whose history is kept only when it is opened alone
+(`in_assembly` of its `NAME.plugin.json`: `part-history-differs` for another number of bodies,
+`part-history-bodies`; `assembly_history::only_alone`) makes the assembly shape only, "placed as
+its solid: body count". A part without an answer makes it unknown, counted in not
+yet and named. Outside the count: an assembly without occurrences, or whose parts all hold no solid.
+A part the parts' check does not cover (`project` of `corpus/inventor/github.json`, a sample's
+others) is asked once per content on the plugin's route, where an assembly hangs on it
+(`check.placed_answers`, `check-assemblies.parts.json`), never in the parts' counts.
+
 **What the plugin would give** (`tools/check.py --plugin`): each assembly is imported a second
 time with `autodesk2sc X.iam --as-plugin` (the plugin's code: its reach, its check; next
 section) and that design is checked by steps 2 to 6 with a time limit of its own. The row gets
@@ -3741,14 +3846,18 @@ hold, else it is a loss item with the first reason that applies:
    `constraints::pick_in_solid` gives it with its kind, `constraints::Pick`):
    for a plane (`face`) a point inside the named planar face of the part's stored solid
    (`constraints::inside_plane_face`: the copy's origin where it lies inside, else beside the
-   middle of a straight edge; inside is told by a ray's crossings with the face's edges), the
-   copy's origin where none is found (the origin alone, often on an edge or off the face, made
-   SolidCraft take the face beside it: 194 of 750 conflicted at 90° on 60 assemblies, 26 with
-   the point inside); for the axis of a
+   middle of an edge; inside is told by a ray's crossings with the face's edges, each followed
+   as it runs, and the point is 1 mm off every edge where the face has such a point, else as
+   far as is found, down to 0.01 mm: SolidCraft takes a spline wall half a millimetre away).
+   The copy's origin is given only where the stored solid has no planar face of that name on
+   the copy's plane or the name does not read; the proof decides, and most of these hold. For
+   the axis of a
    round face or a circle edge (`circle`) a point found in the part's stored solid
    (`constraints::pick_in_solid`: on the cylindrical wall a quarter of the way from its lower
    rim to the upper, not half way, which is a tie between the rims when the design is opened
-   (WORKING-NOTES "a pick half way between two rims"); on the
+   (WORKING-NOTES "a pick half way between two rims"); where an oblique cut, a slot or a
+   crossing hole took the wall away at that spot, a quarter up the longest piece of wall along
+   the axis that its edges leave (`constraints::on_wall_left`); on the
    circle, which must be a rim of a cylindrical face, as SolidCraft takes round edges only
    there; each such part file is read once more for it); for a tangent's round face a point on
    its cylindrical wall as for an axis; for an angle's direction copy (the copy has no place)
@@ -4394,11 +4503,16 @@ order are those of the walk above.
 from the top through the copies (`Written::variant_ids`, `variant_at`; `assembly_constraints::
 follow`). A joint's frames are in the component's coordinates, which are the part's: the
 changed solid is in the part's coordinates (proved, above), so the same frames hold. A
-constraint's pick is a point on the part's face: where the face is cut away there, SolidCraft
-takes the face around it (tested: a pick inside a pocket gives the same face as one beside
-it); where the face is gone whole, it takes another, finds that the constraint does not hold
-("off by"), and the constraint is left out by the existing rule (`assembly-constraint-refused`),
-never written to conflict (`tests/test_assembly_changed.py`).
+constraint's planar side is picked on the changed solid: its STEP text is read for the planar
+faces (`step_planes`: straight edges, circles and arcs; the names of the part's faces are not in
+it), and where the point found in the part's own solid is not inside a face on the same plane
+with the same outward normal, the nearest point found inside one takes its place. The part's
+point alone does not do: where the face is cut away there, SolidCraft takes the nearest face, a
+pocket's floor among them. Where the text gives no such face (the face is gone whole, or it has
+an edge of another kind) the part's point is asked; SolidCraft then takes another face, finds
+that the constraint does not hold, and the constraint is left out by the existing rule
+(`assembly-constraint-refused`), never written to conflict (`tests/test_assembly_changed.py`).
+A round side, and a direction (an angle's), keep the part's point.
 
 **The check before handing over** (`assembly_check`): a changed solid whose import feature
 SolidCraft refuses is set to `Err` ("SolidCraft does not import it (…)",

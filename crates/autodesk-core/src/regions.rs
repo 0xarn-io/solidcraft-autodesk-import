@@ -277,7 +277,7 @@ impl Piece {
         }
     }
 
-    fn distance(&self, p: V2) -> f64 {
+    pub fn distance(&self, p: V2) -> f64 {
         match *self {
             Piece::Line(..) => dist(self.at(self.along(p).clamp(0.0, 1.0)), p),
             Piece::Arc { c, r, .. } => {
@@ -485,7 +485,8 @@ fn inside(pieces: &[Piece], p: V2) -> bool {
     votes >= 3
 }
 
-fn loop_area(pieces: &[Piece]) -> f64 {
+/// The signed area a closed loop goes around, positive counter-clockwise.
+pub fn loop_area(pieces: &[Piece]) -> f64 {
     pieces.iter().map(Piece::area).sum()
 }
 
@@ -497,6 +498,13 @@ fn in_profile(loops: &[(f64, &Loop)], p: V2) -> bool {
         .filter(|(_, l)| inside(&l.pieces, p))
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .is_some_and(|(_, l)| l.outer)
+}
+
+/// Whether the disc about `at` with the radius `radius` lies outside the profile: its centre
+/// does, and no loop comes nearer to it than the radius (less `tol`).
+pub fn clear_of(loops: &[Loop], at: V2, radius: f64, tol: f64) -> bool {
+    let sized: Vec<(f64, &Loop)> = loops.iter().map(|l| (loop_area(&l.pieces).abs(), l)).collect();
+    !in_profile(&sized, at) && loops.iter().flat_map(|l| &l.pieces).all(|p| p.distance(at) >= radius - tol)
 }
 
 struct Edge {
@@ -515,6 +523,18 @@ pub fn picks(curves: &[Shape], loops: &[Loop]) -> Result<Vec<V2>, String> {
 /// no point keeps its distance from the curves, so that it is not known whether they belong
 /// to the profile.
 pub fn picks_and_slivers(curves: &[Shape], loops: &[Loop]) -> Result<(Vec<V2>, usize), String> {
+    walk(curves, loops, false)
+}
+
+/// As [`picks_and_slivers`], with a point in each strip too: a region of less area than the
+/// tolerance times the size that is wider than the curves' own inaccuracy, between two curves
+/// that miss each other by some micrometres. SolidCraft does not find every such region: it can
+/// take the point for one of the region beside it and refuse the feature.
+pub fn picks_with_strips(curves: &[Shape], loops: &[Loop]) -> Result<(Vec<V2>, usize), String> {
+    walk(curves, loops, true)
+}
+
+fn walk(curves: &[Shape], loops: &[Loop], strips: bool) -> Result<(Vec<V2>, usize), String> {
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
     for piece in loops.iter().flat_map(|l| &l.pieces) {
@@ -640,7 +660,7 @@ pub fn picks_and_slivers(curves: &[Shape], loops: &[Loop]) -> Result<(Vec<V2>, u
             let key = (w[0].1.min(w[1].1), w[0].1.max(w[1].1));
             let mid = part.at(0.5);
             let same = seen.entry(key).or_default();
-            if same.iter().any(|m| dist(*m, mid) <= 4.0 * tol) {
+            if same.iter().any(|m| dist(*m, mid) <= touch) {
                 continue;
             }
             same.push(mid);
@@ -730,7 +750,10 @@ pub fn picks_and_slivers(curves: &[Shape], loops: &[Loop]) -> Result<(Vec<V2>, u
         }
         // a ring that runs clockwise is the outside of what it encloses, not a region
         let area: f64 = ring.iter().map(|&h| half(h).area()).sum();
-        if area <= tol * size {
+        // of a strip the area says little: it is one when it is wider than the curves' own
+        // inaccuracy, a crossing of two pairs of lines that miss each other by a micrometre
+        let thin = area <= tol * size;
+        if thin && (!strips || area <= tol * ring.iter().map(|&h| half(h).length()).sum::<f64>()) {
             continue;
         }
         // candidates: half-way from a boundary piece to whatever lies opposite it
@@ -796,7 +819,7 @@ pub fn picks_and_slivers(curves: &[Shape], loops: &[Loop]) -> Result<(Vec<V2>, u
         if let (Some(true), Some((_, p))) = (within, best) {
             out.push(p);
         }
-        if within.is_none() {
+        if within.is_none() && !thin {
             slivers += 1;
         }
     }
@@ -824,6 +847,40 @@ mod tests {
         }
     }
 
+    /// A slot whose end arc starts on its side line a hair above the line's end and runs
+    /// beside it to that end, nearer than two curves are told apart: the two pieces between
+    /// the same two points bound nothing, the slot is one region
+    /// (`single chanel pipette holder (spring).f3d`, Sketch3 of the first component).
+    #[test]
+    fn an_arc_that_ends_along_a_line() {
+        let curves = [
+            Shape::Circle([4.876000000000003, 5.5], 2.375),
+            Shape::Segment([0.0, 0.0], [30.0, 0.0]),
+            Shape::Segment([30.0, 0.0], [30.0, 11.0]),
+            Shape::Segment([30.0, 11.0], [0.0, 11.0]),
+            Shape::Segment([0.0, 11.0], [0.0, 0.0]),
+            Shape::Segment([14.500000216066837, 11.0], [15.500000230967999, 11.0]),
+            Shape::Segment([15.500000230967999, 11.0], [15.500000230967999, 10.499999770894645]),
+            Shape::Segment([14.500000216066837, 10.49894261097004], [14.500000216066837, 11.0]),
+            Shape::Arc([14.999999664723873, 10.499999770894647], 0.5000005662441258, 3.139478334559273, 3.139478334559273 + 3.1437069726203246),
+        ];
+        let l = Loop {
+            pieces: vec![
+                Piece::Line([14.500000216066839, 11.0], [15.500000230968, 11.0]),
+                Piece::Line([15.500000230967999, 11.0], [15.500000230967999, 10.499999770894645]),
+                Piece::Arc { c: [14.999999664723873, 10.499999770894647], r: 0.5000005662441258, from: 6.283185307179598, sweep: -3.139478334559743 },
+                Piece::Line([14.500000216066837, 10.49894261097004], [14.500000216066837, 10.499999770894647]),
+                Piece::Line([14.500000216066837, 10.499999770894647], [14.500000216066837, 10.501056930819482]),
+                Piece::Line([14.500000216066837, 10.501056930819482], [14.500000216066837, 11.0]),
+            ],
+            outer: true,
+        };
+        let (picks, slivers) = picks_and_slivers(&curves, &[l]).unwrap();
+        assert_eq!(slivers, 0);
+        let [p] = picks[..] else { panic!("{picks:?}") };
+        assert!((p[0] - 15.0).abs() < 0.4 && (p[1] - 10.5).abs() < 0.4, "{p:?}");
+    }
+
     #[test]
     fn a_square_with_a_hole() {
         let mut curves = square(0.0, 0.0, 10.0, 10.0);
@@ -841,6 +898,16 @@ mod tests {
         let got = picks(&curves, &[ring(&hole, true)]).unwrap();
         assert_eq!(got.len(), 1);
         assert!(hypot(got[0][0] - 5.0, got[0][1] - 5.0) < 2.0);
+    }
+
+    #[test]
+    fn a_disc_is_clear_of_a_profile_in_its_hole_and_outside_it() {
+        let loops = [ring(&square(0.0, 0.0, 10.0, 10.0), true), ring(&square(4.0, 4.0, 6.0, 6.0), false)];
+        // in the hole, touching its sides; wider than it; in the material; outside
+        assert!(clear_of(&loops, [5.0, 5.0], 1.0, 1e-6));
+        assert!(!clear_of(&loops, [5.0, 5.0], 1.1, 1e-6));
+        assert!(!clear_of(&loops, [2.0, 2.0], 0.5, 1e-6));
+        assert!(clear_of(&loops, [12.0, 5.0], 1.0, 1e-6));
     }
 
     #[test]
@@ -896,6 +963,19 @@ mod tests {
         curves.push(Shape::Circle([5.0, 3.0], 3.0));
         let got = picks(&curves, &[ring(&curves[..4], true)]).unwrap();
         assert_eq!(got.len(), 2);
+    }
+
+    #[test]
+    fn a_strip_wider_than_the_tolerance_is_a_region_where_asked() {
+        // as in soldering jig v4.f3d, Extrude1: a line misses the profile's side by 1.5e-4 mm,
+        // and the strip between them has less area than the tolerance times the size
+        let mut curves = square(0.0, 0.0, 60.0, 2.0);
+        curves.push(Shape::Segment([1.5e-4, -2.0], [1.5e-4, 4.0]));
+        let profile = [ring(&curves[..4], true)];
+        assert_eq!(picks_and_slivers(&curves, &profile).unwrap().0.len(), 1);
+        let (got, slivers) = picks_with_strips(&curves, &profile).unwrap();
+        assert_eq!((got.len(), slivers), (2, 0));
+        assert!(got.iter().any(|p| p[0] < 1.5e-4) && got.iter().any(|p| p[0] > 1.5e-4), "{got:?}");
     }
 
     #[test]
