@@ -1,4 +1,4 @@
-# autodesk-import.zip: a build of the branch `merge-upstream`
+# autodesk-import.zip: a build of the branch `main`
 
 An unofficial build of the SolidCraft plugin from this fork, for trying the Fusion features of
 [patrickiel/solidcraft-autodesk-import#20](https://github.com/patrickiel/solidcraft-autodesk-import/issues/20)
