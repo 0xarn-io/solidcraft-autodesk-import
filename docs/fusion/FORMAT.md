@@ -2015,15 +2015,40 @@ to its parameter item (**null = a user parameter**, 4272); s16 **the expression*
   | `20` | perpendicular | two lines |
   | `40`, `80` | horizontal, vertical | one line, or two points |
   | `100` | tangent | two curves |
-  | `400` | symmetry | two points or curves, then the line |
+  | `400` | symmetry | two points, lines, circles or arcs, then the line; lines are symmetric as endless ones. A sketch's Mirror is one of these for each pair of points and of circles, last byte 01 |
   | `800` | equal | two lines, or two circles or arcs |
-  | `1000` | midpoint | a point and a line |
-  | `2000` | polygon | its corners, then its centre |
+  | `1000` | midpoint | a point and a line, an arc or a spline's handle |
+  | `2000` | polygon | its corners in order, then its centre; last byte 01 |
 
-  Other classes, not read: `D3BD153B` with `AFC07C10` (an offset of curves), `D3937028` (the
-  link of a projected curve), `8B369926` (a text's box), `73762C3B` (a spline's polygon). A
-  fillet of a sketch keeps the corner it took away as a point, held on both lines by two
-  coincidences.
+  Perpendicular also holds a line and a circle: the line runs through the centre. Concentric
+  also holds two ellipses, tangent a line and an ellipse. A fillet of a sketch keeps the corner
+  it took away as a point, held on both lines by two coincidences; a slot is plain lines and
+  arcs with these constraints. Other classes, each with the kind where `60403D47` has it:
+
+  | Class, version | Kind | Constraint | Holds |
+  |---|---|---|---|
+  | `24DB790E` 0 | `200` | smooth (curvature) | the spline, the line |
+  | `D3BD153B` 0 | `2000000000` | offset of curves | below |
+  | `73762C3B` 0 | `8000000000` | a spline's control polygon | its lines `F279874A` (each lists its end point, then its start), then the spline |
+  | `40800FB9` 5 | `20000000` | rectangular pattern | below |
+  | `8269E861` 3 | `10000000` | circular pattern | below |
+  | `8B369926` | | a text's box | the text, its four lines |
+
+  - **Offset** `D3BD153B`: the sketch, the kind, u32 count, then pairs: a source curve, the
+    curve made of it; `00`. The distance is a dimension `8C780195` of kind `1000000000` on the
+    first source; negative is the other side. An offset to two sides is two constraints and two
+    dimensions (the second `-d2`), in the same order. The centre of an arc an offset made is a
+    point with flag byte 7 (below).
+  - **Rectangular pattern** `40800FB9`: three flag bytes (the distances are 0 spacings or 1 the
+    whole extent, first direction to both sides, second to both sides); u32 count and the lines of
+    the directions; u64 0; for each direction u32 the count, a reference to the count's
+    parameter object `A085449A`, vec3 the direction, f64 the distance, its parameter item; the
+    sketch; the kind; u32 count and the curves: the sources, then those of each instance in
+    turn; `00`. (`rectext`, `rectsym`, `patshape`)
+  - **Circular pattern** `8269E861`: the angle's item, the count's `A085449A`, f64 the angle, u32
+    the count, 9 bytes 00, the sketch, the kind, the curves as above with the centre point last,
+    `00`. A whole turn is divided by the count, a part of one by the count less one.
+    (`circpart`)
 - **A sketch's dimensions** (stream 8): `8C780195` class version 3, `6EEAFDE5` 1, `8EDAC24D`
   0, `664AD49F` 0. A byte 129, 146, 153 and 153 bytes behind the last attribute is 01 for a
   driven dimension, 00 for one that drives. The text shown (`30.00 mm`, `fx: width`) and its
@@ -2038,13 +2063,23 @@ to its parameter item (**null = a user parameter**, 4272); s16 **the expression*
   | `10000`, `20000` | diameter, radius |
   | `400000`, `800000` | horizontal, vertical distance of two points |
   | `1000000`, `2000000` | an ellipse's major, minor radius |
-  | `8000000` | distance between two concentric circles |
+  | `8000000` | distance between two concentric circles; it ties their centres by itself (`study.f3d` `concentric`) |
+  | `200000000` | linear diameter: an axis line, then a line or point; twice the distance |
+  | `1000000000` | an offset's distance (above) |
+  | `4000000000` | distance to the tangent of a circle, class `A9E23439` version 0: a line, circle or point, then the circle; the near or the far side, which the value shows |
 
   An angle is the one from the first line to the second or to one of them reversed: the file's
-  places say which. Open: the distance of a tangent, the constraints of splines, streams other
-  than 8.
+  places say which. The driven byte of `A9E23439` stands 13 bytes in front of `0000803f 01` and
+  24 bytes 00. Open: streams other than 8.
+- **An ellipse's parts.** Its two axis lines `58751243` are named by the record of the ellipse,
+  held by four coincidences of their ends with it; horizontal and vertical name an axis line.
+- **Curves with a shape of Fusion's own.** A spline through points `D82E012F` is stored as
+  Fusion's own curve of degree 5 (20 control points for 4 points): SolidCraft's through the same
+  points is another one (an area with it 8620.51 for 8648.87). A conic's rho is a parameter
+  without a unit.
 - **What holds a point or a curve besides.** The 8 bytes of a point `C2CEDAE7` (class version
-  11): all 0 for a free one; byte 3 is 1 when the user fixed it, byte 7 when it is projected;
+  11): all 0 for a free one; byte 3 is 1 when the user fixed it, byte 6 when it is projected
+  (`onface.f3d`), byte 7 when it is the centre of an arc an offset made (`slotoff.f3d`), which is free;
   the sketch's origin has `00 00 00 01 01 01 00 00`. Of the 12 bytes behind a line's or
   circle's references byte 2 is 1 when the user fixed it, byte 4 when it is projected (byte 7:
   construction, above).

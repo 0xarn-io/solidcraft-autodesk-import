@@ -1242,6 +1242,9 @@ impl Decided {
     }
 }
 
+/// How many times a history is asked again with the sketches fixed that SolidCraft refused.
+const REFUSED_SKETCHES: usize = 4;
+
 /// Decides for one component whether it holds `candidate.history`: when that was read, all
 /// its stored bodies are in the design and measured, and the history alone, opened by
 /// `host`, gives exactly those bodies, or exactly those that the timeline did not join into
@@ -1259,13 +1262,25 @@ impl Decided {
 /// ([`History::pieces_renamed`]).
 ///
 /// Before all that, a history whose sketches follow their dimensions
-/// ([`History::with_dimensions`]) is asked so: kept when it gives the stored solids, else the
-/// same history with these sketches fixed is what is decided on.
+/// ([`History::with_dimensions`]) is asked so: kept when it gives the stored solids. Where
+/// SolidCraft's refusal speaks of some of these sketches, it is asked again with those fixed,
+/// at most [`REFUSED_SKETCHES`] times. Else the same history with all of them fixed is what is
+/// decided on.
 fn decide(candidate: import::Candidate, host: &mut Option<&mut dyn Host>, keep: bool) -> Decided {
-    if let Some(sized) = candidate.history.as_ref().ok().and_then(History::with_dimensions).filter(|_| host.is_some()) {
+    let mut but = BTreeSet::new();
+    for _ in 0..=REFUSED_SKETCHES {
+        let sized = candidate.history.as_ref().ok().and_then(|h| h.with_dimensions_but(&but)).filter(|_| host.is_some());
+        let Some(sized) = sized else { break };
         let first = decide_as_read(import::Candidate { history: Ok(sized), ..candidate.clone() }, host, false);
         if first.about["outcome"] == "history" {
             return first;
+        }
+        let why = first.about["message"].as_str().filter(|_| first.about["reason"] == "history-rebuild");
+        let blamed = why.zip(candidate.history.as_ref().ok()).map(|(why, h)| h.blamed(why)).unwrap_or_default();
+        let before = but.len();
+        but.extend(blamed);
+        if but.len() == before {
+            break;
         }
     }
     let drawn = candidate.history.as_ref().ok().and_then(History::with_picked_faces);
@@ -3236,7 +3251,7 @@ mod tests {
         sized["constraints"] = json!([{ "type": "diameter", "c": 0, "value": 2.0, "id": "k1", "param": "d1" }]);
         let mut params = h.params.clone();
         params.push(json!({ "name": "d1", "expr": "2 mm", "unit": "mm" }));
-        let with = crate::history::Dimensions { sketches: vec![(name.clone(), sketch.clone(), sized)], params, users: h.users.clone(), losses: Vec::new() };
+        let with = crate::history::Dimensions { sketches: vec![(name.clone(), sketch.clone(), sized, Default::default())], params, users: h.users.clone(), losses: Vec::new() };
         h.dimensioned = Some(Box::new(with));
         for keep in [false, true] {
             for (volume, asked, names) in [(8.0, 1, vec!["d2", "d1"]), (9.0, 2, vec!["d2"])] {
@@ -3245,6 +3260,39 @@ mod tests {
                 let given: Vec<String> = got.history.unwrap().params.iter().map(|p| p["name"].as_str().unwrap().to_string()).collect();
                 assert_eq!((got.about["outcome"].clone(), got.about["reason"].clone(), host.asked, given), (json!("history"), Value::Null, asked, names.iter().map(|n| n.to_string()).collect()));
             }
+        }
+        // one of two sketches refused, by its name or by its feature's: the other still follows
+        /// Refuses a design whose second sketch has a dimension, in the words `why`.
+        struct Refuses(&'static str);
+        impl Host for Refuses {
+            fn look(&mut self, design: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>) -> Result<Value, String> {
+                let mut bytes = Vec::new();
+                design(&mut bytes).map_err(|e| e.to_string())?;
+                let design: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                let second = design["features"].as_array().unwrap().iter().filter(|f| f["type"] == "sketch").nth(1).unwrap();
+                match second["sketch"]["constraints"].as_array().unwrap().is_empty() {
+                    true => Ok(json!({ "timeline": [], "parameters": [{ "name": "d2", "value": 2.0 }], "bodies": [built(8.0, [1.0; 3])] })),
+                    false => Err(self.0.into()),
+                }
+            }
+        }
+        for why in ["Sketch12: its constraints conflict", "Extrude2: unknown profile"] {
+            let mut two = h.clone();
+            two.features.push(two.features[0].clone());
+            two.features.push(two.features[1].clone());
+            let Feature::Sketch { name, .. } = &mut two.features[2] else { unreachable!() };
+            *name = "Sketch12".into();
+            let Feature::Extrude { name, sketch, .. } = &mut two.features[3] else { unreachable!() };
+            (*name, *sketch) = ("Extrude2".into(), 2);
+            let with = two.dimensioned.as_mut().unwrap();
+            let mut second = with.sketches[0].clone();
+            second.0 = "Sketch12".into();
+            second.2["constraints"][0]["param"] = json!("d3");
+            with.sketches.push(second);
+            with.params.push(json!({ "name": "d3", "expr": "2 mm", "unit": "mm" }));
+            let got = decide(candidate(1, "Part", Ok(two)), &mut Some(&mut Refuses(why) as &mut dyn Host), true).history.unwrap();
+            assert_eq!(got.params.iter().map(|p| p["name"].as_str().unwrap()).collect::<Vec<_>>(), ["d2", "d1"], "{why}");
+            assert!(got.losses.iter().any(|l| l.code == "sketch-refused" && l.count == 1), "{why}");
         }
         // another component's parameter of that name: the dimension follows its own
         let mut other = h.with_dimensions().unwrap();

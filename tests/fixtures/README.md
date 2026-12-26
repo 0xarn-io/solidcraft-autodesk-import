@@ -24,5 +24,11 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/dimensions/bracket.f3d` | an angle, a sketch fillet, a hole in a sketch with projected edges |
 | `fusion/dimensions/step.f3d`, `trapezoid.f3d` | a turned stepped profile; symmetry about a construction line |
 | `fusion/dimensions/link2.f3d` | an arc that stands on the origin and is not held there |
-| `fusion/dimensions/nut.f3d` | a hexagon (not read) with a bore that follows its diameter |
+| `fusion/dimensions/nut.f3d`, `hexnut.f3d` | a hexagon of the polygon tool, alone and sized, with a bore |
+| `fusion/dimensions/symcurves.f3d`, `lindia.f3d`, `equalell.f3d` | symmetry of lines and circles; linear diameters; two ellipses and a tangent |
+| `fusion/dimensions/tandist.f3d`, `cirfar.f3d`, `drivenkinds.f3d` | distances to a circle's near and far tangent; each kind of driven dimension |
+| `fusion/dimensions/framein.f3d`, `slotoff.f3d` | an offset inwards of a rectangle; one of a slot |
+| `fusion/dimensions/rectext.f3d`, `rectsym.f3d`, `patshape.f3d`, `circpart.f3d` | patterns: over an extent, to both sides, of a shape, over a part of a turn |
+| `fusion/dimensions/cvspline.f3d`, `fitspline.f3d` | a spline by control points; one through points (held fixed) |
+| `fusion/dimensions/onface.f3d`, `untied.f3d` | a sketch on a face with projected edges (held fixed); points at one place that nothing ties |
 | `fusion/Plant Platform.f3d` | an extrude of two bodies, a join that makes them one, a cut, a chamfer, a circular pattern and a Combine of its copies |

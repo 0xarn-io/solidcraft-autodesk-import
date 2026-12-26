@@ -508,6 +508,8 @@ pub fn clear_of(loops: &[Loop], at: V2, radius: f64, tol: f64) -> bool {
 }
 
 struct Edge {
+    /// The curve it is a piece of.
+    curve: usize,
     piece: Piece,
     from: usize,
     to: usize,
@@ -523,7 +525,7 @@ pub fn picks(curves: &[Shape], loops: &[Loop]) -> Result<Vec<V2>, String> {
 /// no point keeps its distance from the curves, so that it is not known whether they belong
 /// to the profile.
 pub fn picks_and_slivers(curves: &[Shape], loops: &[Loop]) -> Result<(Vec<V2>, usize), String> {
-    walk(curves, loops, false)
+    walk(curves, loops, false).map(points_of)
 }
 
 /// As [`picks_and_slivers`], with a point in each strip too: a region of less area than the
@@ -531,10 +533,52 @@ pub fn picks_and_slivers(curves: &[Shape], loops: &[Loop]) -> Result<(Vec<V2>, u
 /// that miss each other by some micrometres. SolidCraft does not find every such region: it can
 /// take the point for one of the region beside it and refuse the feature.
 pub fn picks_with_strips(curves: &[Shape], loops: &[Loop]) -> Result<(Vec<V2>, usize), String> {
-    walk(curves, loops, true)
+    walk(curves, loops, true).map(points_of)
 }
 
-fn walk(curves: &[Shape], loops: &[Loop], strips: bool) -> Result<(Vec<V2>, usize), String> {
+/// A region the curves of a sketch cut out of its plane.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Region {
+    /// A point inside it.
+    pub at: V2,
+    /// The curves its outline runs along, each once, in order.
+    pub curves: Vec<usize>,
+    /// The outline without the holes.
+    pub outline: Vec<Piece>,
+}
+
+impl Region {
+    pub fn area(&self) -> f64 {
+        loop_area(&self.outline).abs()
+    }
+}
+
+/// Every region of the curves, none left out; `Err` when one is too thin to be told.
+pub fn regions(curves: &[Shape]) -> Result<Vec<Region>, String> {
+    let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for c in curves.iter().map(|c| Piece::of(c).bounds()) {
+        b = [b[0].min(c[0]), b[1].min(c[1]), b[2].max(c[2]), b[3].max(c[3])];
+    }
+    let m = 0.05 * hypot(b[2] - b[0], b[3] - b[1]);
+    let corners = [[b[0] - m, b[1] - m], [b[2] + m, b[1] - m], [b[2] + m, b[3] + m], [b[0] - m, b[3] + m]];
+    let all = Loop { pieces: (0..4).map(|k| Piece::Line(corners[k], corners[(k + 1) % 4])).collect(), outer: true };
+    match walk(curves, &[all], false)? {
+        (found, 0) => Ok(found),
+        _ => Err("a region of the sketch is too thin".into()),
+    }
+}
+
+/// The region a point lies in, the innermost one around it.
+pub fn region_at(regions: &[Region], p: V2) -> Option<usize> {
+    let around = (0..regions.len()).filter(|&k| inside(&regions[k].outline, p));
+    around.min_by(|&a, &b| regions[a].area().total_cmp(&regions[b].area()))
+}
+
+fn points_of((found, slivers): (Vec<Region>, usize)) -> (Vec<V2>, usize) {
+    (found.into_iter().map(|r| r.at).collect(), slivers)
+}
+
+fn walk(curves: &[Shape], loops: &[Loop], strips: bool) -> Result<(Vec<Region>, usize), String> {
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
     for piece in loops.iter().flat_map(|l| &l.pieces) {
@@ -557,11 +601,12 @@ fn walk(curves: &[Shape], loops: &[Loop], strips: bool) -> Result<(Vec<V2>, usiz
         let b = p.bounds();
         (0..2).all(|i| b[i + 2] >= lo[i] - touch && b[i] <= hi[i] + touch)
     };
-    let prims: Vec<Piece> = curves
+    let (which, prims): (Vec<usize>, Vec<Piece>) = curves
         .iter()
         .map(Piece::of)
-        .filter(|p| p.length() > tol && reach(p))
-        .collect();
+        .enumerate()
+        .filter(|(_, p)| p.length() > tol && reach(p))
+        .unzip();
 
     // where each curve is cut: its ends, the ends of others on it, and where it meets others
     let mut vertices: Vec<V2> = Vec::new();
@@ -665,6 +710,7 @@ fn walk(curves: &[Shape], loops: &[Loop], strips: bool) -> Result<(Vec<V2>, usiz
             }
             same.push(mid);
             edges.push(Edge {
+                curve: which[i],
                 piece: part,
                 from: w[0].1,
                 to: w[1].1,
@@ -817,7 +863,10 @@ fn walk(curves: &[Shape], loops: &[Loop], strips: bool) -> Result<(Vec<V2>, usiz
             }
         }
         if let (Some(true), Some((_, p))) = (within, best) {
-            out.push(p);
+            let mut along: Vec<usize> = ring.iter().map(|&h| edges[h / 2].curve).collect();
+            along.sort_unstable();
+            along.dedup();
+            out.push(Region { at: p, curves: along, outline: ring.iter().map(|&h| half(h)).collect() });
         }
         if within.is_none() && !thin {
             slivers += 1;
@@ -879,6 +928,21 @@ mod tests {
         assert_eq!(slivers, 0);
         let [p] = picks[..] else { panic!("{picks:?}") };
         assert!((p[0] - 15.0).abs() < 0.4 && (p[1] - 10.5).abs() < 0.4, "{p:?}");
+    }
+
+    #[test]
+    fn the_regions_with_their_outlines() {
+        let mut curves = square(0.0, 0.0, 10.0, 10.0);
+        curves.push(Shape::Circle([5.0, 5.0], 2.0));
+        curves.push(Shape::Segment([5.0, 5.0], [5.0, 20.0]));
+        let got = regions(&curves).unwrap();
+        // the plate, with the line's piece on both sides of it, and the disc
+        assert_eq!(got.len(), 2);
+        let plate = region_at(&got, [1.0, 1.0]).unwrap();
+        let disc = region_at(&got, [4.0, 5.0]).unwrap();
+        assert_ne!(plate, disc);
+        assert!(got[disc].curves.contains(&4) && !got[disc].curves.contains(&0));
+        assert_eq!(region_at(&got, [11.0, 1.0]), None);
     }
 
     #[test]

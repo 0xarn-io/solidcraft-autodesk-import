@@ -2644,7 +2644,7 @@ parallel to the sketch ("The face an extrude starts from or goes to"), the taper
 not build ("What is written", "Taper angles"), a revolve
 to an object or with a setting not proved, a profile of faces with a sketch text or single sketch curves, of faces in several planes or of a
 face the design keeps no copy of alone or more copies of than faces picked (`profile-faces`), the sketch constraints and
-dimensions that "Dimensions and constraints of a sketch" does not name, splines, ellipses and points of class version 10, the forms of "More forms of fillets and chamfers" below, a Move of faces, sketch objects or components, of a body another kind made or
+dimensions that "Dimensions and constraints of a sketch" does not name, points of class version 10, the forms of "More forms of fillets and chamfers" below, a Move of faces, sketch objects or components, of a body another kind made or
 without a stored motion, a Split by a body that is no flat sheet, a curved face, curves that do not join or curves and planes together, a Mirror of patterns or of a feature kind not named above, a rectangular
 pattern of an imported body's faces or with directions that are not proved, a
 circular pattern of three instances or more over a part of a turn or of a feature kind not named above,
@@ -2660,38 +2660,59 @@ doc when its first rule is written.
 #### Dimensions and constraints of a sketch
 
 `history::dimensions` (FORMAT.md "A sketch's constraints", "A sketch's dimensions"; stream 8,
-up to 1000 curves, a sketch written as one). A sketch is written **whole** or fixed:
+up to 1000 curves, a sketch written as one). The points the file leaves free are free, and
+SolidCraft gets each constraint and each dimension with its parameter, when the file's places
+hold it (1e-4 mm, 1e-6 rad). Points at one place are one point only when something in the file
+ties them (a coincidence, concentric circles, the distance of two concentric circles); else they
+are two. Not written, because the tables say it already: a coincidence of two points,
+concentric circles, whatever holds between things that are all fixed.
 
-- **Whole**: every constraint and dimension the sketch lists is read, the file's places hold
-  each (1e-4 mm, 1e-6 rad), and points that are one in the tables are tied in the file too, by
-  a coincidence or concentric circles, or are fixed or projected. Then the points the file
-  leaves free are free, and SolidCraft gets each constraint and each driving dimension with its
-  parameter. Not written, because the tables say it already: a coincidence of two points,
-  concentric circles, whatever holds between things that are all fixed. A driven dimension
-  holds nothing and is not written.
-- **Else** the points stay fixed (`sketch-fixed`), and only the diameters and radii of whole
-  circles, with the equalities between them, follow their dimensions: a bore in a polygon.
+**What is not read holds what it names.** The curves and points a relation not read hangs on
+are fixed, the rest of the sketch follows (loss `sketch-partly-fixed`, which names the kinds):
+
+- a spline through its points, a conic: SolidCraft's are other curves (FORMAT.md);
+- an edge taken from a body: SolidCraft follows such an edge only by its own name for it
+  (`edge_name`, `F1:+x|F1:+z`), a link by place alone loads and does not move. Not written yet.
+
+A sketch of another stream, or one this cannot read at all, stays fixed whole (`sketch-fixed`).
 
 | Fusion | SolidCraft |
 |---|---|
 | coincident with a curve | `point_on_curve` |
 | horizontal, vertical | `horizontal`, `vertical`; of two points `horizontal_points`, `vertical_points` |
 | parallel, perpendicular, collinear, tangent, equal, midpoint | the same |
-| symmetry of two points | `symmetric`; of two curves: not written |
+| symmetry | `symmetric`; of lines `symmetric_lines`; of circles `symmetric` of the centres and `equal` |
+| polygon | `equal` sides, its corners `point_on_curve` of a construction circle |
+| offset | an entry of `offsets` and `offset_distance` (`reverse` for the other side) |
+| pattern | an entry of `patterns` with count, spacing or `count_extent`, angle and their expressions; `pattern_point`, `pattern_radius`, `pattern_spacing` |
+| control-point spline | `spline` with free control points |
+| ellipse | `ellipse` with its axis lines |
 | horizontal, vertical, aligned distance | `distance_x`, `distance_y`, `distance` |
 | distance to a line, or of two parallel lines | `point_line_distance`, from the start of the first line |
+| linear diameter | `linear_diameter` |
+| between concentric circles | `circle_circle_distance`, `circles` `nested` |
+| to a circle's tangent | `line_circle_distance`, `point_circle_distance` (`far`), `circle_circle_distance` (`apart`, `overall`, `far_a`, `far_b`) |
 | angle | `angle` in radians, counter-clockwise from `a` to `b`, or to `b` reversed with `flip` |
 | diameter, radius | `diameter`, `radius` |
+| a driven dimension | the same with `driven`, no parameter |
 
-Not read, so the sketch stays fixed: polygons, offsets of curves, ellipses and splines, the
-distance between concentric circles, links to projected curves.
+**A profile is named by the curves around it** (`curves`, one loop a region) in a sketch that
+follows its dimensions: a profile named by points loses its region when the sketch moves away
+from the point. It keeps its points when two regions have the same loop. Construction curves of
+the file are marked so when that changes no profile and nothing else uses the sketch.
 
 **The check decides** (`selfcheck::decide`): the history with these sketches
-(`History::with_dimensions`) is asked first and kept when it gives the stored solids; else the
-same history with every sketch fixed is what is decided on, as if no dimension had been read.
-Without a host nothing is asked and the sketches are fixed. That a sketch then moves as in
-Fusion is measured on `tests/fixtures/fusion/dimensions/`: 22 changes of a dimension
-(`plate`, `bracket`, `step`, `trapezoid`) give Fusion's volume to 1e-4 mm³.
+(`History::with_dimensions`) is asked first and kept when it gives the stored solids. When
+SolidCraft refuses it and names a sketch, or a feature made of one, those sketches are fixed (loss
+`sketch-refused`) and the rest is asked again, up to 4 times. Else the same history with every
+sketch fixed is what is decided on, as if no dimension had been read. Without a host nothing is
+asked and the sketches are fixed.
+
+That a sketch then moves as in Fusion is measured, by command line and by plugin alike: 45 plain
+sketches, 250 changes of one parameter, volume and centre as Fusion gives them for 209. The other 41
+are changes of curves held as above, of sketches the file leaves with open degrees of freedom
+(each program moves those its own way) or of holes moved onto the plate's rim. **Trap:** after a change of a pattern's
+count Fusion does not come back to the same state; change one parameter of a fresh design each.
 
 #### A fillet or chamfer asked for another way
 

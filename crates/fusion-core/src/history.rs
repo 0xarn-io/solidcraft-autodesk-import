@@ -1194,7 +1194,7 @@ pub struct History {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Dimensions {
     /// By the feature's name: the sketch with its points fixed, and with its dimensions.
-    pub sketches: Vec<(String, Value, Value)>,
+    pub sketches: Vec<(String, Value, Value, dimensions::Followed)>,
     pub params: Vec<Value>,
     pub users: Vec<String>,
     pub losses: Vec<Loss>,
@@ -1287,18 +1287,76 @@ impl History {
     /// The history with the sketches that follow their dimensions; none: it has none.
     /// Its other sketches hold their curves fixed all the same.
     pub fn with_dimensions(&self) -> Option<History> {
+        self.with_dimensions_but(&BTreeSet::new())
+    }
+
+    /// [`History::with_dimensions`] with the sketches named in `but` fixed.
+    pub fn with_dimensions_but(&self, but: &BTreeSet<String>) -> Option<History> {
         let mut out = self.clone();
-        let with = *out.dimensioned.take()?;
-        for (name, plain, sized) in with.sketches {
-            for f in &mut out.features {
+        let mut with = *out.dimensioned.take()?;
+        let all = with.sketches.len();
+        with.sketches.retain(|s| !but.contains(&s.0));
+        if with.sketches.is_empty() {
+            return None;
+        }
+        let refused = all - with.sketches.len();
+        if refused > 0 {
+            let message = "the constraints and dimensions of these sketches do not give the stored solids in SolidCraft: each holds its curves fixed where the file has them";
+            with.losses.push(Loss { code: "sketch-refused", count: refused, message: message.into() });
+            // nothing follows the parameters of theirs any more
+            let mut named: BTreeSet<String> = self.params.iter().filter_map(|p| p["name"].as_str()).map(str::to_string).collect();
+            for (_, _, sized, _) in &mut with.sketches {
+                named.extend(sized["constraints"].as_array().into_iter().flatten().filter_map(|k| k["param"].as_str()).map(str::to_string));
+                dimensions::pattern_expressions(sized, &mut |text| {
+                    named.extend(words(text).into_iter().map(str::to_string));
+                    text.to_string()
+                });
+            }
+            for p in with.params.iter().rev() {
+                if p["name"].as_str().is_some_and(|n| named.contains(n)) {
+                    named.extend(words(p["expr"].as_str().unwrap_or_default()).into_iter().map(str::to_string));
+                }
+            }
+            with.params.retain(|p| p["name"].as_str().is_some_and(|n| named.contains(n)));
+            with.users.retain(|n| named.contains(n));
+        }
+        // ids no other number of the features is
+        let first = 1 << 40;
+        let written = self.written(first, 0);
+        for (name, plain, sized, regions) in with.sketches {
+            for (k, f) in out.features.iter_mut().enumerate() {
                 match f {
-                    Feature::Sketch { name: n, sketch, .. } if *n == name && *sketch == plain => *sketch = sized.clone(),
+                    Feature::Sketch { name: n, sketch, .. } if *n == name && *sketch == plain => {
+                        *sketch = sized.clone();
+                        let (picks, alone) = dimensions::uses(&written, first + k as u64);
+                        regions.follow(sketch, &picks, alone);
+                    }
                     _ => {}
                 }
             }
         }
         (out.params, out.users, out.losses) = (with.params, with.users, with.losses);
         Some(out)
+    }
+
+    /// The sketches that follow their dimensions which SolidCraft's refusal `why` speaks of: one
+    /// it names, or the ones the feature it names is made of.
+    pub fn blamed(&self, why: &str) -> BTreeSet<String> {
+        let sized: Vec<&String> = self.dimensioned.iter().flat_map(|d| &d.sketches).map(|s| &s.0).collect();
+        let says = |name: &str| {
+            let around = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+            why.match_indices(name).any(|(at, _)| around(why[..at].chars().next_back()) && around(why[at + name.len()..].chars().next()))
+        };
+        let named: BTreeSet<String> = sized.iter().filter(|n| says(n)).map(|n| n.to_string()).collect();
+        if !named.is_empty() {
+            return named;
+        }
+        let first = 1 << 40;
+        let written = self.written(first, 0);
+        let made: Vec<&Value> = written.iter().filter(|f| f["name"].as_str().is_some_and(says)).collect();
+        let of = |k: &usize| made.iter().any(|f| !dimensions::uses(std::slice::from_ref(f), first + *k as u64).0.is_empty());
+        let places = (0..self.features.len()).filter(of);
+        places.filter_map(|k| written[k]["name"].as_str()).filter(|n| sized.iter().any(|s| s == n)).map(str::to_string).collect()
     }
 
     /// The history with the outlines [`History::outlined`] drawn, in place of the links to the
@@ -1772,6 +1830,7 @@ impl History {
                             k["param"] = json!(text);
                         }
                     }
+                    dimensions::pattern_expressions(sketch, &mut |text| swapped(text));
                 }
                 Feature::Fillet { radius, .. } => *radius = swapped(radius),
                 Feature::Chamfer { distance, second, .. } => {
@@ -2408,6 +2467,7 @@ impl History {
                 }),
             });
         }
+        dimensions::write_profiles(&mut out, first);
         if self.turns.is_empty() {
             return out;
         }
@@ -17616,7 +17676,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     lose("parameters-of-sketches", own.saturating_sub(features + move_parameters + zero_offsets + sweep_parameters), "the parameters of sketch dimensions and the taper angles of 0 degrees are not imported: nothing in the design would follow them");
     lose("parameters-unread", unread_parameters, "parameter objects of a layout that is not read");
     lose("sketch-curves-without-length", degenerate, "sketch curves without a length are left out");
-    lose("sketch-helper-lines", helpers, "the handles and control polygons of splines, the axis lines of ellipses and the boxes of texts are left out: they shape a curve or a text and are no geometry of the sketch");
+    lose("sketch-helper-lines", helpers, "the handles and control polygons of splines, the axis lines of ellipses (but where the sketch follows its dimensions) and the boxes of texts are left out: they shape a curve or a text and are no geometry of the sketch");
     lose("sketch-texts", texts, "the texts of sketches are not imported as texts");
     let faces = drawn_outlines(faces_drawn, "the face is another component's, or a hole touches its outer edge at a corner, where SolidCraft loses the holes of a face it takes the outline of");
     lose(faces.code, faces.count, &faces.message);
@@ -17627,7 +17687,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     let tilted = tilted.saturating_sub(rails_drawn.iter().filter(|id| matches!(curve(design, **id), Err(Unread::Tilted))).count());
     lose("sketch-curves-off-plane", tilted, "sketch curves that run in no plane parallel to their sketch's are left out; no profile names one");
     lose("sketch-heights", raised, "sketch curves above or below their sketch's plane stand in a sketch of their own, on the parallel plane at their height");
-    lose("sketch-conics", conics, "a conic is drawn as the same curve, a spline with weights: SolidCraft's sketch has no conic");
+    lose("sketch-conics", conics, "a conic is drawn as the same curve, a spline with weights, and no longer follows its corner and its rho");
     lose("sketch-ellipse-pieces", elliptic, "a piece of an ellipse is drawn as the same curve, a spline: SolidCraft's sketch has no ellipse with ends");
     for (n, (group, code)) in NEUTRAL.iter().enumerate().filter(|(n, _)| neutral[*n] > 0) {
         let kind = KINDS.iter().find(|k| k.0 == *group).map_or(*group, |k| k.1);
@@ -17653,14 +17713,23 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         let (users, wanted) = sized_wanted;
         let mut losses: Vec<Loss> = out.losses.iter().filter(|l| !PARAMETER_LOSSES.contains(&l.code)).cloned().collect();
         let (params, values) = parameters(&wanted, &mut losses);
-        let whole = sized_sketches.iter().filter(|s| s.2.whole).count();
-        for (code, less) in [("sketch-fixed", whole), ("parameters-of-sketches", sizes.len())] {
+        // a sketch whose relations are not all read holds what those name
+        let partly: Vec<&dimensions::Dimensioned> = sized_sketches.iter().map(|s| &s.2).filter(|s| !s.unread.is_empty()).collect();
+        if !partly.is_empty() {
+            let kinds: BTreeSet<&str> = partly.iter().flat_map(|s| s.unread.iter().copied()).collect();
+            let message = format!("these sketches follow their dimensions and constraints but for what hangs on {}: those curves are fixed where the file has them", kinds.into_iter().collect::<Vec<_>>().join(", "));
+            losses.push(Loss { code: "sketch-partly-fixed", count: partly.len(), message });
+        }
+        for (code, less) in [("sketch-fixed", sized_sketches.len()), ("parameters-of-sketches", sizes.len())] {
             for l in losses.iter_mut().filter(|l| l.code == code) {
                 l.count = l.count.saturating_sub(less);
             }
         }
         losses.retain(|l| l.count > 0);
         let written: BTreeSet<&str> = values.iter().map(|v| v.0.as_str()).collect();
+        let by_value = |name: &str| by_item.values().find(|p| p.name == name).map_or(String::new(), |p| {
+            value_of(p).0
+        });
         let sketches = sized_sketches.into_iter().map(|(name, plain, mut sized)| {
             // a dimension whose parameter is not kept has its value alone
             for k in sized.sketch["constraints"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
@@ -17668,7 +17737,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     k.remove("param");
                 }
             }
-            (name, plain, sized.sketch)
+            dimensions::pattern_expressions(&mut sized.sketch, &mut |name| if written.contains(name) { name.to_string() } else { by_value(name) });
+            (name, plain, sized.sketch, sized.regions)
         });
         out.dimensioned = Some(Box::new(Dimensions { sketches: sketches.collect(), params, users, losses }));
     }

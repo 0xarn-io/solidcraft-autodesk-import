@@ -19,6 +19,10 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   **no error and no warning**. The script puts the sketch on that plane too and reports
   `sketch-face` (MAPPING "What SolidCraft refuses"): count those losses to see how often the pick
   rule misses.
+- A profile by points is found again where the points are: a sketch that moves away from one
+  loses it. `{"type": "curves", "loops": [["l1", "l2", ...]]}` names the region whose outer loop is
+  exactly these curves, islands are holes, and follows every change (0.73.0).
+- `sketch.solve` after `sketch.edit {sketch}` gives a sketch's open degrees of freedom (`dof`).
 - `sketch.project {axis}` gives a stub from −100 to 100 mm; it does not close a profile region.
 - A second projection of the same edge in one sketch is refused; make it once and reuse the id.
 - `sketch.project` with an edge point takes the nearest edge the body has at that moment; a point
