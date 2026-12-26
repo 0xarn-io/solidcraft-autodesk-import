@@ -37,6 +37,26 @@ impl selfcheck::Host for Evaluate {
     fn cancelled(&mut self) -> bool {
         control::cancelled()
     }
+
+    fn edges(
+        &mut self,
+        design: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
+        at: &[usize],
+    ) -> Result<Vec<Value>, String> {
+        evaluate::reset();
+        let mut pieces = Pieces::new(|piece| evaluate::stage(piece).map_err(|e| format!("{e:?}")));
+        design(&mut pieces).map_err(|e| e.to_string())?;
+        pieces.end()?;
+        let mut out = Vec::with_capacity(at.len());
+        for position in at {
+            run("timeline.roll_to", &json!({ "position": position }).to_string())?;
+            let names = run("document.inspect", r#"{"bodies":"names","timeline":false,"sketches":false}"#)?;
+            let bodies = names["bodies"].as_array().into_iter().flatten();
+            // a body whose edges are more than one reply holds gives none
+            out.push(bodies.filter_map(|b| run("model.edges", &json!({ "body": b }).to_string()).ok()).collect());
+        }
+        Ok(out)
+    }
 }
 
 /// Imports the Fusion file `file` (the file SolidCraft opened): the design goes to the

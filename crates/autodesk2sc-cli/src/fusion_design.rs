@@ -65,15 +65,12 @@ struct CliHost<'a> {
 /// The file the bodies' design is staged in.
 const STAGED: &str = "bodies.check.json";
 
-/// The features and the bodies of the design `input` in `folder`, as the plugin asks them.
-fn look_once(folder: &Path, input: &str) -> (Value, bool) {
+/// What SolidCraft replies to each of the commands `commands` on the design `input` in `folder`
+/// (`Err`: what it says instead), and whether it ran to its end.
+fn replies(folder: &Path, input: &str, commands: &Value) -> (Result<Vec<Value>, Value>, bool) {
     let (script, out) = (format!("{input}.look.json"), format!("{input}.look.out.json"));
-    let commands = json!([
-        { "command": "document.inspect", "params": { "bodies": false, "sketches": false } },
-        { "command": "inspect.measure", "params": {} },
-    ]);
     if let Err(e) = std::fs::write(folder.join(&script), commands.to_string()) {
-        return (json!({ "error": format!("{script}: {e}") }), false);
+        return (Err(json!({ "error": format!("{script}: {e}") })), false);
     }
     let _ = std::fs::remove_file(folder.join(&out));
     let run = crate::output(Command::new(crate::CLI).current_dir(folder).args([
@@ -93,18 +90,56 @@ fn look_once(folder: &Path, input: &str) -> (Value, bool) {
     let _ = std::fs::remove_file(folder.join(&out));
     let run = match run {
         Ok(run) => run,
-        Err(e) => return (json!({ "error": format!("{}: {e}", crate::CLI) }), false),
+        Err(e) => return (Err(json!({ "error": format!("{}: {e}", crate::CLI) })), false),
     };
     let ran = run.status.code().is_some();
     match replies {
-        Some(Value::Array(mut r)) if r.len() == 2 && r[0].get("timeline").is_some() => {
+        Some(Value::Array(r)) if Some(r.len()) == commands.as_array().map(Vec::len) => (Ok(r), ran),
+        _ => (Err(json!({ "error": crate::failure(&run.stderr, &run.stdout) })), ran),
+    }
+}
+
+/// The features and the bodies of the design `input` in `folder`, as the plugin asks them.
+fn look_once(folder: &Path, input: &str) -> (Value, bool) {
+    let commands = json!([
+        { "command": "document.inspect", "params": { "bodies": false, "sketches": false } },
+        { "command": "inspect.measure", "params": {} },
+    ]);
+    match replies(folder, input, &commands) {
+        (Ok(mut r), ran) if r[0].get("timeline").is_some() => {
             selfcheck::all_words(&mut r[0]);
             (
                 json!({ "reply": { "timeline": r[0]["timeline"].take(), "parameters": r[0]["parameters"].take(), "bodies": r[1]["bodies"].take() } }),
                 ran,
             )
         }
-        _ => (json!({ "error": crate::failure(&run.stderr, &run.stdout) }), ran),
+        (Ok(_), ran) => (json!({ "error": "no timeline in the reply" }), ran),
+        (Err(why), ran) => (why, ran),
+    }
+}
+
+/// The edges of the bodies of the design `input` at each of the places `at` of its timeline, as
+/// the plugin asks them: the bodies' names first.
+fn edges_once(folder: &Path, input: &str, at: &[usize]) -> (Value, bool) {
+    let roll = |position: &usize| json!({ "command": "timeline.roll_to", "params": { "position": position } });
+    let names = json!({ "command": "document.inspect", "params": { "bodies": "names", "timeline": false, "sketches": false } });
+    let commands: Vec<Value> = at.iter().flat_map(|p| [roll(p), names.clone()]).collect();
+    let bodies: Vec<Vec<Value>> = match replies(folder, input, &json!(commands)) {
+        (Ok(r), _) => r.iter().skip(1).step_by(2).map(|r| r["bodies"].as_array().cloned().unwrap_or_default()).collect(),
+        (Err(why), ran) => return (why, ran),
+    };
+    let mut commands = Vec::new();
+    for (position, bodies) in at.iter().zip(&bodies) {
+        commands.push(roll(position));
+        commands.extend(bodies.iter().map(|b| json!({ "command": "model.edges", "params": { "body": b } })));
+    }
+    match replies(folder, input, &json!(commands)) {
+        (Ok(r), ran) => {
+            let mut r = r.into_iter();
+            let each = bodies.iter().map(|b| r.by_ref().skip(1).take(b.len()).collect::<Vec<Value>>());
+            (json!({ "reply": each.collect::<Vec<_>>() }), ran)
+        }
+        (Err(why), ran) => (why, ran),
     }
 }
 
@@ -139,6 +174,27 @@ impl selfcheck::Host for CliHost<'_> {
         match answer["error"].as_str() {
             Some(e) => Err(e.to_string()),
             None => Ok(answer["reply"].take()),
+        }
+    }
+
+    fn edges(
+        &mut self,
+        design: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
+        at: &[usize],
+    ) -> Result<Vec<Value>, String> {
+        let mut bytes = Vec::new();
+        design(&mut bytes).map_err(|e| e.to_string())?;
+        std::fs::write(self.folder.join(STAGED), &bytes).map_err(|e| format!("{STAGED}: {e}"))?;
+        let folder = self.folder;
+        let started = Instant::now();
+        let mut answer = asked(self.cache, folder, &format!("fusion edges at {at:?}"), &bytes, || {
+            edges_once(folder, STAGED, at)
+        });
+        self.seconds += started.elapsed().as_secs_f64();
+        let _ = std::fs::remove_file(folder.join(STAGED));
+        match answer["reply"].take() {
+            Value::Array(each) => Ok(each),
+            _ => Err(answer["error"].as_str().unwrap_or("no answer").to_string()),
         }
     }
 }

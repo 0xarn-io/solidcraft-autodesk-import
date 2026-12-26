@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use crate::closed::{closed_as_told, closed_now, Side};
 use crate::structure::{self, Cursor, Loss, Meta, Ref};
 
-mod dimensions;
+pub(crate) mod dimensions;
 mod text;
 
 const FEATURES: &str = "2F4C1849";
@@ -1187,6 +1187,8 @@ pub struct History {
     /// Its sketches with their dimensions and constraints, where they are read
     /// ([`History::with_dimensions`]).
     pub dimensioned: Option<Box<Dimensions>>,
+    /// Of a history whose sketches follow their dimensions: what of each does not.
+    pub rests: Vec<dimensions::Rest>,
 }
 
 /// What a history has besides when its sketches follow their dimensions
@@ -1195,6 +1197,8 @@ pub struct History {
 pub struct Dimensions {
     /// By the feature's name: the sketch with its points fixed, and with its dimensions.
     pub sketches: Vec<(String, Value, Value, dimensions::Followed)>,
+    /// What of each does not follow them, in the same order.
+    pub rests: Vec<dimensions::Rest>,
     pub params: Vec<Value>,
     pub users: Vec<String>,
     pub losses: Vec<Loss>,
@@ -1295,10 +1299,13 @@ impl History {
         let mut out = self.clone();
         let mut with = *out.dimensioned.take()?;
         let all = with.sketches.len();
+        let mut kept = with.sketches.iter().map(|s| !but.contains(&s.0));
+        with.rests.retain(|_| kept.next().unwrap_or(true));
         with.sketches.retain(|s| !but.contains(&s.0));
         if with.sketches.is_empty() {
             return None;
         }
+        out.rests = with.rests;
         let refused = all - with.sketches.len();
         if refused > 0 {
             let message = "the constraints and dimensions of these sketches do not give the stored solids in SolidCraft: each holds its curves fixed where the file has them";
@@ -1336,7 +1343,43 @@ impl History {
             }
         }
         (out.params, out.users, out.losses) = (with.params, with.users, with.losses);
+        out.tell_rests();
         Some(out)
+    }
+
+    /// Says in the losses what of the sketches that follow their dimensions stays fixed.
+    fn tell_rests(&mut self) {
+        const PARTLY: &str = "sketch-partly-fixed";
+        let at = self.losses.iter().position(|l| l.code == PARTLY).unwrap_or(self.losses.len());
+        self.losses.retain(|l| l.code != PARTLY);
+        let partly: Vec<BTreeSet<&str>> = self.rests.iter().map(dimensions::Rest::fixed).filter(|f| !f.is_empty()).collect();
+        if !partly.is_empty() {
+            let kinds: BTreeSet<&str> = partly.iter().flatten().copied().collect();
+            let message = format!("these sketches follow their dimensions and constraints but for what hangs on {}: those curves are fixed where the file has them", kinds.into_iter().collect::<Vec<_>>().join(", "));
+            self.losses.insert(at, Loss { code: PARTLY, count: partly.len(), message });
+        }
+    }
+
+    /// The places of the sketches with projections that are not linked to their sources
+    /// ([`History::with_links`]).
+    pub fn projecting(&self) -> Vec<usize> {
+        self.rests.iter().filter(|r| !r.taken.is_empty()).map(|r| r.sketch).collect()
+    }
+
+    /// The history with the projected curves of its sketches linked to the edges, corners and
+    /// curves they are taken from (docs/fusion/MAPPING.md "Projected curves"), but for the
+    /// sketches at the places `but`. `edges`: by a sketch's place the edges SolidCraft has in
+    /// front of it, `[{"body", "edges": [...]}]`, in a design where the history's first feature
+    /// has the id `first`. None: nothing can be linked.
+    pub fn with_links(&self, edges: &BTreeMap<usize, Value>, first: u64, but: &BTreeSet<usize>) -> Option<History> {
+        let mut out = self.clone();
+        let mut any = false;
+        for rest in out.rests.iter_mut().filter(|r| !r.taken.is_empty() && !but.contains(&r.sketch)) {
+            let Some(Feature::Sketch { sketch, .. }) = out.features.get_mut(rest.sketch) else { continue };
+            any |= dimensions::link(sketch, rest, edges.get(&rest.sketch).unwrap_or(&Value::Null), &|name| dimensions::placed(name, first));
+        }
+        out.tell_rests();
+        any.then_some(out)
     }
 
     /// The sketches that follow their dimensions which SolidCraft's refusal `why` speaks of: one
@@ -2468,6 +2511,7 @@ impl History {
             });
         }
         dimensions::write_profiles(&mut out, first);
+        out.iter_mut().filter_map(|f| f.get_mut("sketch")).filter(|s| s.is_object()).for_each(|s| dimensions::write_links(s, first));
         if self.turns.is_empty() {
             return out;
         }
@@ -14529,7 +14573,21 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             }
             let mut first = read.remove(0);
             if let (true, 0.0, Feature::Sketch { name, sketch, .. }) = (read.is_empty(), lowest, &out.features[first.place]) {
-                if let Some(sized) = dimensions::dimensioned(design, object, &first.curves, sketch, &by_item) {
+                // a curve of a sketch before it that stands as that sketch has it
+                let curve_of = |s: u64, number: u64| {
+                    let of = sketches.get(&s)?;
+                    let Some(Feature::Sketch { plane, sketch, .. }) = out.features.get(of.place) else { return None };
+                    let k = of.curves.iter().position(|c| c.primary == Some(number))?;
+                    let axes = plane.unwrap_or([[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+                    let at = |t: f64| {
+                        let p = of.curves[k].piece.at(t);
+                        [0, 1, 2].map(|i| axes[0][i] + p[0] * axes[1][i] + p[1] * axes[2][i])
+                    };
+                    Some((of.place, sketch["curves"][k]["id"].as_str()?.to_string(), [at(0.0), at(0.5), at(1.0)]))
+                };
+                let plane = m.map_or([[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], |m| [[m[3] * MM, m[7] * MM, m[11] * MM], [m[0], m[4], m[8]], [m[1], m[5], m[9]]]);
+                let around = dimensions::Around { feature: f, plane, curve_of: &curve_of };
+                if let Some(sized) = dimensions::dimensioned(design, object, &first.curves, sketch, &by_item, Some(&around)) {
                     sized_sketches.push((name.clone(), sketch.clone(), sized));
                 }
             }
@@ -17713,13 +17771,6 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         let (users, wanted) = sized_wanted;
         let mut losses: Vec<Loss> = out.losses.iter().filter(|l| !PARAMETER_LOSSES.contains(&l.code)).cloned().collect();
         let (params, values) = parameters(&wanted, &mut losses);
-        // a sketch whose relations are not all read holds what those name
-        let partly: Vec<&dimensions::Dimensioned> = sized_sketches.iter().map(|s| &s.2).filter(|s| !s.unread.is_empty()).collect();
-        if !partly.is_empty() {
-            let kinds: BTreeSet<&str> = partly.iter().flat_map(|s| s.unread.iter().copied()).collect();
-            let message = format!("these sketches follow their dimensions and constraints but for what hangs on {}: those curves are fixed where the file has them", kinds.into_iter().collect::<Vec<_>>().join(", "));
-            losses.push(Loss { code: "sketch-partly-fixed", count: partly.len(), message });
-        }
         for (code, less) in [("sketch-fixed", sized_sketches.len()), ("parameters-of-sketches", sizes.len())] {
             for l in losses.iter_mut().filter(|l| l.code == code) {
                 l.count = l.count.saturating_sub(less);
@@ -17730,7 +17781,10 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         let by_value = |name: &str| by_item.values().find(|p| p.name == name).map_or(String::new(), |p| {
             value_of(p).0
         });
-        let sketches = sized_sketches.into_iter().map(|(name, plain, mut sized)| {
+        let mut rests = Vec::with_capacity(sized_sketches.len());
+        let sketches: Vec<_> = sized_sketches.into_iter().map(|(name, plain, mut sized)| {
+            let place = out.features.iter().position(|f| matches!(f, Feature::Sketch { name: n, sketch, .. } if *n == name && *sketch == plain));
+            rests.push(dimensions::Rest { sketch: place.unwrap_or(usize::MAX), unread: std::mem::take(&mut sized.unread), taken: std::mem::take(&mut sized.taken) });
             // a dimension whose parameter is not kept has its value alone
             for k in sized.sketch["constraints"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
                 if k.get("param").and_then(Value::as_str).is_some_and(|p| !written.contains(p)) {
@@ -17739,8 +17793,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             }
             dimensions::pattern_expressions(&mut sized.sketch, &mut |name| if written.contains(name) { name.to_string() } else { by_value(name) });
             (name, plain, sized.sketch, sized.regions)
-        });
-        out.dimensioned = Some(Box::new(Dimensions { sketches: sketches.collect(), params, users, losses }));
+        }).collect();
+        out.dimensioned = Some(Box::new(Dimensions { sketches, rests, params, users, losses }));
     }
     Ok(out)
 }

@@ -31,6 +31,17 @@ pub trait Host {
     fn cancelled(&mut self) -> bool {
         false
     }
+
+    /// The bodies' edges in the design that `design` writes with the timeline rolled back to
+    /// each of the places `at` (so many of its features stand): for each `[{"body": name,
+    /// "edges": [...]}]` with the edges of `model.edges`. `Err`: SolidCraft gives none.
+    fn edges(
+        &mut self,
+        _design: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
+        _at: &[usize],
+    ) -> Result<Vec<Value>, String> {
+        Err("not asked".into())
+    }
 }
 
 /// What SolidCraft's heal of an imported solid says of the faces it took away
@@ -1273,7 +1284,7 @@ fn decide(candidate: import::Candidate, host: &mut Option<&mut dyn Host>, keep: 
         let Some(sized) = sized else { break };
         let first = decide_as_read(import::Candidate { history: Ok(sized), ..candidate.clone() }, host, false);
         if first.about["outcome"] == "history" {
-            return first;
+            return linked(&candidate, first, host);
         }
         let why = first.about["message"].as_str().filter(|_| first.about["reason"] == "history-rebuild");
         let blamed = why.zip(candidate.history.as_ref().ok()).map(|(why, h)| h.blamed(why)).unwrap_or_default();
@@ -1328,6 +1339,44 @@ fn decide(candidate: import::Candidate, host: &mut Option<&mut dyn Host>, keep: 
         }
     }
     out
+}
+
+/// The history `kept`, which gives the stored solids, with the curves its sketches project from
+/// bodies and other sketches linked to them (docs/fusion/MAPPING.md "Projected curves"), when it
+/// gives the stored solids so too; else as it is, those curves fixed. A sketch SolidCraft names
+/// in a refusal is asked again without its links, at most [`REFUSED_SKETCHES`] times.
+fn linked(candidate: &import::Candidate, kept: Decided, host: &mut Option<&mut dyn Host>) -> Decided {
+    let Some(h) = kept.history.as_ref() else { return kept };
+    let places = h.projecting();
+    let Some(asked) = host.as_mut().filter(|_| !places.is_empty()) else { return kept };
+    let document = alone_document(&candidate.name, h);
+    let features = document["features"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let Some(first) = features.first().and_then(|f| f["id"].as_u64()) else { return kept };
+    let before = |place: &usize| features.iter().position(|f| f["id"] == first + *place as u64);
+    let Some(at) = places.iter().map(before).collect::<Option<Vec<usize>>>() else { return kept };
+    let edges = asked.edges(&mut |out| serde_json::to_writer(out, &document).map_err(std::io::Error::other), &at).unwrap_or_default();
+    let edges: BTreeMap<usize, Value> = places.iter().copied().zip(edges).collect();
+    let mut but = BTreeSet::new();
+    for _ in 0..=REFUSED_SKETCHES {
+        let Some(with) = h.with_links(&edges, first, &but) else { break };
+        let second = decide_as_read(import::Candidate { history: Ok(with), ..candidate.clone() }, host, false);
+        if second.about["outcome"] == "history" {
+            return second;
+        }
+        let why = second.about["message"].as_str().filter(|_| second.about["reason"] == "history-rebuild").unwrap_or_default();
+        let tried = but.len();
+        but.extend(places.iter().zip(&at).filter(|(_, at)| features[**at]["name"].as_str().is_some_and(|n| names(why, n))).map(|(p, _)| *p));
+        if but.len() == tried {
+            break;
+        }
+    }
+    kept
+}
+
+/// Whether the text `why` speaks of `name`.
+fn names(why: &str, name: &str) -> bool {
+    let around = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    why.match_indices(name).any(|(at, _)| around(why[..at].chars().next_back()) && around(why[at + name.len()..].chars().next()))
 }
 
 /// Whether SolidCraft refused the history `about` for a linked face it finds no outline of
@@ -3251,7 +3300,7 @@ mod tests {
         sized["constraints"] = json!([{ "type": "diameter", "c": 0, "value": 2.0, "id": "k1", "param": "d1" }]);
         let mut params = h.params.clone();
         params.push(json!({ "name": "d1", "expr": "2 mm", "unit": "mm" }));
-        let with = crate::history::Dimensions { sketches: vec![(name.clone(), sketch.clone(), sized, Default::default())], params, users: h.users.clone(), losses: Vec::new() };
+        let with = crate::history::Dimensions { sketches: vec![(name.clone(), sketch.clone(), sized, Default::default())], rests: vec![Default::default()], params, users: h.users.clone(), losses: Vec::new() };
         h.dimensioned = Some(Box::new(with));
         for keep in [false, true] {
             for (volume, asked, names) in [(8.0, 1, vec!["d2", "d1"]), (9.0, 2, vec!["d2"])] {
@@ -3302,6 +3351,60 @@ mod tests {
         // nothing to ask: the sketches as they always were
         let got = decide(candidate(1, "Part", Ok(h.clone())), &mut None, true);
         assert_eq!(got.history.unwrap().params.len(), 1);
+    }
+
+    #[test]
+    fn projected_curves_are_linked_only_when_that_gives_the_stored_solid() {
+        use crate::history::dimensions::{Rest, Source, Taken};
+        /// Builds `linked` mm³ from a sketch with links, else what the file stores.
+        struct Links {
+            linked: f64,
+            /// Whether SolidCraft gives its edges.
+            edges: bool,
+            asked: usize,
+            at: Vec<usize>,
+        }
+        impl Host for Links {
+            fn look(&mut self, design: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>) -> Result<Value, String> {
+                let mut bytes = Vec::new();
+                design(&mut bytes).map_err(|e| e.to_string())?;
+                let design: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                self.asked += 1;
+                let links = design["features"].as_array().unwrap().iter().any(|f| f["sketch"]["links"].is_array());
+                Ok(json!({ "timeline": [], "parameters": [{ "name": "d2", "value": 2.0 }], "bodies": [built(if links { self.linked } else { 8.0 }, [1.0; 3])] }))
+            }
+
+            fn edges(&mut self, design: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>, at: &[usize]) -> Result<Vec<Value>, String> {
+                self.at = at.to_vec();
+                let mut bytes = Vec::new();
+                design(&mut bytes).map_err(|e| e.to_string())?;
+                let design: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                let edge = json!({ "name": format!("F{0}:a|F{0}:b", design["features"][1]["id"]), "start": [0.0, 0.0, 0.0], "mid": [1.0, 0.0, 0.0], "end": [2.0, 0.0, 0.0] });
+                if self.edges { Ok(at.iter().map(|_| json!([{ "body": "B", "edges": [edge] }])).collect()) } else { Err("none".into()) }
+            }
+        }
+        let mut h = a_history();
+        h.features.push(h.features[0].clone());
+        let Feature::Sketch { name, sketch, .. } = &mut h.features[2] else { unreachable!() };
+        *name = "Sketch2".into();
+        sketch["points"] = json!([{ "id": "origin", "pos": [0.0, 0.0], "fixed": true }, { "id": "p1", "pos": [1.0, 0.0], "fixed": true }]);
+        let taken = vec![Taken { curve: None, points: vec![1], from: Source::Edge([[2.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0; 3]]) }];
+        let (name, sketch) = (name.clone(), sketch.clone());
+        h.dimensioned = Some(Box::new(crate::history::Dimensions {
+            sketches: vec![(name, sketch.clone(), sketch, Default::default())],
+            rests: vec![Rest { sketch: 2, unread: Vec::new(), taken }],
+            params: h.params.clone(),
+            ..Default::default()
+        }));
+        for (linked, edges, asked, follows) in [(8.0, true, 2, true), (9.0, true, 2, false), (8.0, false, 1, false)] {
+            let mut host = Links { linked, edges, asked: 0, at: Vec::new() };
+            let got = decide(candidate(1, "Part", Ok(h.clone())), &mut Some(&mut host as &mut dyn Host), false);
+            assert_eq!((got.about["outcome"].clone(), host.asked, host.at), (json!("history"), asked, vec![2]));
+            let given = got.history.unwrap();
+            // the extrude's edge, under the number it has where the history is written
+            assert_eq!(given.written(5, 1)[2]["sketch"]["links"][0]["edge_name"], if follows { json!("F6:a|F6:b") } else { Value::Null });
+            assert_eq!(given.losses.iter().any(|l| l.code == "sketch-partly-fixed"), !follows);
+        }
     }
 
     #[test]

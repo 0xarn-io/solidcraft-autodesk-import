@@ -13,6 +13,12 @@ const RECTANGULAR: &str = "40800FB9";
 const CIRCULAR_PATTERN: &str = "8269E861";
 const ELLIPSE_AXIS: &str = "58751243";
 const TANGENT_SIZE: &str = "A9E23439";
+/// A projection of a sketch, what it made, the copy of a picked corner and the mark of a
+/// sketch's curve.
+const PROJECTION: &str = "F1451EC8";
+const PROJECTED: &str = "CA72DD8E";
+const CORNER: &str = "994C518A";
+const SKETCH_TOKEN: &str = "CB4F4CC2";
 /// The kinds of dimensions, each with its class version and the bytes between its last
 /// attribute and the byte that says it is driven; none: it stands in front of the colour.
 const DIMENSIONS: [(&str, u32, Option<usize>); 5] = [("8C780195", 3, Some(129)), ("6EEAFDE5", 1, Some(146)), ("8EDAC24D", 0, Some(153)), ("664AD49F", 0, Some(153)), (TANGENT_SIZE, 0, None)];
@@ -53,6 +59,315 @@ const ONE: f64 = 2e-5;
 /// The most curves of a sketch whose dimensions are read: SolidCraft solves it each time.
 const MOST: usize = 1000;
 
+/// How far, mm, an edge of SolidCraft's may be from the file's to be the same.
+const SAME_EDGE: f64 = 1e-3;
+
+/// What a sketch says of a projection that is fixed where the file has it.
+const FROM_BODY: &str = "an edge taken from a body";
+const FROM_SKETCH: &str = "a curve taken from another sketch";
+
+/// What a curve or a point of a sketch is the projection of, in the component's coordinates, mm.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// An edge of a body: its start, its middle and its end.
+    Edge([[f64; 3]; 3]),
+    Corner([f64; 3]),
+    /// A curve of another sketch: the place of that feature and the curve's id there.
+    Curve(usize, String),
+}
+
+impl Source {
+    fn kind(&self) -> &'static str {
+        match self {
+            Source::Curve(..) => FROM_SKETCH,
+            _ => FROM_BODY,
+        }
+    }
+}
+
+/// A curve of a sketch's tables, or a point, with what it is taken from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Taken {
+    /// The number of the curve; none: the point `points[0]`.
+    pub curve: Option<usize>,
+    /// The points of the tables that are its own.
+    pub points: Vec<usize>,
+    pub from: Source,
+}
+
+/// What of a sketch does not follow the file's.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Rest {
+    /// The place of the sketch among the features.
+    pub sketch: usize,
+    /// What is fixed where the file has it, by kind.
+    pub unread: Vec<&'static str>,
+    /// Its projections, fixed until SolidCraft's names of their sources are known.
+    pub taken: Vec<Taken>,
+}
+
+impl Rest {
+    /// The kinds of what is fixed.
+    pub(super) fn fixed(&self) -> BTreeSet<&'static str> {
+        self.unread.iter().copied().chain(self.taken.iter().map(|t| t.from.kind())).collect()
+    }
+}
+
+/// Where a sketch stands and what its projections may name.
+pub(super) struct Around<'a> {
+    /// The sketch's feature in the file.
+    pub(super) feature: u64,
+    /// Its origin (mm) and its two directions.
+    pub(super) plane: [[f64; 3]; 3],
+    /// A curve of a sketch before it (the sketch's object, the curve's number): the place of
+    /// that feature, the curve's id there, and its start, middle and end.
+    pub(super) curve_of: &'a dyn Fn(u64, u64) -> Option<(usize, String, [[f64; 3]; 3])>,
+}
+
+impl Around<'_> {
+    /// The place `p` seen along the sketch's normal.
+    fn seen(&self, p: [f64; 3]) -> V2 {
+        let v = [0, 1, 2].map(|k| p[k] - self.plane[0][k]);
+        [dot(v, self.plane[1]), dot(v, self.plane[2])]
+    }
+}
+
+/// What the projections of a sketch made (docs/fusion/FORMAT.md "Projected curves"): by the
+/// object of each curve or point its source with that one's start, middle and end as the sketch
+/// sees them, or the kind of a source that is not read.
+type Sources = HashMap<u64, Result<(Source, [V2; 3]), &'static str>>;
+
+fn projections(design: &Design, around: &Around) -> Sources {
+    let mut out = HashMap::new();
+    for p in design.refs_of(around.feature, PROJECTION) {
+        let Some(made) = design.refs_of(p, PROJECTED).first().and_then(|m| made_by(design, *m)) else { continue };
+        let picks: Vec<u64> = design.refs_of(p, PROFILE).first().and_then(|h| held(design, *h)).unwrap_or_default();
+        for (token, object) in &made {
+            let kind = if design.group(*token) == SKETCH_TOKEN { FROM_SKETCH } else { FROM_BODY };
+            let of = match (&picks[..], made.len()) {
+                (&[one], 1) => source_of(design, around, one),
+                _ => None,
+            };
+            let of = of.or_else(|| of_a_face(design, *token));
+            out.insert(*object, of.map(|(of, at)| (of, at.map(|p| around.seen(p)))).ok_or(kind));
+        }
+    }
+    out
+}
+
+/// What a projection made (`CA72DD8E`): the mark of each source with the sketch's object.
+fn made_by(design: &Design, id: u64) -> Option<Vec<(u64, u64)>> {
+    if design.class_version(id) != 0 {
+        return None;
+    }
+    let d = design.bytes(id);
+    let mut c = Cursor { d, p: structure::header(d, id)?.1 };
+    if c.take(2)? != [0, 0] {
+        return None;
+    }
+    (0..c.count(19)?).map(|_| Some((design.reference(&mut c)?.id()?, c.u64()?))).collect()
+}
+
+/// The edge of a projected face that has the mark `token`: its copy ends with it.
+fn of_a_face(design: &Design, token: u64) -> Option<(Source, [[f64; 3]; 3])> {
+    let copies = [STRAIGHT_EDGE, CIRCULAR_EDGE].into_iter().flat_map(|class| design.of(class));
+    let mut with = copies.filter(|copy| design.refs(*copy).contains(&token)).filter_map(|copy| edge_source(design, copy));
+    let one = with.next()?;
+    // the same edge may be picked elsewhere too
+    with.all(|o| (0..3).all(|k| apart(o.1[k], one.1[k]) <= SAME_EDGE)).then_some(one)
+}
+
+fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let v = [0, 1, 2].map(|k| a[k] - b[k]);
+    dot(v, v).sqrt()
+}
+
+fn edge_source(design: &Design, copy: u64) -> Option<(Source, [[f64; 3]; 3])> {
+    let at = |t: f64| edge_at(design, copy, copy, t).ok().map(|e| e.0);
+    let at = [at(0.0)?, at(0.5)?, at(1.0)?];
+    Some((Source::Edge(at), at))
+}
+
+/// What the pick `pick` of a projection names, with its start, middle and end.
+fn source_of(design: &Design, around: &Around, pick: u64) -> Option<(Source, [[f64; 3]; 3])> {
+    if design.group(pick) == PLANE_SELECTION {
+        let (sketch, curve) = sketch_pick(design, line_selection(design, pick)?.0)?;
+        return (around.curve_of)(sketch, curve).map(|(place, id, at)| (Source::Curve(place, id), at));
+    }
+    let &[copy] = &selection_copies(design, pick, true)?[..] else { return None };
+    match design.group(copy) {
+        STRAIGHT_EDGE | CIRCULAR_EDGE => edge_source(design, copy),
+        CORNER => {
+            let d = design.bytes(copy);
+            let v: [f64; 3] = f64s(&mut Cursor { d, p: structure::header(d, copy)?.1 + 2 })?;
+            let at = v.map(|x| x * MM);
+            Some((Source::Corner(at), [at; 3]))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the edge seen from `s` over `m` to `e` runs as `piece`, either way.
+fn runs_as(piece: &Piece, [s, m, e]: [V2; 3]) -> bool {
+    let near = |a: V2, b: V2| off(a, b) <= OFF;
+    match piece {
+        Piece::Arc { c, r, .. } if full(piece) => near(s, e) && near([(s[0] + m[0]) / 2.0, (s[1] + m[1]) / 2.0], *c) && (off(s, m) / 2.0 - r).abs() <= OFF,
+        Piece::Line(..) | Piece::Arc { .. } => near(m, piece.at(0.5)) && (near(s, piece.at(0.0)) && near(e, piece.at(1.0)) || near(s, piece.at(1.0)) && near(e, piece.at(0.0))),
+        _ => false,
+    }
+}
+
+/// An edge of SolidCraft's: its body, its name, its start, middle and end.
+struct Named<'a> {
+    body: &'a Value,
+    name: &'a str,
+    at: [[f64; 3]; 3],
+}
+
+/// The edges a host gives for one place of the timeline: `[{"body", "edges": [...]}]`.
+fn named_edges(bodies: &Value) -> Vec<Named<'_>> {
+    let place = |v: &Value| Some([v[0].as_f64()?, v[1].as_f64()?, v[2].as_f64()?]);
+    let mut out = Vec::new();
+    for b in bodies.as_array().into_iter().flatten() {
+        for e in b["edges"].as_array().into_iter().flatten() {
+            if let (Some(name), Some(s), Some(m), Some(z)) = (e["name"].as_str(), place(&e["start"]), place(&e["mid"]), place(&e["end"])) {
+                out.push(Named { body: &b["body"], name, at: [s, m, z] });
+            }
+        }
+    }
+    out
+}
+
+/// The faces an edge's name joins: what stands between the bars outside of brackets.
+fn faces(name: &str) -> Vec<&str> {
+    let (mut out, mut deep, mut from) = (Vec::new(), 0, 0);
+    for (k, c) in name.char_indices() {
+        match c {
+            '(' | '[' => deep += 1,
+            ')' | ']' => deep -= 1,
+            '|' if deep == 0 => {
+                out.push(&name[from..k]);
+                from = k + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&name[from..]);
+    out
+}
+
+/// The link's source to the edge or the corner `from`, by SolidCraft's name; none: SolidCraft
+/// has no such one there, or two.
+fn link_source(from: &Source, edges: &[Named], own: &dyn Fn(&str) -> Option<String>) -> Option<Value> {
+    let near = |a: [f64; 3], b: [f64; 3]| apart(a, b) <= SAME_EDGE;
+    let middle = |a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|k| (a[k] + b[k]) / 2.0);
+    match from {
+        Source::Curve(place, id) => Some(json!({ "source": { "type": "sketch_curve", "sketch": place, "curve": id } })),
+        Source::Edge(f) => {
+            let same = |n: &&Named| {
+                let e = &n.at;
+                match (near(f[0], f[2]), near(e[0], e[2])) {
+                    // a circle may start elsewhere
+                    (true, true) => {
+                        let (c, r) = (middle(f[0], f[1]), apart(f[0], f[1]) / 2.0);
+                        near(middle(e[0], e[1]), c) && (apart(e[0], e[1]) / 2.0 - r).abs() <= SAME_EDGE
+                    }
+                    (false, false) => near(f[1], e[1]) && (near(f[0], e[0]) && near(f[2], e[2]) || near(f[0], e[2]) && near(f[2], e[0])),
+                    _ => false,
+                }
+            };
+            let mut found = edges.iter().filter(same);
+            let one = found.next().filter(|_| found.next().is_none())?;
+            Some(json!({ "source": { "type": "edge", "body": one.body, "at": one.at[1].map(num) }, "edge_name": own(one.name)? }))
+        }
+        Source::Corner(at) => {
+            let there: Vec<&Named> = edges.iter().filter(|n| near(n.at[0], *at) || near(n.at[2], *at)).collect();
+            let body = there.first()?.body;
+            let mut names: BTreeSet<&str> = BTreeSet::new();
+            for n in &there {
+                let of = faces(n.name);
+                if n.body != body || of.len() != 2 {
+                    return None;
+                }
+                names.extend(of);
+            }
+            (names.len() > 2).then_some(())?;
+            let name = names.into_iter().collect::<Vec<_>>().join("|");
+            Some(json!({ "source": { "type": "vertex", "body": body, "at": at.map(num) }, "vertex_name": own(&name)? }))
+        }
+    }
+}
+
+/// Links the projections `rest` names in the sketch to their sources: `edges` are SolidCraft's in
+/// front of the sketch, `own` gives a name as a history keeps it ([`placed`]). What finds no
+/// source stays as it is. Whether any was linked.
+pub(super) fn link(sketch: &mut Value, rest: &mut Rest, edges: &Value, own: &dyn Fn(&str) -> Option<String>) -> bool {
+    let edges = named_edges(edges);
+    let mut links: Vec<Value> = Vec::new();
+    rest.taken.retain(|t| {
+        let Some(mut one) = link_source(&t.from, &edges, own) else { return true };
+        let id = format!("j{}", links.len() + 1);
+        (one["id"], one["kind"]) = (json!(id), json!("project"));
+        links.push(one);
+        for p in &t.points {
+            sketch["points"][*p]["link"] = json!(id);
+        }
+        if let Some(k) = t.curve {
+            sketch["curves"][k]["link"] = json!(id);
+            if let Some(curve) = sketch["curves"][k].as_object_mut() {
+                curve.remove("fixed");
+            }
+        }
+        false
+    });
+    let any = !links.is_empty();
+    if any {
+        sketch["links"] = json!(links);
+    }
+    any
+}
+
+/// A name of SolidCraft's with each feature it speaks of changed: the word `F` and its number. None: `change` gives none for one of them.
+fn renamed(name: &str, mark: &str, change: &dyn Fn(u64) -> Option<String>) -> Option<String> {
+    let mut out = String::with_capacity(name.len() + 8);
+    let mut rest = name;
+    while let Some(at) = rest.find(mark) {
+        let starts = !rest[..at].chars().next_back().or(out.chars().next_back().filter(|_| at == 0)).is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let digits = rest[at + mark.len()..].bytes().take_while(u8::is_ascii_digit).count();
+        let end = at + mark.len() + digits;
+        out.push_str(&rest[..at]);
+        match rest[at + mark.len()..end].parse() {
+            Ok(id) if starts && !rest[end..].starts_with(|c: char| c.is_alphanumeric() || c == '_') => out.push_str(&change(id)?),
+            _ => out.push_str(&rest[at..end]),
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// The name `name` of a design whose history starts with the feature `first`, with the places of
+/// the features in the history: `F@0` is its first.
+pub(super) fn placed(name: &str, first: u64) -> Option<String> {
+    renamed(name, "F", &|id| Some(format!("F@{}", id.checked_sub(first)?)))
+}
+
+/// The sketch's links written for a history whose first feature is `first`: the other way
+/// around as [`placed`].
+pub(super) fn write_links(sketch: &mut Value, first: u64) {
+    for l in sketch.get_mut("links").and_then(Value::as_array_mut).into_iter().flatten() {
+        if l["source"]["type"] == "sketch_curve" {
+            l["source"]["sketch"] = json!(first + l["source"]["sketch"].as_u64().unwrap_or_default());
+        }
+        for key in ["edge_name", "vertex_name"] {
+            let name = l[key].as_str().and_then(|n| renamed(n, "F@", &|k| Some(format!("F{}", first + k))));
+            if let Some(name) = name {
+                l[key] = json!(name);
+            }
+        }
+    }
+}
+
 /// A sketch with its dimensions.
 pub(super) struct Dimensioned {
     pub(super) sketch: Value,
@@ -61,6 +376,8 @@ pub(super) struct Dimensioned {
     /// What of the file is not in it, by kind: the curves and points these name are fixed.
     pub(super) unread: Vec<&'static str>,
     pub(super) regions: Followed,
+    /// Its projections ([`Rest::taken`]).
+    pub(super) taken: Vec<Taken>,
 }
 
 /// The regions of a sketch, by which a profile is named by its curves and so follows them.
@@ -379,6 +696,8 @@ struct Drawing<'a> {
     /// The kinds of the curves that stay as they are, for the file's points of them are not all
     /// read.
     stiff: BTreeSet<&'static str>,
+    sources: &'a Sources,
+    taken: Vec<Taken>,
 }
 
 fn off(a: V2, b: V2) -> f64 {
@@ -416,10 +735,10 @@ const HELD: u64 = 0;
 impl<'a> Drawing<'a> {
     /// The tables `plain` with a point for each of the file's that may move by itself, and
     /// everything free that the file holds by its relations alone, but for `held`.
-    fn new(design: &'a Design<'a>, curves: &'a [Curve], plain: &Value, params: &'a HashMap<u64, &'a Parameter>, relations: &[Relation], measured: &[&Dimension], held: &BTreeSet<u64>) -> Option<Drawing<'a>> {
+    fn new(design: &'a Design<'a>, curves: &'a [Curve], plain: &Value, params: &'a HashMap<u64, &'a Parameter>, relations: &[Relation], measured: &[&Dimension], held: &BTreeSet<u64>, sources: &'a Sources) -> Option<Drawing<'a>> {
         let places = plain["points"].as_array()?.iter().map(|p| Some([p["pos"][0].as_f64()?, p["pos"][1].as_f64()?])).collect::<Option<_>>()?;
         let index = curves.iter().enumerate().map(|(k, c)| (c.object, k)).collect();
-        let mut to = Drawing { design, curves, sketch: plain.clone(), places, index, at: HashMap::new(), items: Vec::new(), params, offsets: Vec::new(), stiff: BTreeSet::new() };
+        let mut to = Drawing { design, curves, sketch: plain.clone(), places, index, at: HashMap::new(), items: Vec::new(), params, offsets: Vec::new(), stiff: BTreeSet::new(), sources, taken: Vec::new() };
         to.points(relations, measured, held)?;
         Some(to)
     }
@@ -467,6 +786,9 @@ impl<'a> Drawing<'a> {
         let mut filled: Vec<(usize, Slot, Option<u64>)> = Vec::new();
         let mut place: BTreeMap<u64, (V2, bool)> = BTreeMap::new();
         let mut stays: BTreeSet<u64> = BTreeSet::new();
+        // the curves whose sources are read, and the points of the file that stand with them
+        let mut sourced: BTreeMap<usize, &Source> = BTreeMap::new();
+        let mut led: BTreeSet<u64> = BTreeSet::new();
         for (k, curve) in self.curves.iter().enumerate() {
             let mut ids = self.named(curve.object);
             ids.extend(polygons.get(&curve.object).into_iter().flatten());
@@ -486,7 +808,14 @@ impl<'a> Drawing<'a> {
                 false => curve_hold(design, curve),
             };
             if free == Some(Hold::Projected) {
-                self.stiff.insert("an edge taken from a body");
+                match self.sources.get(&curve.object) {
+                    Some(Ok((source, at))) if all && runs_as(&curve.piece, *at) => {
+                        sourced.insert(k, source);
+                        led.extend(ids.iter().copied());
+                    }
+                    Some(Err(kind)) => drop(self.stiff.insert(kind)),
+                    _ => drop(self.stiff.insert(FROM_BODY)),
+                }
             }
             if !all || free.is_none() {
                 self.stiff.insert(match design.group(curve.object) {
@@ -497,7 +826,9 @@ impl<'a> Drawing<'a> {
                 });
             }
             if !all || free != Some(Hold::Free) || held.contains(&curve.object) {
-                stays.extend(ids);
+                if !sourced.contains_key(&k) || held.contains(&curve.object) {
+                    stays.extend(ids);
+                }
                 if ["circle", "ellipse"].iter().any(|t| self.sketch["curves"][k]["type"] == *t) {
                     self.sketch["curves"][k]["fixed"] = json!(true);
                 }
@@ -521,8 +852,14 @@ impl<'a> Drawing<'a> {
             Relation::Offset(of) => of.chunks_exact(2).filter_map(|p| self.centre_of(p[1], &place)).collect(),
             _ => Vec::new(),
         }).collect();
+        // a projected corner, or an edge seen along itself
+        let corners: BTreeMap<u64, &Source> = place.iter().filter(|(id, _)| !led.contains(id)).filter_map(|(id, (p, _))| match self.sources.get(id) {
+            Some(Ok((source, at))) if at.iter().all(|q| off(*q, *p) <= OFF) => Some((*id, source)),
+            _ => None,
+        }).collect();
+        led.extend(corners.keys());
         for (id, (_, free)) in &place {
-            if !free && !made.contains(id) || held.contains(id) {
+            if !free && !made.contains(id) && !led.contains(id) || held.contains(id) {
                 stays.insert(*id);
             }
         }
@@ -532,15 +869,29 @@ impl<'a> Drawing<'a> {
         // the groups at each place of the tables; the origin is held whether or not the file
         // names it
         let mut given: HashMap<(usize, u64), usize> = HashMap::from([((0, HELD), 0)]);
+        // a projection has points of its own; what the file ties to one stands on the first's
+        let mut leads: HashMap<u64, usize> = HashMap::new();
+        for (k, _, id) in filled.iter().filter(|f| sourced.contains_key(&f.0)) {
+            if let Some(group) = id.map(|id| one.of(id)).filter(|g| *g != HELD) {
+                leads.entry(group).or_insert(*k);
+            }
+        }
+        let mut own_points: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
         let mut taken = BTreeSet::from([0]);
         let mut fixed: BTreeMap<usize, bool> = BTreeMap::new();
         for (k, slot, id) in filled {
             let table = usize::try_from(self.slot(k, slot).as_u64()?).ok()?;
             let group = id.map_or(HELD, |id| one.of(id));
-            let own = self.given(&mut given, &mut taken, table, group)?;
+            let led = sourced.contains_key(&k);
+            // no object of the file has such a number
+            let key = if led && leads.get(&group) != Some(&k) { u64::MAX - k as u64 } else { group };
+            let own = self.given(&mut given, &mut taken, table, key)?;
             *self.slot(k, slot) = json!(own);
-            *fixed.entry(own).or_default() |= group == HELD;
-            if let Some(id) = id {
+            *fixed.entry(own).or_default() |= group == HELD || led;
+            if led {
+                own_points.entry(k).or_default().insert(own);
+            }
+            if let Some(id) = id.filter(|_| key == group || group == HELD) {
                 self.at.insert(id, own);
             }
         }
@@ -561,6 +912,17 @@ impl<'a> Drawing<'a> {
             };
             *fixed.entry(own).or_default() |= group == HELD;
             self.at.insert(*id, own);
+        }
+        for (k, source) in sourced {
+            self.taken.push(Taken { curve: Some(k), points: own_points.remove(&k).into_iter().flatten().collect(), from: source.clone() });
+        }
+        for (id, source) in corners {
+            let (own, group) = (self.at[&id], one.of(id));
+            fixed.insert(own, true);
+            // one that stands on a projected curve, or on what the file fixes, needs no other source
+            if own != 0 && group != HELD && !self.taken.iter().any(|t| t.points.contains(&own)) {
+                self.taken.push(Taken { curve: None, points: vec![own], from: source.clone() });
+            }
         }
         for (k, fixed) in fixed {
             if k > 0 {
@@ -1049,18 +1411,19 @@ impl<'a> Drawing<'a> {
         Some(())
     }
 
-    /// The offset whose first curve is `first` and whose distance is `size`, signed as the
-    /// file has it, with its dimension.
-    fn offset(&mut self, first: u64, size: f64, item: u64) -> Option<()> {
-        for n in 0..self.offsets.len() {
-            if self.offsets[n].1 || self.offsets[n].0.first() != Some(&first) {
-                continue;
-            }
-            let of = self.offsets[n].0.clone();
-            let Some((sources, outputs, distance, closed)) = self.offset_chain(&of) else { continue };
-            if (distance.abs() - size.abs()).abs() > OFF {
-                continue;
-            }
+    /// The offset whose first curve is `named` and whose distance is `size`, signed as the
+    /// file has it, with its dimension; else the only one of that distance with it among the
+    /// curves it is of.
+    fn offset(&mut self, named: u64, size: f64, item: u64) -> Option<()> {
+        let fits = |to: &Self, n: usize| {
+            let (of, written) = &to.offsets[n];
+            let chain = to.offset_chain(of).filter(|_| !written && of.iter().step_by(2).any(|c| *c == named))?;
+            ((chain.2.abs() - size.abs()).abs() <= OFF).then_some((n, chain))
+        };
+        let mut all: Vec<_> = (0..self.offsets.len()).filter_map(|n| fits(self, n)).collect();
+        let first = all.iter().position(|(n, _)| self.offsets[*n].0.first() == Some(&named));
+        let one = first.or((all.len() == 1).then_some(0)).map(|k| all.swap_remove(k));
+        if let Some((n, (sources, outputs, distance, closed))) = one {
             self.offsets[n].1 = true;
             for (k, (source, _)) in sources.iter().enumerate() {
                 let out = outputs[k];
@@ -1566,7 +1929,8 @@ pub(super) fn uses(written: &[Value], id: u64) -> (Vec<Vec<V2>>, bool) {
 /// The sketch `plain`, which [`tables`] wrote of `curves`, with the dimensions and relations
 /// of the file's sketch `object`. What a relation that is not read names, or one the file's
 /// places do not hold, stays fixed. None: nothing of it could follow anything.
-pub(super) fn dimensioned(design: &Design, object: u64, curves: &[Curve], plain: &Value, params: &HashMap<u64, &Parameter>) -> Option<Dimensioned> {
+/// `around` says where it stands; without it every projection stays fixed.
+pub(super) fn dimensioned(design: &Design, object: u64, curves: &[Curve], plain: &Value, params: &HashMap<u64, &Parameter>, around: Option<&Around>) -> Option<Dimensioned> {
     if design.version != 8 || !(1..=MOST).contains(&curves.len()) {
         return None;
     }
@@ -1574,10 +1938,11 @@ pub(super) fn dimensioned(design: &Design, object: u64, curves: &[Curve], plain:
     let relations: Vec<Relation> = relations.into_iter().map(|id| relation(design, id)).collect();
     let dimensions: Vec<(u64, Option<Dimension>)> = dimensions.into_iter().map(|id| (id, dimension(design, id))).collect();
     let measured: Vec<&Dimension> = dimensions.iter().filter_map(|d| d.1.as_ref()).collect();
+    let sources = around.map(|a| projections(design, a)).unwrap_or_default();
     let mut held: BTreeSet<u64> = BTreeSet::new();
     // what is not read is known after the first time
     for _ in 0..4 {
-        let mut to = Drawing::new(design, curves, plain, params, &relations, &measured, &held)?;
+        let mut to = Drawing::new(design, curves, plain, params, &relations, &measured, &held, &sources)?;
         let mut unread: BTreeMap<&'static str, Vec<u64>> = BTreeMap::new();
         for ellipse in to.axis_lines() {
             unread.entry("an ellipse without its axes").or_default().push(ellipse);
@@ -1612,8 +1977,8 @@ pub(super) fn dimensioned(design: &Design, object: u64, curves: &[Curve], plain:
         if more.is_empty() {
             let regions = Followed::of(curves, plain);
             let free = |p: &Value| p["fixed"] == false;
-            let moves = to.sketch["points"].as_array()?.iter().any(free) || !to.items.is_empty();
-            return moves.then(|| Dimensioned { sketch: to.sketch, items: to.items, unread: unread.into_keys().collect(), regions });
+            let moves = to.sketch["points"].as_array()?.iter().any(free) || !to.items.is_empty() || !to.taken.is_empty();
+            return moves.then(|| Dimensioned { sketch: to.sketch, items: to.items, unread: unread.into_keys().collect(), regions, taken: to.taken });
         }
         held.extend(more);
     }
@@ -1665,7 +2030,7 @@ mod tests {
     /// The constraints written, without their ids, and what of the sketch is not read.
     fn written(file: &str) -> Vec<(String, Option<(Vec<Value>, Vec<&'static str>)>)> {
         sketches(file, |design, s, curves, plain, params| {
-            dimensioned(design, s, curves, plain, params).map(|d| {
+            dimensioned(design, s, curves, plain, params, None).map(|d| {
                 let mut all = d.sketch["constraints"].as_array().unwrap().clone();
                 all.iter_mut().for_each(|k| drop(k.as_object_mut().unwrap().remove("id")));
                 (all, d.unread)
@@ -1760,7 +2125,7 @@ mod tests {
 
     /// The offsets, or the patterns, of a file's last sketch.
     fn lists(file: &str, key: &str) -> Value {
-        sketches(file, |design, s, curves, plain, params| dimensioned(design, s, curves, plain, params).unwrap().sketch[key].clone()).pop().unwrap().1
+        sketches(file, |design, s, curves, plain, params| dimensioned(design, s, curves, plain, params, None).unwrap().sketch[key].clone()).pop().unwrap().1
     }
 
     #[test]
@@ -1789,6 +2154,103 @@ mod tests {
         let (constraints, unread) = written("onface").pop().unwrap().1.unwrap();
         assert_eq!(unread, ["an edge taken from a body"]);
         assert_eq!(in_short(&constraints), "diameter = d5, point_line_distance = d6, point_line_distance = d7");
+    }
+
+    /// The last sketch of a file, on the plane `z` = 10 (or `z`), with its projections.
+    fn projected(file: &str, z: f64) -> Dimensioned {
+        let found = sketches(file, |design, s, curves, plain, params| {
+            let feature = design.of(SKETCH_FEATURE).into_iter().find(|f| design.refs(*f).contains(&s)).unwrap_or_default();
+            // the curves of another sketch: a line from (0, 0) to its number
+            let curve_of = |_: u64, number: u64| Some((1, format!("l{number}"), [[0.0; 3], [number as f64 / 2.0, 0.0, 0.0], [number as f64, 0.0, 0.0]]));
+            let around = Around { feature, plane: [[0.0, 0.0, z], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], curve_of: &curve_of };
+            dimensioned(design, s, curves, plain, params, Some(&around))
+        });
+        found.into_iter().next_back().unwrap().1.unwrap()
+    }
+
+    /// The edges of a plate of 60 x 40 x 10 as SolidCraft gives them, its features from `F7` on.
+    fn plate() -> Value {
+        let edge = |name: &str, s: [f64; 3], e: [f64; 3]| {
+            let mid = [0, 1, 2].map(|k| (s[k] + e[k]) / 2.0);
+            json!({ "name": name, "start": s, "mid": mid, "end": e })
+        };
+        json!([{ "body": "Body1", "edges": [
+            edge("F7:side:l1|F7:top", [0.0, 0.0, 10.0], [60.0, 0.0, 10.0]), edge("F7:side:l2|F7:top", [60.0, 0.0, 10.0], [60.0, 40.0, 10.0]),
+            edge("F7:side:l3|F7:top", [60.0, 40.0, 10.0], [0.0, 40.0, 10.0]), edge("F7:side:l4|F7:top", [0.0, 40.0, 10.0], [0.0, 0.0, 10.0]),
+            edge("F7:side:l2|F7:side:l3", [60.0, 40.0, 0.0], [60.0, 40.0, 10.0]), edge("F7:side:l1|F7:bottom", [0.0, 0.0, 0.0], [60.0, 0.0, 0.0]),
+        ] }])
+    }
+
+    #[test]
+    fn a_projected_outline_is_linked_to_the_edges_it_is_taken_from() {
+        let got = projected("pjface", 10.0);
+        assert!(got.unread.is_empty());
+        let lines: Vec<&Taken> = got.taken.iter().filter(|t| t.curve.is_some()).collect();
+        assert_eq!((got.taken.len(), lines.len()), (4, 4));
+        // each line has two points of its own, fixed until it is linked
+        let own: BTreeSet<usize> = lines.iter().flat_map(|t| t.points.iter().copied()).collect();
+        assert_eq!(own.len(), 8);
+        assert!(own.iter().all(|p| *p > 0 && got.sketch["points"][*p]["fixed"] == true));
+        let mut rest = Rest { sketch: 3, unread: got.unread.clone(), taken: got.taken.clone() };
+        assert_eq!(rest.fixed(), BTreeSet::from([FROM_BODY]));
+        let mut sketch = got.sketch.clone();
+        assert!(link(&mut sketch, &mut rest, &plate(), &|n| placed(n, 5)));
+        assert!(rest.fixed().is_empty());
+        for (t, l) in lines.iter().zip(sketch["links"].as_array().unwrap()) {
+            assert_eq!(sketch["curves"][t.curve.unwrap()]["link"], l["id"]);
+            assert!(t.points.iter().all(|p| sketch["points"][*p]["link"] == l["id"]));
+            assert!(l["edge_name"].as_str().unwrap().starts_with("F@2:side:l"), "{l}");
+        }
+        write_links(&mut sketch, 11);
+        assert!(sketch["links"].as_array().unwrap().iter().all(|l| l["edge_name"].as_str().unwrap().ends_with("|F13:top")));
+        // an edge SolidCraft does not have there, or has twice, leaves the line as it is
+        let mut other = plate();
+        other[0]["edges"][0]["mid"][2] = json!(9.0);
+        let twice = other[0]["edges"][1].clone();
+        other[0]["edges"].as_array_mut().unwrap().push(twice);
+        let (mut sketch, mut rest) = (got.sketch.clone(), Rest { taken: got.taken.clone(), ..Rest::default() });
+        assert!(link(&mut sketch, &mut rest, &other, &|n| placed(n, 5)));
+        assert_eq!((rest.taken.len(), sketch["links"].as_array().unwrap().len()), (2, 2));
+        // none at all
+        let (mut sketch, mut rest) = (got.sketch.clone(), Rest { taken: got.taken.clone(), ..Rest::default() });
+        assert!(!link(&mut sketch, &mut rest, &Value::Null, &|n| placed(n, 5)));
+        assert_eq!(sketch, got.sketch);
+        // seen from another plane they do not run as the lines
+        assert_eq!(projected("pjface", 10.0).taken, projected("pjface", 0.0).taken);
+    }
+
+    #[test]
+    fn a_projected_corner_and_the_curves_of_another_sketch_are_linked() {
+        let got = projected("pjvert", 10.0);
+        let [Taken { curve: None, points, from: Source::Corner(at) }] = &got.taken[..] else { panic!("{:?}", got.taken) };
+        assert!(apart(*at, [60.0, 40.0, 10.0]) < 1e-9 && points.len() == 1);
+        let (mut sketch, mut rest) = (got.sketch.clone(), Rest { taken: got.taken.clone(), ..Rest::default() });
+        assert!(link(&mut sketch, &mut rest, &plate(), &|n| placed(n, 7)));
+        assert_eq!((&sketch["links"][0]["source"]["type"], &sketch["links"][0]["vertex_name"]), (&json!("vertex"), &json!("F@0:side:l2|F@0:side:l3|F@0:top")));
+        // the curve of the other sketch does not run as the line here: it is named and stays
+        let got = projected("pjsk", 0.0);
+        assert!(got.taken.is_empty() && got.unread == [FROM_BODY], "{:?}", got.unread);
+        let mut sketch = json!({ "curves": [{ "type": "circle", "c": 1, "fixed": true }], "points": [{}, {}] });
+        let mut rest = Rest { taken: vec![Taken { curve: Some(0), points: vec![1], from: Source::Curve(2, "c1".into()) }], ..Rest::default() };
+        assert_eq!(rest.fixed(), BTreeSet::from([FROM_SKETCH]));
+        assert!(link(&mut sketch, &mut rest, &Value::Null, &|_| None));
+        write_links(&mut sketch, 10);
+        assert_eq!(sketch["links"], json!([{ "id": "j1", "kind": "project", "source": { "type": "sketch_curve", "sketch": 12, "curve": "c1" } }]));
+        assert_eq!((&sketch["curves"][0], &sketch["points"][1]), (&json!({ "type": "circle", "c": 1, "link": "j1" }), &json!({ "link": "j1" })));
+    }
+
+    #[test]
+    fn a_name_of_solidcrafts_moves_with_its_features() {
+        assert_eq!(faces("F1:+z|F2:blend(F1:+x|F1:+y)"), ["F1:+z", "F2:blend(F1:+x|F1:+y)"]);
+        assert_eq!(placed("F5:+z|F12:blend(F5:+x|F6:side:F1a_F7)", 5).as_deref(), Some("F@0:+z|F@7:blend(F@0:+x|F@1:side:F1a_F7)"));
+        // a feature in front of the history
+        assert_eq!(placed("F4:+z|F5:+x", 5), None);
+        // a circle that starts elsewhere is the same, one of another size is not
+        let round = |a: f64, r: f64| [0.0, 0.5, 1.0].map(|t: f64| [r * (a + TAU * t).cos(), r * (a + TAU * t).sin(), 0.0]);
+        for (edge, same) in [(round(1.0, 5.0), true), (round(0.0, 5.1), false)] {
+            let edges = json!([{ "body": "B", "edges": [{ "name": "F5:a|F5:b", "start": edge[0], "mid": edge[1], "end": edge[2] }] }]);
+            assert_eq!(link_source(&Source::Edge(round(0.0, 5.0)), &named_edges(&edges), &|n| placed(n, 5)).is_some(), same);
+        }
     }
 
     #[test]
@@ -1829,7 +2291,7 @@ mod tests {
     #[test]
     fn what_the_file_fixes_or_measures_only_stays_so_and_a_kind_not_read_leaves_the_sketch_fixed() {
         let free = sketches("study2", |design, s, curves, plain, params| {
-            dimensioned(design, s, curves, plain, params).map(|d| {
+            dimensioned(design, s, curves, plain, params, None).map(|d| {
                 let points = d.sketch["points"].as_array().unwrap().iter().map(|p| p["fixed"] == false).collect::<Vec<_>>();
                 let circles = d.sketch["curves"].as_array().unwrap().iter().filter(|c| c["fixed"] == true).count();
                 (points, circles, d.items.len())
@@ -1845,7 +2307,7 @@ mod tests {
             assert_eq!((circles, dimensions), (0, items), "{name}");
         }
         // the first line fixed
-        let fixed = sketches("study", |design, s, curves, plain, params| dimensioned(design, s, curves, plain, params).map(|d| d.sketch["points"].as_array().unwrap().iter().filter(|p| p["fixed"] == true).count()));
+        let fixed = sketches("study", |design, s, curves, plain, params| dimensioned(design, s, curves, plain, params, None).map(|d| d.sketch["points"].as_array().unwrap().iter().filter(|p| p["fixed"] == true).count()));
         assert_eq!(fixed.last().unwrap(), &("c-fixed".to_string(), Some(3)));
     }
 
@@ -1867,7 +2329,7 @@ mod tests {
     fn points_at_one_place_that_nothing_ties_are_two_points() {
         // the first arc's centre stands on the origin, and no constraint holds it there
         let centre = sketches("link2", |design, s, curves, plain, params| {
-            let d = dimensioned(design, s, curves, plain, params).unwrap();
+            let d = dimensioned(design, s, curves, plain, params, None).unwrap();
             let arc = d.sketch["curves"].as_array().unwrap().iter().find(|c| c["type"] == "arc").unwrap().clone();
             d.sketch["points"][arc["c"].as_u64().unwrap() as usize].clone()
         });
@@ -1882,7 +2344,8 @@ mod tests {
     fn a_constraint_the_files_places_do_not_hold_is_not_written() {
         let wrong = sketches("plate", |design, s, curves, plain, params| {
             let [constraints, _] = listed_in(design, s).unwrap();
-            let mut to = Drawing::new(design, curves, plain, params, &[], &[], &BTreeSet::new()).unwrap();
+            let none = Sources::new();
+            let mut to = Drawing::new(design, curves, plain, params, &[], &[], &BTreeSet::new(), &none).unwrap();
             let mut turned: Vec<Constraint> = constraints.iter().map(|c| constraint(design, *c).unwrap()).collect();
             // the first line runs across: not up
             assert_eq!(turned[0].kind, HORIZONTAL);

@@ -22,6 +22,11 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
 - A profile by points is found again where the points are: a sketch that moves away from one
   loses it. `{"type": "curves", "loops": [["l1", "l2", ...]]}` names the region whose outer loop is
   exactly these curves, islands are holes, and follows every change (0.73.0).
+- A `project` link follows its edge only with `edge_name` (`vertex_name` for a corner: the
+  names of its faces with bars, in any order); `source.at` and `source.body` may be off, `body` must be
+  there. Without the name it loads and stands still; with a name no edge has the sketch fails.
+  Two linked lines that share a point lose a constraint at the first change: each needs points of
+  its own. A free curve may end on a linked point (0.73.0).
 - `sketch.solve` after `sketch.edit {sketch}` gives a sketch's open degrees of freedom (`dof`).
 - `sketch.project {axis}` gives a stub from −100 to 100 mm; it does not close a profile region.
 - A second projection of the same edge in one sketch is refused; make it once and reuse the id.

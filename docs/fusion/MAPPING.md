@@ -2671,8 +2671,8 @@ concentric circles, whatever holds between things that are all fixed.
 are fixed, the rest of the sketch follows (loss `sketch-partly-fixed`, which names the kinds):
 
 - a spline through its points, a conic: SolidCraft's are other curves (FORMAT.md);
-- an edge taken from a body: SolidCraft follows such an edge only by its own name for it
-  (`edge_name`, `F1:+x|F1:+z`), a link by place alone loads and does not move. Not written yet.
+- an edge taken from a body, a curve taken from another sketch, when it cannot be linked
+  ("Projected curves" below).
 
 A sketch of another stream, or one this cannot read at all, stays fixed whole (`sketch-fixed`).
 
@@ -2701,6 +2701,27 @@ follows its dimensions: a profile named by points loses its region when the sket
 from the point. It keeps its points when two regions have the same loop. Construction curves of
 the file are marked so when that changes no profile and nothing else uses the sketch.
 
+**Projected curves** (FORMAT.md "Projected curves") are `project` links: each curve and its
+points have `link` and `fixed`, the source is an edge, a vertex or a `sketch_curve`. SolidCraft
+follows an edge only by its own name for it (`edge_name`, `F1:+x|F1:+z`), which no file says:
+
+1. The history is decided on first with the projected curves fixed (below). Each has points of
+   its own even where two meet, as SolidCraft's own projections have; what the file ties to such a
+   point stands on the first curve's.
+2. The host gives the edges of every body in that history right before each sketch with a
+   projection (`Host::edges`: `timeline.roll_to`, `model.edges`). The file's edge is the one at
+   its place (start, middle, end within 1e-3 mm; a circle may start elsewhere); a corner is named
+   by the faces of the edges that meet there. The curve is linked only if the source, seen along
+   the sketch's normal, runs as the curve does; none or two such edges: it stays fixed.
+3. The history with the links is asked and kept when it gives the stored solids; a sketch that
+   SolidCraft refuses keeps its curves fixed and the rest is asked again. Else the first one stands.
+
+A name's feature numbers are kept by place in the history (`F@0`) until it is written. The
+sketch's plane itself stays where the file has it: it does not follow the face it was made on.
+Measured on 9 plain designs, command line and plugin alike: 40 of 43 changes of one parameter
+give Fusion's volume and centre; the other 3 lose the picked edge of a fillet or a chamfer in
+front of the sketch (written as a point, without a name).
+
 **The check decides** (`selfcheck::decide`): the history with these sketches
 (`History::with_dimensions`) is asked first and kept when it gives the stored solids. When
 SolidCraft refuses it and names a sketch, or a feature made of one, those sketches are fixed (loss
@@ -2709,7 +2730,7 @@ sketch fixed is what is decided on, as if no dimension had been read. Without a 
 asked and the sketches are fixed.
 
 That a sketch then moves as in Fusion is measured, by command line and by plugin alike: 46 plain
-sketches, 250 changes of one parameter, volume and centre as Fusion gives them for 209. The other 41
+sketches, 205 changes of one parameter, volume and centre as Fusion gives them for 166. The other 39
 are changes of curves held as above, of sketches the file leaves with open degrees of freedom
 (each program moves those its own way) or of holes moved onto the plate's rim. **Trap:** after a change of a pattern's
 count Fusion does not come back to the same state; change one parameter of a fresh design each.

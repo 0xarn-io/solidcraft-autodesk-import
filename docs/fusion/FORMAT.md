@@ -595,6 +595,7 @@ the first group; the classes are of the modules `Fusion`, `MSketch` and `Geometr
 | sketch spline | `D82E012F`, with its curve object `F81C561A` and `2243F105`; `EE518F9E`; a conic `111A78C2` | |
 | sketch text | `E0618268`, its box held by the constraint `8B369926`; older `F0B1AFA3` ("Extrude", "A sketch text") | |
 | sketch ellipse and elliptic arc | `FF23079A` | |
+| a sketch's projection; what it made; a picked corner's copy | `F1451EC8`, `CA72DD8E`; `994C518A` | |
 | sketch constraint | `60403D47`; subclass `40800FB9` | |
 | sketch dimension | `8C780195` (linear, offset), `6EEAFDE5` (angular), `8EDAC24D` (radial), `664AD49F` (diameter) | |
 | extrude | `DD405BC2` | `3FED63D9` |
@@ -2035,8 +2036,9 @@ to its parameter item (**null = a user parameter**, 4272); s16 **the expression*
   | `8B369926` | | a text's box | the text, its four lines |
 
   - **Offset** `D3BD153B`: the sketch, the kind, u32 count, then pairs: a source curve, the
-    curve made of it; `00`. The distance is a dimension `8C780195` of kind `1000000000` on the
-    first source; negative is the other side. An offset to two sides is two constraints and two
+    curve made of it; `00`. The distance is a dimension `8C780195` of kind `1000000000` on one of
+    the sources, mostly the first (`pjoffs`, an offset of a projected outline: the third);
+    negative is the other side. An offset to two sides is two constraints and two
     dimensions (the second `-d2`), in the same order. The centre of an arc an offset made is a
     point with flag byte 7 (below).
   - **Rectangular pattern** `40800FB9`: three flag bytes (the distances are 0 spacings or 1 the
@@ -2083,6 +2085,23 @@ to its parameter item (**null = a user parameter**, 4272); s16 **the expression*
   the sketch's origin has `00 00 00 01 01 01 00 00`. Of the 12 bytes behind a line's or
   circle's references byte 2 is 1 when the user fixed it, byte 4 when it is projected (byte 7:
   construction, above).
+- **Projected curves.** Behind its placement `7B6C3C2D` the sketch's feature `8DA771B7`
+  (version 5) has u32 0, u32 count and a reference to one `F1451EC8` for each projection made
+  in it (Project, or the outline Fusion takes when a sketch is made on a face):
+  - **`F1451EC8`** (version 4): a reference to what it made, `CA72DD8E`; a byte, 01 for the
+    outline of a face taken so, 00 for something picked; f64 0.001; u32 1 for a face, 3 for an
+    edge, a corner or a sketch's curve; the sketch's feature; the holder `2CA5A1CD` of the picks:
+    `5662F619` for a body's edge, corner or face, `5A1BF548` for a curve of a sketch.
+  - **`CA72DD8E`** (version 0): from the header `00 00`, u32 count, then for each curve or point
+    made a reference to the mark of its source (`4B31DA1B` of a body, `CB4F4CC2` of a sketch) and
+    **the u64 object id of the sketch's curve or point**.
+  - **The source.** A single pick keeps the copy of its edge (`50AEE8B4`, `B0B3FA59`) or corner
+    (`994C518A` version 0: 3 f64, cm, `01`, the mark); its mark is another object than the
+    entry's. Of a face each edge has a copy that ends with the very mark of its entry. A sketch's
+    curve is named as any pick of one (`E2CEFD18`).
+  - Seen: whole outlines, a hole's rim, a fillet's arc, a corner, an edge from the side, a line
+    of another sketch (`pjface.f3d`, `pjvert.f3d`, `pjsk.f3d`, `onface.f3d`). Open: what Include
+    3D geometry, Intersect and a projection that comes out as an ellipse or a spline store.
 - **Two points at one place are two points.** Lines that only start at one place, with no
   coincidence between them, come apart when Fusion solves the sketch (`link2.f3d`: an arc's
   centre on the origin, not held there; `study.f3d` sketches `angle` and `c-hpoints`).
