@@ -5,7 +5,7 @@ An unofficial build of the SolidCraft plugin from this fork, for trying the Fusi
 on top of the official 0.5.1. The official releases are at
 [patrickiel/solidcraft-autodesk-import](https://github.com/patrickiel/solidcraft-autodesk-import/releases).
 
-- Built from commit `bfe08dee0919208e7939d5305d0d77498866956a`. The code targets SolidCraft 0.72.1; it was tested on 0.73.0 only.
+- Built from commit `bfe08dee0919208e7939d5305d0d77498866956a`. The code targets SolidCraft 0.72.1; it was tested on 0.74.0 only.
 - It carries the version number 0.5.1, the same as the code it is based on: it is not the official 0.5.1.
 - New for Fusion designs: colours and materials, joints with their motion links and grounds, mesh
   bodies, canvases and decals, threads over a part of a face, timeline groups, construction points
