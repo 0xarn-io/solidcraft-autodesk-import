@@ -359,6 +359,47 @@ pub fn steps_of(blob: &Blob, each: impl FnMut(usize, Vec<Result<Solid, Blocked>>
     brep::read_steps(&parsed, &stream, each)
 }
 
+/// The feature (its object in the design `design`) each step of the history of a `.smbh` is of,
+/// the oldest step first ([`history::makers_of_steps`]).
+pub fn step_features(design: &[u8], blob: &Blob) -> Result<Vec<Vec<u64>>, Blocked> {
+    let (parsed, stream) = parsed(blob)?;
+    let numbers: Vec<_> = brep::step_numbers(&parsed, &stream)?.into_iter().map(|s| s.0).collect();
+    history::makers_of_steps(design, &numbers).ok_or_else(|| Blocked::one("the table of operations is not read"))
+}
+
+/// The steps behind the bodies of each blob with a history of the design in `data`, as far as
+/// they are read; `blob` counts among [`blob_members`].
+pub(crate) fn trails(data: &[u8]) -> Vec<history::stood::Trail> {
+    let members = blob_members(data).unwrap_or_default();
+    let structure = structure::of_design(data).ok();
+    let one = |(blob, member): (usize, &BlobMember)| {
+        let read = member.read(data).ok()?;
+        let (parsed, stream) = parsed(&read).ok()?;
+        let lists = structure.iter().flat_map(|s| &s.components).flat_map(|c| &c.blobs).filter(|l| l.history && l.name == member.name);
+        let keys = lists.flat_map(|l| l.bodies.iter().chain(&l.left_out)).copied().collect();
+        let (numbers, bodies): (Vec<_>, Vec<_>) = brep::step_numbers(&parsed, &stream).ok()?.into_iter().unzip();
+        Some(history::stood::Trail { blob, makers: history::makers_of_steps(data, &numbers)?, bodies, keys })
+    };
+    members.iter().enumerate().filter(|m| m.1.history).filter_map(one).collect()
+}
+
+/// The bodies after the steps `steps` of the blob `blob` ([`trails`]).
+pub(crate) fn bodies_at(data: &[u8], blob: usize, steps: &[usize]) -> Result<Vec<Vec<history::stood::Stored>>, String> {
+    let members = blob_members(data).map_err(|e| e.to_string())?;
+    let read = members.get(blob).ok_or("its blob is not in the file")?.read(data).map_err(|e| e.to_string())?;
+    let (parsed, stream) = parsed(&read).map_err(|e| e.to_string())?;
+    let steps = brep::bodies_at(&parsed, &stream, steps).map_err(|e| e.to_string())?;
+    let one = |(record, key, body): brep::StepBody| {
+        let (solid, open) = body.map_err(|e| e.to_string())?;
+        let (text, surfaces) = match open {
+            true => (autodesk_core::step::write_open(&solid, "Body"), [solid.solids.len(), solid.faces.len()]),
+            false => (autodesk_core::step::write(&solid, "Body"), [0; 2]),
+        };
+        Ok(history::stood::Stored { record, key, text: text.into(), surfaces })
+    };
+    steps.into_iter().map(|s| s.into_iter().map(one).collect()).collect()
+}
+
 /// The body with the key `key` of a blob with a history (`.smbh`) as the feature that made it
 /// left it ([`brep::read_as_made_in`]).
 pub fn as_made(blob: &Blob, key: u64) -> Result<Solid, Blocked> {

@@ -344,7 +344,7 @@ pub fn history_steps(args: &Args) -> Result<u8, String> {
                 }
                 let mut document = autodesk_core::design::body_only("", component.name.as_deref().unwrap_or_default());
                 document["features"] = Value::Array(features);
-                let of = json!({ "component": component.name, "steps": steps, "unread": unread, "document": document });
+                let of = json!({ "component": component.name, "steps": steps, "features": fusion_core::step_features(design, blob).ok(), "unread": unread, "document": document });
                 let file = args.outdir.join(format!("steps-{}-{}.json", number + 1, component.id));
                 std::fs::write(&file, of.to_string()).map_err(|e| format!("{}: {e}", file.display()))?;
             }

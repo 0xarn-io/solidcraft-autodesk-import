@@ -13,6 +13,8 @@ use autodesk_core::measure::{self, Measure, Tolerance, Verdict, ABS, REL};
 use autodesk_core::step;
 use serde_json::{json, Value};
 
+use crate::history::stood::{Stands, Stored, Way};
+use std::rc::Rc;
 use crate::history::{folders, rooted, sheet_rules, views, Around, Feature, History};
 use crate::import::{self, Read};
 use crate::{joints, looks, meshes, pictures, status_colors, Error};
@@ -1362,7 +1364,137 @@ fn decide(candidate: import::Candidate, host: &mut Option<&mut dyn Host>, keep: 
             }
         }
     }
+    match stood(&as_read, &kept, host) {
+        Ok(None) => {}
+        Ok(Some((h, second))) => return linked(import::Candidate { history: Ok(h), ..as_read }, second, host),
+        // why its features cannot stand as their results either
+        Err(why) => kept.about["results"] = json!(why),
+    }
     linked(as_read, kept, host)
+}
+
+/// How often a history is read again with more features that stand as their results.
+const STOOD_LOOKS: usize = 8;
+
+/// The history of `candidate`, which `kept` says is not given, with the features that are not
+/// built standing as what they did to the solids (docs/fusion/MAPPING.md "A feature that stands
+/// as its result"), when it then gives the stored solids; none: it is not asked for. An error: why
+/// that gives no history either.
+fn stood(candidate: &import::Candidate, kept: &Decided, host: &mut Option<&mut dyn Host>) -> Result<Option<(History, Decided)>, String> {
+    let wanted = kept.about["outcome"] == "solids" && !candidate.left_out && candidate.stored.as_ref().is_some_and(|s| !s.is_empty());
+    let (Some(again), Some(host)) = (candidate.again.as_ref().filter(|_| wanted), host.as_mut()) else { return Ok(None) };
+    let mut stands = Stands::new();
+    let (mut last, mut about) = (candidate.history.as_ref().ok().cloned(), kept.about.clone());
+    let mut ways: Vec<(Rc<str>, Rc<str>, Way)> = Vec::new();
+    for _ in 0..STOOD_LOOKS {
+        if let Some(h) = &last {
+            let message = about["message"].as_str().unwrap_or_default();
+            let had = stands.len();
+            if about["reason"] == "history-rebuild" {
+                for (_, f) in h.origins.iter().filter(|(name, _)| names(message, name)) {
+                    stands.entry(*f).or_insert((false, message.to_string()));
+                }
+            }
+            if stands.len() == had {
+                if h.course.is_empty() && had == 0 {
+                    // where each step of the file stands is read with it
+                    last = again.read(&stands, &mut |_, _| Way::default()).ok();
+                }
+                let f = last.as_ref().and_then(|h| departs(h, again, *host)).ok_or("which feature departs from the file is not told")?;
+                match stands.get_mut(&f) {
+                    // with the whole body, where parts of it do not give the solid
+                    Some(stand) if stand.0 => return Err(format!("{message} (with whole bodies too)")),
+                    Some(stand) => stand.0 = true,
+                    None => drop(stands.insert(f, (false, "SolidCraft gives it another shape".into()))),
+                }
+            }
+        }
+        let h = again.read(&stands, &mut |was, is| {
+            if let Some(known) = ways.iter().find(|w| w.0 == was.text && w.1 == is.text) {
+                return known.2.clone();
+            }
+            let way = way_between(was, is, *host);
+            ways.push((was.text.clone(), is.text.clone(), way.clone()));
+            way
+        });
+        let h = h.map_err(|r| r.message)?;
+        stands = h.stood.clone();
+        let out = decide_without_names(import::Candidate { history: Ok(h.clone()), ..candidate.clone() }, &mut Some(&mut **host), false);
+        if out.about["outcome"] == "history" {
+            return Ok(Some((h, out)));
+        }
+        (last, about) = (Some(h), out.about);
+    }
+    Err(format!("{} features stand as their results, and the history still is not built", stands.len()))
+}
+
+/// The measured solids `bodies` as the stored bodies [`compared`] takes.
+fn as_stored(bodies: &[Value]) -> Vec<Value> {
+    let one = |b: &Value| json!({ "volume": b["volume_mm3"], "area": b["area_mm2"], "bbox": [b["bbox"]["min"], b["bbox"]["max"]], "center": b["center_of_mass"] });
+    bodies.iter().map(one).collect()
+}
+
+/// The first feature of the file after which the history `h` does not give the solids the file
+/// keeps from then; none: that is not told.
+fn departs(h: &History, again: &import::Again, host: &mut dyn Host) -> Option<u64> {
+    let mut look = |document: Value| {
+        let reply = host.look(&mut |out| serde_json::to_writer(out, &document).map_err(std::io::Error::other)).ok()?;
+        not_built(&reply, &[], usize::MAX).is_none().then(|| solids_apart(&reply).0)
+    };
+    // the steps that a feature written here ends
+    let ends: Vec<(u64, usize, usize, usize)> = h.course.iter().filter_map(|&(f, blob, step)| {
+        let end = h.features.iter().rposition(|x| h.origins.get(x.name()) == Some(&f))?;
+        Some((f, blob, step, end + 1))
+    }).collect();
+    let mut stands = |&(_, blob, step, end): &(u64, usize, usize, usize)| {
+        let bodies = again.solids(blob, step)?;
+        let mut document = autodesk_core::design::body_only("", "Body");
+        document["features"] = bodies.iter().enumerate().map(|(k, b)| autodesk_core::design::import_feature(k + 1, &format!("Body {k}"), &format!("Body {k}.step"), b.text.to_string(), 0)).collect();
+        let want = if bodies.is_empty() { Vec::new() } else { as_stored(&look(document)?) };
+        let mut part = h.clone();
+        part.features.truncate(end);
+        let got = look(alone_document("Body", &part)).unwrap_or_default();
+        Some(got.len() == want.len() && (want.is_empty() || compared(&want.iter().collect::<Vec<_>>(), &got).is_ok()))
+    };
+    let (mut low, mut high) = (0, ends.len());
+    while low < high {
+        let middle = (low + high) / 2;
+        match stands(&ends[middle])? {
+            true => low = middle + 1,
+            false => high = middle,
+        }
+    }
+    ends.get(low).map(|e| e.0)
+}
+
+/// The way SolidCraft gets the body `is` from the body `was` by what a feature took away and
+/// added; it gets it by none: the whole body.
+fn way_between(was: &Stored, is: &Stored, host: &mut dyn Host) -> Way {
+    let mut bodies = |features: Vec<Feature>| {
+        let mut document = autodesk_core::design::body_only("", "Body");
+        document["features"] = Value::Array(History { features, ..History::default() }.written(1, 0));
+        let reply = host.look(&mut |out| serde_json::to_writer(out, &document).map_err(std::io::Error::other)).ok()?;
+        not_built(&reply, &[], usize::MAX).is_none().then(|| solids_apart(&reply).0)
+    };
+    let brought = |name: &str, of: &Stored| Feature::Stored { name: name.into(), named: name.into(), step: of.text.clone(), surfaces: of.surfaces };
+    // nothing left of the one body without the other is a failure
+    let mut pieces = |one: &Stored, less: &Stored| -> Vec<String> {
+        let cut = Feature::Combine { name: "Cut".into(), operation: "cut", target: "Part".into(), tools: vec!["Less".into()], keep: false };
+        let left = bodies(vec![brought("Part", one), brought("Less", less), cut]).unwrap_or_default();
+        left.iter().filter_map(|b| Some(b["name"].as_str()?.strip_prefix("Part")?.to_string())).collect()
+    };
+    let way = Way { cut: pieces(was, is), join: pieces(is, was) };
+    if way == Way::default() {
+        return way;
+    }
+    let mut taken = BTreeSet::new();
+    let mut features = vec![brought("Body", was)];
+    features.extend(crate::history::stood::written(&way, "Body", "Step", was, is, &mut |name| crate::history::called::free(&name, &mut taken)));
+    let given = bodies(vec![brought("Body", is)]).zip(bodies(features));
+    match given.is_some_and(|(want, got)| compared(&as_stored(&want).iter().collect::<Vec<_>>(), &got).is_ok()) {
+        true => way,
+        false => Way::default(),
+    }
 }
 
 /// [`decide`] with every edge a feature picks told by a point on it, and projected curves fixed.
@@ -2112,6 +2244,8 @@ fn history_title(code: &str) -> (&'static str, &'static str, &'static str) {
         "pasted-bodies" => ("Pasted bodies written as solids", "feature", "degraded"),
         "sketches-of-base-features" => ("Sketches of a base feature copied", "sketch", "degraded"),
         "sketches-of-other-components" => ("Sketches of another component copied", "sketch", "degraded"),
+        "stored-step" => ("Feature that stands as its result", "feature", "degraded"),
+        "feature-not-built" => ("Feature that changes no solid left out", "feature", "degraded"),
         "extrude-of-several-sketches" => ("Extrude of several sketches split", "extrude", "degraded"),
         "thin-outlines-drawn" => ("Outline of a thin extrude drawn", "sketch", "degraded"),
         "extrude-of-faces-and-sketch" => ("Extrude of faces and a sketch split", "extrude", "degraded"),
@@ -2958,6 +3092,7 @@ mod tests {
             stored: Some(vec![stored()]),
             joined: vec![],
             placements: vec![(UNIT, [0.0; 3])],
+            again: None,
         }
     }
 

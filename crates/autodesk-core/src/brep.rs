@@ -3520,6 +3520,59 @@ pub fn read_as_made_in(parsed: &Parsed, node: &[u8], id: i32) -> Result<Solid, B
 /// given the step's number from 1 and its bodies, each read on its own, or why it is no
 /// solid that is carried over.
 pub fn read_steps(parsed: &Parsed, node: &[u8], mut each: impl FnMut(usize, Vec<Result<Solid, Blocked>>)) -> Result<(), Blocked> {
+    walk_steps(parsed, node, |step, stream, _, bodies| {
+        let read = bodies.iter().map(|&body| {
+            let one = Stream { data: stream.data, version: stream.version, records: stream.records.clone(), definitions: stream.definitions.clone() };
+            model(one, &[body], 0)
+        });
+        each(step, read.collect());
+    })
+}
+
+/// Of each step of the history kept with the model, the oldest first, the numbers it wrote into
+/// the tags of its faces and edges (docs/fusion/FORMAT.md "The history behind the model") and
+/// the records of the bodies after it.
+pub fn step_numbers(parsed: &Parsed, node: &[u8]) -> Result<Vec<(BTreeSet<i32>, BTreeSet<usize>)>, Blocked> {
+    let own = parsed.with_history(node)?.0;
+    let mut out = Vec::new();
+    walk_steps(parsed, node, |_, stream, state, bodies| {
+        let mut numbers = BTreeSet::new();
+        for &(before, after) in &state.changes {
+            let Some(now) = after.and_then(|n| stream.records.get(n)) else { continue };
+            let old = before.and_then(|b| own.records.get(b)).map(|r| tag_numbers(own.data, r)).unwrap_or_default();
+            numbers.extend(tag_numbers(stream.data, now).difference(&old));
+        }
+        out.push((numbers, bodies.clone()));
+    })?;
+    Ok(out)
+}
+
+/// A body after a step: its record, its identifier, and the body, a surface body too
+/// ([`Bodies::read_open`]) with whether it is one.
+pub type StepBody = (usize, Option<i32>, Result<(Solid, bool), Blocked>);
+
+/// The bodies after the steps `steps` (from 1) of the history kept with the model.
+pub fn bodies_at(parsed: &Parsed, node: &[u8], steps: &[usize]) -> Result<Vec<Vec<StepBody>>, Blocked> {
+    let mut out = vec![Vec::new(); steps.len()];
+    walk_steps(parsed, node, |step, stream, _, bodies| {
+        for (k, _) in steps.iter().enumerate().filter(|s| *s.1 == step) {
+            out[k] = bodies.iter().map(|&body| {
+                let copy = || Stream { data: stream.data, version: stream.version, records: stream.records.clone(), definitions: stream.definitions.clone() };
+                let mut read = model(copy(), &[body], 0).map(|s| (s, false));
+                if read.as_ref().is_err_and(|why| why.reasons.iter().any(|r| r == NOT_CLOSED)) {
+                    read = body_at(&mut copy(), body, true).map(|s| (s, true)).map_err(|reasons| Blocked { reasons });
+                }
+                (body, stream.records.get(body).and_then(|r| body_id(stream.data, r)), read)
+            }).collect();
+        }
+    })?;
+    Ok(out)
+}
+
+/// Goes through the steps of the history kept with the model, the oldest first: `each` is given
+/// the step's number from 1, the records as they were after it, what it changed and its body
+/// records.
+fn walk_steps(parsed: &Parsed, node: &[u8], mut each: impl FnMut(usize, &Stream<'_>, &State, &BTreeSet<usize>)) -> Result<(), Blocked> {
     let (mut stream, history) = parsed.with_history(node)?;
     let own = stream.records.clone();
     let is_body = |n: &usize| own.get(*n).is_some_and(|r| r.name == "body");
@@ -3542,18 +3595,9 @@ pub fn read_steps(parsed: &Parsed, node: &[u8], mut each: impl FnMut(usize, Vec<
     for state in history {
         undone.push(undo(&mut stream, &own, &mut holds, state).ok_or_else(|| Blocked::one("malformed history (record outside the stream)"))?);
     }
-    for (step, held) in undone.into_iter().rev().enumerate() {
+    for (step, (held, state)) in undone.into_iter().rev().zip(history.iter().rev()).enumerate() {
         redo(&mut stream, &own, &mut holds, held);
-        let read = after[step].iter().map(|&body| {
-            let one = Stream {
-                data: stream.data,
-                version: stream.version,
-                records: stream.records.clone(),
-                definitions: stream.definitions.clone(),
-            };
-            model(one, &[body], 0)
-        });
-        each(step + 1, read.collect());
+        each(step + 1, &stream, state, &after[step]);
     }
     Ok(())
 }
@@ -5400,6 +5444,56 @@ pub struct TaggedFace {
     pub surface: Option<Surface>,
 }
 
+/// The tags of a tag attribute record behind its name: three numbers, the text again, the
+/// count; each tag: its text's length, the text, a number, the count of its numbers, they, 0.
+fn tag_list(f: &mut Fields<'_>) -> Field<Vec<(String, Vec<i32>)>> {
+    for _ in 0..3 {
+        f.int()?;
+    }
+    let Value::Text(_) = f.next()? else {
+        return Err(());
+    };
+    let count = f.int()?;
+    let mut tags = Vec::new();
+    for _ in 0..count {
+        let length = f.int()?;
+        let Value::Text(text) = f.next()? else {
+            return Err(());
+        };
+        if text.len() != length as usize {
+            return Err(());
+        }
+        f.int()?;
+        let numbers = f.int()?;
+        let numbers = (0..numbers).map(|_| f.int()).collect::<Field<Vec<i32>>>()?;
+        if f.int()? != 0 {
+            return Err(());
+        }
+        tags.push((String::from_utf8_lossy(text).into_owned(), numbers));
+    }
+    Ok(tags)
+}
+
+/// The numbers in the tags of `record`; none when it is no tag attribute record.
+fn tag_numbers(data: &[u8], record: &Record) -> BTreeSet<i32> {
+    if record.name != CUSTOM_ATTRIBUTE {
+        return BTreeSet::new();
+    }
+    let mut f = Fields { data, at: record.fields.start, end: record.fields.end };
+    let mut read = || -> Field<Vec<(String, Vec<i32>)>> {
+        f.reference()?;
+        f.int()?;
+        for _ in 0..3 {
+            f.reference()?;
+        }
+        if !matches!(f.next()?, Value::Text(t) if t == TAG_ATTRIBUTE) {
+            return Err(());
+        }
+        tag_list(&mut f)
+    };
+    read().into_iter().flatten().flat_map(|t| t.1).collect()
+}
+
 impl Reader<'_> {
     /// The tags of the tag attribute records on record `number`; none when one of them is
     /// not laid out as read.
@@ -5437,38 +5531,7 @@ impl Reader<'_> {
             {
                 continue;
             }
-            // three numbers, the text again, the count; each tag: its text's length, the
-            // text, a number, the count of its numbers, they, 0
-            let mut read = || -> Field<Vec<(String, Vec<i32>)>> {
-                for _ in 0..3 {
-                    f.int()?;
-                }
-                let Value::Text(_) = f.next()? else {
-                    return Err(());
-                };
-                let count = f.int()?;
-                let mut tags = Vec::new();
-                for _ in 0..count {
-                    let length = f.int()?;
-                    let Value::Text(text) = f.next()? else {
-                        return Err(());
-                    };
-                    if text.len() != length as usize {
-                        return Err(());
-                    }
-                    f.int()?;
-                    let numbers = f.int()?;
-                    let numbers = (0..numbers)
-                        .map(|_| f.int())
-                        .collect::<Field<Vec<i32>>>()?;
-                    if f.int()? != 0 {
-                        return Err(());
-                    }
-                    tags.push((String::from_utf8_lossy(text).into_owned(), numbers));
-                }
-                Ok(tags)
-            };
-            out.extend(read().ok()?);
+            out.extend(tag_list(&mut f).ok()?);
         }
         Some(out)
     }

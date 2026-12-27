@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 use crate::history::called::free;
 use crate::history::joints::Joints;
+use crate::history::stood::{Standing, Stands, Stored, Way};
 use crate::history::{History, Refusal};
 use crate::joints::{Assembly, Placed as Joined};
 use crate::structure::{self, Placed, Structure};
@@ -440,6 +441,70 @@ pub struct Read {
     pub pictures: BTreeMap<usize, Pictures>,
     /// Per design its mesh bodies.
     pub meshes: BTreeMap<usize, Meshes>,
+    /// Per design its bytes, for reading a history once more ([`Again`]).
+    pub kept: BTreeMap<usize, std::rc::Rc<Vec<u8>>>,
+}
+
+/// What a component's history is read from once more, with features that stand as their results
+/// ([`crate::history::stood`]).
+#[derive(Clone, PartialEq)]
+pub struct Again {
+    data: std::rc::Rc<Vec<u8>>,
+    /// The component's object in its design; none: its one component.
+    component: Option<u64>,
+    name: String,
+}
+
+impl std::fmt::Debug for Again {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Again({:?}, {})", self.component, self.name)
+    }
+}
+
+impl Again {
+    /// The history with the features `stands` standing as their results, and each other one at
+    /// which the reading is refused; `way` says how a body becomes another.
+    pub fn read<'w>(&self, stands: &Stands, way: &'w mut (dyn FnMut(&Stored, &Stored) -> Way + 'w)) -> Result<History, Refusal> {
+        let stand = Standing { component: self.component, features: stands.clone().into(), data: self.data.clone(), way: way.into(), trails: Default::default() };
+        let mut all = crate::history::of_design_with(&self.data, Some(&stand))?;
+        let none = || Refusal { code: "no-features", what: "of the component".into(), message: "the component is not found".into() };
+        let h = match all.len() {
+            1 => all.swap_remove(0).1?,
+            _ => return Err(none()),
+        };
+        let structure = structure::of_design(&self.data).map_err(|_| none())?;
+        let own = match self.component {
+            Some(id) => structure.components.iter().find(|x| x.id == id),
+            None => structure.components.first(),
+        };
+        finished(&self.data, own.map(|o| (&structure, o)), &self.name, h)
+    }
+}
+
+impl Again {
+    /// The solid bodies after the step `step` of the history behind the blob `blob`, as STEP.
+    pub fn solids(&self, blob: usize, step: usize) -> Option<Vec<Stored>> {
+        let mut all = crate::bodies_at(&self.data, blob, &[step]).ok()?.pop()?;
+        all.retain(|b| b.surfaces == [0; 2]);
+        Some(all)
+    }
+}
+
+/// The history `h` with the solids its copies and base features bring in.
+fn finished(data: &[u8], own: Option<(&Structure, &structure::Component)>, name: &str, mut h: History) -> Result<History, Refusal> {
+    let refuse = |code: &'static str, what: &str, message: String| Refusal { code, what: what.into(), message };
+    // a Combine's tools that stand as the copies the file keeps
+    if !h.tools().is_empty() {
+        tool_steps(data, own.map(|x| x.0), &mut h).map_err(|why| refuse("combine-body", "tool not read", format!("a body that a Combine takes is not read ({why})")))?;
+    }
+    // a base feature beside other features, a Form: its bodies as it made them
+    if !h.base_bodies().is_empty() {
+        base_steps(data, own, name, &mut h).map_err(|(form, what)| match form {
+            false => refuse("base-feature-body", "body not read", format!("a body of a base feature is not read ({what})")),
+            true => refuse("form", "body not read", format!("the body of a Form is not read ({what})")),
+        })?;
+    }
+    Ok(h)
 }
 
 /// A component whose design's history was read or refused, for `selfcheck::history`.
@@ -463,6 +528,8 @@ pub struct Candidate {
     pub joined: Vec<(u64, std::ops::Range<usize>)>,
     /// Where the design has it: rotation and translation (mm) of each of its placements.
     pub placements: Vec<([[f64; 3]; 3], [f64; 3])>,
+    /// What its history is read from once more; none: it is not.
+    pub again: Option<Again>,
 }
 
 /// The code of the bodies of components that are not placed, and what it says.
@@ -557,20 +624,7 @@ fn read_designs(
             });
             // base features, Forms or a PCB layer only: said so only when the stored bodies are exactly theirs
             let history = match history {
-                // a Combine's tools that stand as the copies the file keeps
-                Ok(mut h) if !h.tools().is_empty() => match tool_steps(&designs[d].1, own.map(|x| x.0), &mut h) {
-                    Ok(()) => Ok(h),
-                    Err(why) => refuse("combine-body", "tool not read", &format!("a body that a Combine takes is not read ({why})")),
-                },
-                h => h,
-            };
-            let history = match history {
-                // a base feature beside other features, a Form: its bodies as it made them
-                Ok(mut h) if !h.base_bodies().is_empty() => match base_steps(&designs[d].1, own, &out.plan.components[c].name, &mut h) {
-                    Ok(()) => Ok(h),
-                    Err((false, what)) => refuse("base-feature-body", "body not read", &format!("a body of a base feature is not read ({what})")),
-                    Err((true, what)) => refuse("form", "body not read", &format!("the body of a Form is not read ({what})")),
-                },
+                Ok(h) => finished(&designs[d].1, own, &out.plan.components[c].name, h),
                 Err(r) if crate::history::nothing_to_rebuild(r.code) => {
                     let own = own.map(|x| x.1);
                     let stored: Option<std::collections::BTreeSet<u64>> = own.map(|x| x.body_blobs().flat_map(|l| l.bodies.iter().map(|b| b.1)).collect());
@@ -583,7 +637,7 @@ fn read_designs(
                         (false, _) => refuse("form", "bodies not the stored ones", "the timeline holds Forms only, and the stored bodies are not exactly those the Forms name"),
                     }
                 }
-                other => other,
+                Err(r) => Err(r),
             };
             out.history.insert(c, history);
         }
@@ -649,7 +703,7 @@ fn read_designs(
         out.take(task, &name, &blob);
         // a design's bytes are given up when its bodies are read
         if tasks[done + 1..].iter().all(|t| t.design != task.design) {
-            designs[task.design].1 = Vec::new();
+            out.kept.insert(task.design, std::rc::Rc::new(std::mem::take(&mut designs[task.design].1)));
         }
     }
     Ok(out)
@@ -867,7 +921,7 @@ impl Read {
 
     /// The design document and the report. The STEP texts move into the document.
     pub fn write(self) -> Imported {
-        let Read { root, plan, bodies, refused, mut short, mut history, placed: overrides, hidden, pictures: hung, meshes } = self;
+        let Read { root, plan, bodies, refused, mut short, mut history, placed: overrides, hidden, pictures: hung, meshes, kept: designs } = self;
         let mut stored: Vec<Option<Vec<Value>>> = vec![Some(Vec::new()); plan.components.len()];
         let mut kept = vec![0usize; plan.components.len()];
         // per component, its bodies joined into another: the place among its solids, and
@@ -1145,6 +1199,7 @@ impl Read {
                     stored: stored[c].take(),
                     joined: joined[c].iter().filter_map(|(at, bodies)| Some((written.solids.get(c)?.get(*at)?.as_ref()?.0, bodies.clone()))).collect(),
                     placements: std::mem::take(&mut placements[c]),
+                    again: designs.get(&plan.components[c].design).map(|data| Again { data: data.clone(), component: plan.components[c].id, name: plan.components[c].name.clone() }),
                 })
             })
             .collect();

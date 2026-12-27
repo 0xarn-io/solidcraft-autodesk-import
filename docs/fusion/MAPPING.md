@@ -2974,6 +2974,32 @@ are changes of curves held as above, of sketches the file leaves with open degre
 (each program moves those its own way) or of holes moved onto the plate's rim. **Trap:** after a change of a pattern's
 count Fusion does not come back to the same state; change one parameter of a fresh design each.
 
+#### A feature that stands as its result
+
+A feature that is not read, that SolidCraft does not build or gives another shape costs only
+itself, not the history (`history::stood`, `selfcheck::stood`). In its place stands what it did to
+the solids, from the solids the file keeps from before it and after it (`FORMAT.md` "The history
+behind the model"):
+
+- **A body it changed** stays the same body: the stored solids from before and after come in, one
+  is cut from the other, and what the feature took away is cut from the body, what it added joined
+  to it, every piece by the name SolidCraft gives it. The features stand in a folder with the
+  feature's name. An edit of an earlier feature goes through it; the part taken away or added
+  stays where it is. SolidCraft is asked for the pieces and for whether they give the stored solid,
+  on the two solids alone; where they do not, the stored body takes the body's place and name, and
+  an earlier edit ends there.
+- **A body it made** comes in as the file keeps it, a surface body too; one it used up is removed.
+- **Which feature**: the one the reading is refused at, every one of a kind that is not read, the
+  one SolidCraft names in its refusal, or, when only the solids differ, the first after which the
+  history does not give the solids the file keeps from then (halving, two looks each). At most
+  `STOOD_LOOKS` rounds; the whole history is then checked as any other.
+- Which stored body is which: the one there is, the one the design lists by its key, the one its
+  maker made alone. Else the component keeps its exact solids, and `results` in its report says why.
+- Each is a loss item (`stored-step`, with the reason): its values change nothing here. A feature
+  no step is of is left out (`feature-not-built`).
+- Not yet: components with bodies moved in from another one; sketches that are refused; designs
+  that store surface bodies only.
+
 #### Timeline groups
 
 A group is a folder of SolidCraft's timeline (`timeline_groups`: `id`, `name`, `features` by their

@@ -37,6 +37,7 @@ pub mod pictures;
 pub mod views;
 pub mod called;
 pub(crate) mod folders;
+pub mod stood;
 pub use names::Around;
 pub(crate) use names::face_name;
 pub use axes::{Axle, Rod};
@@ -661,6 +662,16 @@ pub enum Feature {
         face: bool,
         more: Sides,
     },
+    /// A body as the file keeps it from before a feature that is not built here or from after it
+    /// ([`stood`]).
+    Stored {
+        name: String,
+        /// The name of the body it brings.
+        named: String,
+        step: Rc<str>,
+        /// Of a surface body its open shells and faces.
+        surfaces: [usize; 2],
+    },
     /// A box along the component's axes, a cylinder or a sphere, SolidCraft's own features.
     Primitive {
         name: String,
@@ -1139,7 +1150,7 @@ impl Feature {
             Feature::Combine { target, tools, .. } => std::iter::once(target).chain(tools).collect(),
             Feature::Fillet { body, .. } | Feature::Chamfer { body, .. } | Feature::Shell { body, .. } | Feature::Delete { body, .. } | Feature::SplitFace { body, .. } | Feature::Flange { body, .. } | Feature::Draft { body, .. } | Feature::Offset { body, .. } | Feature::Thread { body, .. } | Feature::Base { named: body, .. } => body.iter_mut().collect(),
             Feature::Mirror { bodies, made, .. } | Feature::Pattern { bodies, made, .. } | Feature::Circular { bodies, made, .. } => bodies.iter_mut().chain(made).collect(),
-            Feature::Remove { body, .. } | Feature::MoveFace { body, .. } | Feature::Coil { body, .. } | Feature::Tool { named: body, .. } => vec![body],
+            Feature::Remove { body, .. } | Feature::MoveFace { body, .. } | Feature::Coil { body, .. } | Feature::Tool { named: body, .. } | Feature::Stored { named: body, .. } => vec![body],
             Feature::Thicken { surface, body, .. } => vec![surface, body],
             Feature::Surface { body, .. } | Feature::ReverseNormal { body, .. } => vec![body],
             Feature::Patch { on: Rim::Edges(body, _), made, .. } => vec![body, made],
@@ -1171,14 +1182,14 @@ impl Feature {
         (!points.is_empty()).then_some((points, body))
     }
 
-    fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &str {
         match self {
             Feature::Sheet { name, .. } | Feature::Flange { name, .. } | Feature::Sketch { name, .. } | Feature::Extrude { name, .. } | Feature::Primitive { name, .. } | Feature::Revolve { name, .. }
             | Feature::Pipe { name, .. } | Feature::Rib { name, .. } | Feature::Sweep { name, .. } | Feature::Loft { name, .. } | Feature::Combine { name, .. } | Feature::Fillet { name, .. }
             | Feature::Chamfer { name, .. } | Feature::Hole { name, .. } | Feature::Offset { name, .. } | Feature::MoveFace { name, .. } | Feature::Shell { name, .. } | Feature::Delete { name, .. }
             | Feature::SplitFace { name, .. } | Feature::Draft { name, .. } | Feature::Thread { name, .. } | Feature::Coil { name, .. } | Feature::Base { name, .. } | Feature::Surface { name, .. }
             | Feature::Fill { name, .. } | Feature::Grown { name, .. } | Feature::Replace { name, .. } | Feature::Patch { name, .. } | Feature::ReverseNormal { name, .. } | Feature::Unstitch { name, .. }
-            | Feature::Stitch { name, .. } | Feature::Thicken { name, .. } | Feature::Tool { name, .. } | Feature::Move { name, .. } | Feature::Split { name, .. } | Feature::Remove { name, .. }
+            | Feature::Stitch { name, .. } | Feature::Thicken { name, .. } | Feature::Stored { name, .. } | Feature::Tool { name, .. } | Feature::Move { name, .. } | Feature::Split { name, .. } | Feature::Remove { name, .. }
             | Feature::Mirror { name, .. } | Feature::Pattern { name, .. } | Feature::Circular { name, .. } | Feature::Plane { name, .. } | Feature::Axis { name, .. } | Feature::Point { name, .. }
             | Feature::Scale { name, .. } => name,
         }
@@ -1415,6 +1426,13 @@ pub struct History {
     pub bodies: BTreeMap<u64, (u64, called::Called)>,
     /// What they are called in the design, by the record.
     pub called: BTreeMap<u64, String>,
+    /// The features that stand as their results ([`stood`]).
+    pub stood: stood::Stands,
+    /// Of a history read again ([`stood`]): the features with the blob and the step of the
+    /// history behind it that holds the bodies after each.
+    pub course: Vec<(u64, usize, usize)>,
+    /// The feature of the file each of its features is written for, by its name.
+    pub origins: BTreeMap<String, u64>,
 }
 
 /// What a history has besides when its sketches follow their dimensions
@@ -2021,7 +2039,7 @@ impl History {
     /// body `name`.
     fn reshaped(&self, name: &str) -> bool {
         self.features.iter().enumerate().any(|(k, f)| match f {
-            Feature::Base { .. } | Feature::Tool { .. } | Feature::Remove { .. } | Feature::Surface { .. } => false,
+            Feature::Base { .. } | Feature::Tool { .. } | Feature::Stored { .. } | Feature::Remove { .. } | Feature::Surface { .. } => false,
             // these leave a surface as it lies: they turn it over, part it at its edges, sew it
             Feature::Grown { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } => false,
             Feature::Thicken { body, .. } => *body == name,
@@ -2046,6 +2064,7 @@ impl History {
         };
         let of = |f: &Feature| match f {
             Feature::Base { surfaces, named, .. } if !removed(named.as_ref()) => *surfaces,
+            Feature::Stored { surfaces, named, .. } if !removed(Some(named)) => *surfaces,
             Feature::Surface { body, sheet, .. } if !removed(Some(body)) => [1, sheet.faces()],
             Feature::Patch { made, .. } if !removed(Some(made)) => [1, 1],
             Feature::Grown { made, faces, .. } if !removed(Some(made)) => [1, faces.len()],
@@ -2298,7 +2317,7 @@ impl History {
                     *angle = swapped(angle);
                 }
                 Feature::Scale { factors, .. } => factors.iter_mut().for_each(|f| *f = swapped(f)),
-                Feature::Fill { .. } | Feature::Replace { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Sweep { .. } | Feature::Loft { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Move { .. } | Feature::MoveFace { .. } | Feature::Split { .. } | Feature::Mirror { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Sheet { .. } => {}
+                Feature::Fill { .. } | Feature::Replace { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Sweep { .. } | Feature::Loft { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Stored { .. } | Feature::Move { .. } | Feature::MoveFace { .. } | Feature::Split { .. } | Feature::Mirror { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Sheet { .. } => {}
             }
         }
         let mut first: Vec<(&String, &String)> = new.iter().collect();
@@ -2617,6 +2636,12 @@ impl History {
                     if let Some(named) = named {
                         feature["body_names"] = json!([named]);
                     }
+                    feature
+                }
+                Feature::Stored { name, step, named, .. } => {
+                    let file = format!("{} {id}.step", autodesk_core::design::file_stem(name));
+                    let mut feature = autodesk_core::design::import_feature(id, name, &file, step.to_string(), component);
+                    feature["body_names"] = json!([named]);
                     feature
                 }
                 Feature::Tool { name, step, named, .. } => {
@@ -12612,6 +12637,21 @@ fn operation_pairs(design: &Design) -> Option<BTreeSet<(u64, u64)>> {
     Some(out)
 }
 
+/// The features the operations `numbers` of each step of a stored history belong to that no
+/// older step has (docs/fusion/FORMAT.md "The history behind the model").
+pub fn makers_of_steps(data: &[u8], numbers: &[BTreeSet<i32>]) -> Option<Vec<Vec<u64>>> {
+    let (_, meta, bulk) = structure::streams(data).ok()?;
+    let meta = structure::meta(&meta).ok()?;
+    let pairs = operation_pairs(&Design::new(&meta, &bulk).ok()?)?;
+    let mut seen = BTreeSet::new();
+    let each = numbers.iter().map(|numbers| {
+        let new: BTreeSet<u64> = numbers.iter().map(|n| u64::from(n.unsigned_abs())).filter(|n| seen.insert(*n)).collect();
+        let made: BTreeSet<u64> = pairs.iter().filter(|p| new.contains(&p.0)).map(|p| p.1).collect();
+        made.into_iter().collect()
+    });
+    Some(each.collect())
+}
+
 /// The feature that made the face with the tags `tags`: the last of `list` that an operation
 /// in them belongs to by `pairs`, a negative one (a face only trimmed) aside.
 fn made_by(pairs: &BTreeSet<(u64, u64)>, list: &[u64], tags: &[(String, Vec<i32>)]) -> Option<u64> {
@@ -13709,7 +13749,7 @@ fn pasted_as(design: &Design, f: u64, made: &HashMap<u64, usize>) -> Option<u64>
 }
 
 /// What the components of a design share.
-struct Shared<'a> {
+struct Shared<'a, 's> {
     /// The tagged faces of the design's model blobs, read when a feature names a face.
     faces: &'a dyn Fn() -> Vec<StoredFace>,
     stored: std::cell::OnceCell<Vec<StoredFace>>,
@@ -13754,6 +13794,10 @@ struct Shared<'a> {
     tilted: HashMap<u64, Vec<(u64, u64)>>,
     /// A curve that names no sketch: it may be any component's.
     orphan: Option<Refusal>,
+    /// The features that stand as their results.
+    stand: Option<&'a stood::Standing<'s>>,
+    /// The feature being read; none: the reading is not at the features.
+    at: std::cell::Cell<Option<u64>>,
 }
 
 /// The names in the expression `text`.
@@ -13773,12 +13817,12 @@ pub fn read(meta_stream: &[u8], bulk: &[u8]) -> Result<Vec<(u64, Result<History,
 /// As [`read`]; `faces` gives the tagged faces of the design's model blobs (`.smb`), asked
 /// for once when a feature names a face.
 pub fn read_with(meta_stream: &[u8], bulk: &[u8], faces: &dyn Fn() -> Vec<StoredFace>) -> Result<Vec<(u64, Result<History, Refusal>)>, Refusal> {
-    read_past(meta_stream, bulk, faces, &Vec::new, &KeptAlone::default, &|_, _| None, &|_, _| None, None)
+    read_past(meta_stream, bulk, faces, &Vec::new, &KeptAlone::default, &|_, _| None, &|_, _| None, None, None)
 }
 
 /// [`read_with`]; `blockers` is given, for each component, everything that stands in the
 /// way of its history ([`blockers`]). What is read and refused is the same with or without.
-fn read_past(meta_stream: &[u8], bulk: &[u8], faces: &dyn Fn() -> Vec<StoredFace>, body_faces: &dyn Fn() -> Vec<StoredFace>, alone: &dyn Fn() -> KeptAlone, sheet: &dyn Fn(&str, usize) -> Option<FlatSheet>, courses: &dyn Fn(&str, usize) -> Option<Courses>, mut blockers: Option<&mut Vec<(u64, Vec<Blocker>)>>) -> Result<Histories, Refusal> {
+fn read_past(meta_stream: &[u8], bulk: &[u8], faces: &dyn Fn() -> Vec<StoredFace>, body_faces: &dyn Fn() -> Vec<StoredFace>, alone: &dyn Fn() -> KeptAlone, sheet: &dyn Fn(&str, usize) -> Option<FlatSheet>, courses: &dyn Fn(&str, usize) -> Option<Courses>, mut blockers: Option<&mut Vec<(u64, Vec<Blocker>)>>, stand: Option<&stood::Standing>) -> Result<Histories, Refusal> {
     let unread = |why: String| refusal("streams", "", why);
     let meta = structure::meta(meta_stream).map_err(unread)?;
     let design = Design::new(&meta, bulk).map_err(unread)?;
@@ -13850,6 +13894,8 @@ fn read_past(meta_stream: &[u8], bulk: &[u8], faces: &dyn Fn() -> Vec<StoredFace
         texts: HashMap::new(),
         tilted: HashMap::new(),
         orphan: None,
+        stand,
+        at: Default::default(),
     };
     for group in SKETCH_CURVES {
         for id in design.of(group) {
@@ -13942,7 +13988,17 @@ fn read_past(meta_stream: &[u8], bulk: &[u8], faces: &dyn Fn() -> Vec<StoredFace
         Ok(borrowed(history, &list, count))
     };
     for part in &parts {
-        out.push((part.0, one(part, None).map_err(|r| naming(r, aside.get(&part.0)))));
+        if stand.is_some_and(|s| s.component.is_some_and(|c| c != part.0)) {
+            continue;
+        }
+        let mut read = one(part, None);
+        while let (Some(stand), Err(why)) = (stand.filter(|_| !moved.contains_key(&part.0)), &read) {
+            if !stand.add(&design, &part.1, shared.at.take(), why) {
+                break;
+            }
+            read = one(part, None);
+        }
+        out.push((part.0, read.map_err(|r| naming(r, aside.get(&part.0)))));
         if let (Some(all), Some((_, Err(first)))) = (blockers.as_deref_mut(), out.last()) {
             let from = moved.get(&part.0).and_then(|mover| brought(&design, changes.get()?.as_ref().ok()?, &shared.homes, *mover, &part.1).ok());
             let list = match moved.contains_key(&part.0) {
@@ -14236,6 +14292,7 @@ fn nothing_rebuilt(design: &Design, list: &[u64]) -> Option<Refusal> {
 /// them, and it says what of the design's parameters is not read. `brought`: the features of other components among them.
 #[allow(clippy::too_many_arguments)]
 fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u64], neutral: &[usize; NEUTRAL.len()], rest: Option<&BTreeSet<&str>>, brought: Option<&Brought>, past: Option<&Past>) -> Result<History, Refusal> {
+    shared.at.set(None);
     let carried_here = carried_sketches(design, list);
     if list.is_empty() {
         return Err(refusal("no-features", "of the component", "the timeline holds no feature of the component that makes or changes a body".into()));
@@ -14248,7 +14305,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     let mut errors: BTreeSet<u64> = list.iter().copied().filter(|f| failed(design, *f)).collect();
     for &f in list.iter().filter(|f| !errors.contains(f)) {
         let group = design.group(f);
-        if !is_read(group) {
+        if !is_read(group) && !shared.stand.is_some_and(|s| s.holds(f)) {
             let kind = KINDS.iter().find(|k| k.0 == group).map_or(group, |k| k.1);
             let kind = if kind.is_empty() { "an object of no class" } else { kind };
             if !others.iter().any(|o| o == kind) {
@@ -14371,7 +14428,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     };
     // the body records each feature made, when a feature that names bodies has to find them
     let mut records: HashMap<u64, Vec<u64>> = HashMap::new();
-    if brought.is_some_and(|b| !b.beside.is_empty())
+    if shared.stand.is_some()
+        || brought.is_some_and(|b| !b.beside.is_empty())
         || list.iter().any(|f| matches!(design.group(*f), COMBINE | CONTOUR_FLANGE | MOVE | MOVE_BODY | ALIGN | SCALE | SPLIT | MIRROR | PATTERN | CIRCULAR | REMOVE_BODY | TESSELLATE | SHELL | DELETE_FACE | REMOVE_FACES | SPLIT_FACE | MOVE_FACE | DRAFT | EMBOSS | THREAD | FILLET | CHAMFER | PATCH | REVERSE_NORMAL | UNSTITCH | STITCH | PATH_PATTERN | SURFACE_OFFSET | BOUNDARY_FILL))
         || list.iter().any(|f| design.group(*f) == SWEEP && sweep_header(design, *f).is_some_and(|h| h.solid[0] == 0))
         || list.iter().filter(|f| matches!(sweep(design, **f), Some((4, _)))).count() > 1
@@ -14618,6 +14676,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             }
             p.at.set(Some(f));
         }
+        shared.at.set(Some(f));
         remove_beside!(place);
         starts.push((f, out.features.len()));
         // the places of an earlier feature among the written ones
@@ -14639,6 +14698,75 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 work_planes.remove(0);
                 write_plane!(at, p);
             }
+        }
+        if let Some((whole, why)) = shared.stand.and_then(|s| s.features.borrow().get(&f).cloned()) {
+            let stand = shared.stand.expect("it holds the feature");
+            let kind = KINDS.iter().find(|k| k.0 == design.group(f)).map_or("Feature", |k| k.1);
+            let label = named(d, kind, place);
+            let no = |what: &str| refusal("stored-step", &label, format!("the {kind} {label} (object {f}) is not built ({why}), and its result does not stand in for it: {what}"));
+            out.stood.insert(f, (whole, why.clone()));
+            let result = stand.result(design, list, f).map_err(|e| no(&e))?;
+            let Some(stood::Result_ { trail, before, after }) = result else {
+                out.losses.push(Loss { code: "feature-not-built", count: 1, message: format!("the {kind} {label} is left out: {why}; the file's solids are the same before it and after it") });
+                continue;
+            };
+            let trail = &stand.trails()[trail];
+            let there = |r: &u64| !gone.contains(r) && !taken.iter().any(|t: &Taken| t.used.contains(r));
+            let now: Vec<u64> = list[..place].iter().filter_map(|m| records.get(m)).flatten().copied().filter(there).collect();
+            // the design's record of a stored body: the one there is, the one the body's key is of, or the one its maker made
+            let known_as = |body: &stood::Stored| -> Option<u64> {
+                if let (1, [one]) = (before.len(), &now[..]) {
+                    return Some(*one);
+                }
+                if let Some(one) = trail.record(design, body, &now) {
+                    return Some(one);
+                }
+                let born = trail.bodies.iter().position(|b| b.contains(&body.record))?;
+                let maker = trail.makers[born].iter().filter_map(|m| list.iter().position(|g| g == m)).max()?;
+                match records.get(&list[maker]).map(Vec::as_slice) {
+                    Some([one]) if now.contains(one) => Some(*one),
+                    _ => None,
+                }
+            };
+            for was in &before {
+                let is = after.iter().find(|a| a.record == was.record);
+                if is.is_some_and(|is| is.text == was.text) {
+                    continue;
+                }
+                let record = known_as(was).ok_or_else(|| no("which body it changes is not told"))?;
+                let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
+                let target = match pieces.get(&record) {
+                    Some(piece) => piece.clone(),
+                    None => known.named(design, &[record], &mut out.features).map_err(|(_, why)| no(&format!("it {why}")))?.pop().ok_or_else(|| no("the body it changes has no name"))?,
+                };
+                match is {
+                    None => {
+                        gone.insert(record);
+                        out.features.push(Feature::Remove { name: unique(label.clone()), body: target });
+                    }
+                    Some(is) => {
+                        let sheets = was.surfaces != [0; 2] || is.surfaces != [0; 2];
+                        let way = if whole || sheets { stood::Way::default() } else { (stand.way.borrow_mut())(was, is) };
+                        out.features.extend(stood::written(&way, &target, &label, was, is, &mut unique));
+                    }
+                }
+            }
+            let new: Vec<&stood::Stored> = after.iter().filter(|a| !before.iter().any(|b| b.record == a.record)).collect();
+            let made = records.get(&f).cloned().unwrap_or_default();
+            if new.len() != made.len() {
+                return Err(no("which of the bodies it makes is which is not told"));
+            }
+            for body in new {
+                let one = trail.record(design, body, &made).or(made.first().copied().filter(|_| made.len() == 1));
+                let record = one.filter(|r| !mirrored.contains(r)).ok_or_else(|| no("which of the bodies it makes is which is not told"))?;
+                mirrored.insert(record);
+                if body.surfaces != [0; 2] {
+                    surfaces.insert(record);
+                }
+                out.features.push(Feature::Stored { name: unique(label.clone()), named: format!("Body {record}"), step: body.text.clone(), surfaces: body.surfaces });
+            }
+            out.losses.push(Loss { code: "stored-step", count: 1, message: format!("the {kind} {label} stands as what it did to the solid, from the solids the file keeps from before it and after it: its own values do not change it here ({why})") });
+            continue;
         }
         if is_base(design.group(f)) {
             // its own bodies, as it made them: the model blob keeps each. A derived base
@@ -18774,6 +18902,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             }
         }
     }
+    shared.at.set(None);
     // the planes behind the last feature
     if past.is_none() && brought.is_none() && !list.is_empty() {
         for (at, p) in std::mem::take(&mut work_planes) {
@@ -18807,7 +18936,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     }
     // reading on past a refusal: the feature stepped over may be the extrude
     let stepped = past.is_some_and(|p| !p.skip.is_empty() || !others.is_empty());
-    if !stepped && !out.features.iter().any(|f| matches!(f, Feature::Patch { .. } | Feature::Extrude { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Sheet { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Surface { .. } | Feature::Base { .. } | Feature::Tool { .. })) {
+    if !stepped && !out.features.iter().any(|f| matches!(f, Feature::Patch { .. } | Feature::Extrude { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Sheet { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Surface { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Stored { .. })) {
         return Err(refusal("no-extrude", "", "the timeline holds no extrude".into()));
     }
     // in front the user parameters its parameters name, and those these name
@@ -18856,7 +18985,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             Feature::Fillet { radius, .. } => *radius = length,
             Feature::Chamfer { distance, .. } => *distance = length,
             Feature::Surface { sheet: Sheet::Extrude { distance, .. }, .. } => *distance = length,
-            Feature::Fill { .. } | Feature::Replace { .. } | Feature::Grown { .. } | Feature::Surface { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Rib { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Move { .. } | Feature::Scale { .. } | Feature::Split { .. } | Feature::Plane { .. } | Feature::Axis { .. } | Feature::Point { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::MoveFace { .. } | Feature::Shell { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Draft { .. } | Feature::Thicken { .. } | Feature::Sheet { .. } | Feature::Flange { .. } => {}
+            Feature::Fill { .. } | Feature::Replace { .. } | Feature::Grown { .. } | Feature::Surface { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Rib { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Stored { .. } | Feature::Move { .. } | Feature::Scale { .. } | Feature::Split { .. } | Feature::Plane { .. } | Feature::Axis { .. } | Feature::Point { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::MoveFace { .. } | Feature::Shell { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Draft { .. } | Feature::Thicken { .. } | Feature::Sheet { .. } | Feature::Flange { .. } => {}
         }
     }
     let mut made: HashMap<u64, Vec<String>> = HashMap::new();
@@ -18868,6 +18997,14 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         made.entry(object).or_default().extend(own.map(|f| f.name().to_string()));
     }
     out.groups = folders::read(design, &made);
+    out.course = shared.stand.map(|s| s.course(design, list)).unwrap_or_default();
+    for f in out.stood.keys() {
+        if let Some(features) = made.get(f).filter(|m| m.len() > 1) {
+            let name = named(design.bytes(*f), "Feature", 0);
+            out.groups.push(folders::Grouped { object: *f, name, features: features.clone() });
+        }
+    }
+    out.origins = made.iter().flat_map(|(f, names)| names.iter().map(|n| (n.clone(), *f))).collect();
     out.bulbs = views::read(design, &made, &out.features);
     // a path or a section in a sketch of its own is where the file has it; a whole path of a
     // sketch or of edges is followed, and its distances say nothing more
@@ -19492,7 +19629,7 @@ pub(crate) fn removed(meta: &Meta, bulk: &[u8]) -> BTreeSet<u64> {
 pub fn blockers(data: &[u8]) -> Result<Vec<(u64, Vec<Blocker>)>, Refusal> {
     let (_, meta, bulk) = structure::streams(data).map_err(|e| refusal("streams", "", e.to_string()))?;
     let mut out = Vec::new();
-    read_past(&meta, &bulk, &|| stored_faces(data, false), &|| stored_faces(data, true), &|| stored_alone(data), &|blob, record| flat_sheet(data, blob, record), &|blob, record| face_courses(data, blob, record), Some(&mut out))?;
+    read_past(&meta, &bulk, &|| stored_faces(data, false), &|| stored_faces(data, true), &|| stored_alone(data), &|blob, record| flat_sheet(data, blob, record), &|blob, record| face_courses(data, blob, record), Some(&mut out), None)?;
     Ok(out)
 }
 
@@ -19501,8 +19638,14 @@ pub type Histories = Vec<(u64, Result<History, Refusal>)>;
 
 /// The histories of the design in the archive `data` (a `.f3d`), by component ([`read`]).
 pub fn of_design(data: &[u8]) -> Result<Histories, Refusal> {
+    of_design_with(data, None)
+}
+
+/// [`of_design`], or the one component of it that `stand` names with its features that stand as
+/// their results: each at which the reading is refused becomes one.
+pub fn of_design_with(data: &[u8], stand: Option<&stood::Standing>) -> Result<Histories, Refusal> {
     let (_, meta, bulk) = structure::streams(data).map_err(|e| refusal("streams", "", e.to_string()))?;
-    read_past(&meta, &bulk, &|| stored_faces(data, false), &|| stored_faces(data, true), &|| stored_alone(data), &|blob, record| flat_sheet(data, blob, record), &|blob, record| face_courses(data, blob, record), None)
+    read_past(&meta, &bulk, &|| stored_faces(data, false), &|| stored_faces(data, true), &|| stored_alone(data), &|blob, record| flat_sheet(data, blob, record), &|blob, record| face_courses(data, blob, record), None, stand)
 }
 
 /// The tagged faces of the model blobs (`.smb`) of the design in the archive `data`, as far

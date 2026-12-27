@@ -202,8 +202,16 @@ Each `.smb` and `.smbh` member is the tagged stream Inventor keeps in `PmBRepSeg
   body; the second is the first feature that makes one. `Pen Cap` of `CAM Turning Pen Assembly.f3d`: step 2 is its revolve, step 3 its
   thread; `Head` of `TinyEngineer.f3d`: step 9 equals the history built up to `Extrude6` in
   volume, area and box. In a component whose body was moved in from another one
-  (ComponentFromBodies) step 2 is that body as it came. No record of a state that names its
-  feature was looked for: `tools/fusion_depart.py` pairs steps and features by their measures.
+  (ComponentFromBodies) step 2 is that body as it came.
+- **Which feature a step is of.** The face tags a step writes hold operation ids no older step
+  has, and the table `5D89B935` ("The operations of a face") names each one's feature
+  (`fusion_core::step_features`; `features` of `--history-steps`). Checked on 105 designs made
+  for it: every feature that changes a solid has a step of its own, in the timeline's order. A
+  step with no new id is the clean-up of the one before it (a pattern's used-up tool, a cut's
+  tool body) or a feature that leaves no tag (RemoveBody); in front of a BoundaryFill two such
+  steps make its cells and take them back. A pattern along a path writes one step for each
+  instance, with ids of objects of its own that no feature list holds. `Plant Platform.f3d`:
+  nothing, 940, 979, nothing, 1902, 1222, 1363 with 11 instances, 1500, nothing.
 - Nothing follows the end marker.
 - A `body` record's identifier (its second field; Inventor: the number its body descriptor
   names) is -1 in most `.smb` blobs, so bodies are told apart by their record numbers
