@@ -575,6 +575,8 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   `outside` follow the chain's shape (inside a closed loop, the inner side of a bend), not
   only the direction it is drawn in; without `side` half the wall lies on each side; corners
   are mitred.
+- **`extend` of a `solid.web`** changes nothing where the web crosses its sketch's plane (0.74.0);
+  `flip` with a `depth` puts it on the other side of the plane, as Fusion's flipped web.
 - **`surface.thicken`** (`bodies`: whole surface bodies; `thickness`: negative is against
   the face's normal; `symmetric`; `operation`): measured against nine Thickens of Fusion
   (`docs/fusion/FORMAT.md` "Thicken").

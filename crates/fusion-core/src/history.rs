@@ -736,6 +736,8 @@ pub enum Feature {
         depth: Option<String>,
         /// Whether it is a web: it grows across the sketch's plane.
         web: bool,
+        /// A web as deep as it says that grows along the sketch's normal, not against it.
+        flip: bool,
     },
     /// A profile carried along the whole of a path of sketch curves.
     Sweep {
@@ -1093,6 +1095,8 @@ pub enum Feature {
         /// The curves it runs along instead of the first direction, and whether the copies turn
         /// with them.
         path: Option<(Curves, bool)>,
+        /// Where on that path the original stands: a share of it.
+        start: f64,
     },
     /// A circular pattern over a full turn, of features or of whole bodies.
     Circular {
@@ -2052,28 +2056,29 @@ impl History {
     /// How many surface bodies the design holds of this history, those it imports or makes
     /// and does not remove, and their faces (of those it makes, the fewest).
     pub fn surfaces(&self) -> [usize; 2] {
-        // what a Remove took away and what an Unstitch or a Stitch used up
-        let removed = |name: Option<&String>| {
+        // what a Remove took away and what an Unstitch or a Stitch used up behind the feature `at`:
+        // a body that stands as its result has the name of the one removed before it
+        let removed = |at: usize, name: Option<&String>| {
             name.is_some_and(|name| {
-                self.features.iter().any(|f| match f {
+                self.features[at + 1..].iter().any(|f| match f {
                     Feature::Remove { body, .. } | Feature::Unstitch { body, .. } => body == name,
                     Feature::Stitch { bodies, .. } => bodies.contains(name),
                     _ => false,
                 })
             })
         };
-        let of = |f: &Feature| match f {
-            Feature::Base { surfaces, named, .. } if !removed(named.as_ref()) => *surfaces,
-            Feature::Stored { surfaces, named, .. } if !removed(Some(named)) => *surfaces,
-            Feature::Surface { body, sheet, .. } if !removed(Some(body)) => [1, sheet.faces()],
-            Feature::Patch { made, .. } if !removed(Some(made)) => [1, 1],
-            Feature::Grown { made, faces, .. } if !removed(Some(made)) => [1, faces.len()],
-            Feature::Unstitch { made, .. } => [made.iter().filter(|m| !removed(Some(m))).count(); 2],
+        let of = |(at, f): (usize, &Feature)| match f {
+            Feature::Base { surfaces, named, .. } if !removed(at, named.as_ref()) => *surfaces,
+            Feature::Stored { surfaces, named, .. } if !removed(at, Some(named)) => *surfaces,
+            Feature::Surface { body, sheet, .. } if !removed(at, Some(body)) => [1, sheet.faces()],
+            Feature::Patch { made, .. } if !removed(at, Some(made)) => [1, 1],
+            Feature::Grown { made, faces, .. } if !removed(at, Some(made)) => [1, faces.len()],
+            Feature::Unstitch { made, .. } => [made.iter().filter(|m| !removed(at, Some(m))).count(); 2],
             // SolidCraft may make one face of several that lie on one surface
-            Feature::Stitch { made, solid: false, .. } if !removed(Some(made)) => [1, 1],
+            Feature::Stitch { made, solid: false, .. } if !removed(at, Some(made)) => [1, 1],
             _ => [0; 2],
         };
-        self.features.iter().map(of).fold([0; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
+        self.features.iter().enumerate().map(of).fold([0; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
     }
 
     /// Gives the base feature's or the Form's body `body` its solid as STEP; `None`: the
@@ -2519,13 +2524,16 @@ impl History {
                     }
                     feature
                 }
-                Feature::Rib { name, sketch, curves, thickness, depth, web } => {
+                Feature::Rib { name, sketch, curves, thickness, depth, web, flip } => {
                     let mut feature = json!({
                         "type": "rib", "id": id, "name": name, "sketch": first + *sketch as u64, "curves": curves,
                         "thickness": thickness, "whole_curves": true, "component": component,
                     });
                     if let Some(depth) = depth {
                         feature["depth"] = json!(depth);
+                    }
+                    if *flip {
+                        feature["flip"] = json!(true);
                     }
                     if *web {
                         feature["web"] = json!(true);
@@ -2794,7 +2802,7 @@ impl History {
                     feature
                 }
                 // as SolidCraft saves a pattern of bodies: the copies named, body by body
-                Feature::Pattern { name, features, bodies, made, first: one, second, skip, path } => {
+                Feature::Pattern { name, features, bodies, made, first: one, second, skip, path, start } => {
                     let features: Vec<u64> = features.iter().map(|k| first + *k as u64).collect();
                     let mut pattern = match path {
                         None => json!({ "type": "rectangular" }),
@@ -2803,6 +2811,9 @@ impl History {
                             "spacing": one.distance, "extent": one.extent, "orient": turns, "follow_frame": true, "from_seed": true,
                         }),
                     };
+                    if *start > 0.0 {
+                        pattern["start_fraction"] = json!(num(*start).to_string());
+                    }
                     for (k, along) in std::iter::once(one).chain(second).enumerate().filter(|_| path.is_none()) {
                         let key = |what: &str| format!("{what}{}", k + 1);
                         pattern[key("dir")] = json!(along.direction);
@@ -7655,6 +7666,8 @@ struct RibRecord {
     curves: Vec<u64>,
     /// The item of the depth, when it does not run to the body.
     depth: Option<u64>,
+    /// Whether it lies on the other side of its curves, a web of its sketch.
+    flipped: bool,
     /// The items of the draft angle and of the radius at its foot.
     shaped: [u64; 2],
     /// The item of the thickness.
@@ -7688,9 +7701,8 @@ fn rib_record(design: &Design, id: u64) -> Option<RibRecord> {
     }
     // the second: the wall on the other side of the curves; the fourth: half the thickness to
     // each side
-    if !matches!(c.take(5)?, [0, 0 | 1, 0, 1, 0]) {
-        return None;
-    }
+    let [0, flipped @ (0 | 1), 0, 1, 0] = c.take(5)?[..] else { return None };
+    let flipped = flipped == 1;
     let depth = design.reference(&mut c)?.id();
     let angle = design.reference(&mut c)?.id()?;
     let radius = design.reference(&mut c)?.id()?;
@@ -7701,7 +7713,7 @@ fn rib_record(design: &Design, id: u64) -> Option<RibRecord> {
     }
     let body = design.reference(&mut c)?.id()?;
     let known = [angle, radius, thickness].iter().chain(&depth).all(|i| design.group(*i) == ITEM) && curves.iter().chain([&body]).all(|h| design.group(*h) == PROFILE);
-    known.then_some(RibRecord { curves, shaped: [angle, radius], thickness, depth })
+    known.then_some(RibRecord { curves, flipped, shaped: [angle, radius], thickness, depth })
 }
 
 /// The face of an Emboss among the faces `copies` it names: the one, or of several (Fusion
@@ -14521,6 +14533,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     let mut path_parameters: Vec<(u64, usize)> = Vec::new();
     // (the pipe, its size, its wall, whether the feature after it cuts its bore)
     let mut ribs: Vec<(usize, &Parameter, Option<&Parameter>)> = Vec::new();
+    // the patterns along a path that start within it, and the way before the start
+    let mut path_starts: Vec<(usize, f64)> = Vec::new();
     let mut pipes: Vec<(usize, &Parameter, Option<&Parameter>, bool)> = Vec::new();
     let mut sweep_edges = 0;
     // the bodies the features of other components leave beside the one they were brought for
@@ -15437,7 +15451,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     })
                 };
                 let (Some(first), second) = (next(false), next(true)) else { return };
-                out.features.push(Feature::Pattern { name: unique(name), features, bodies, made, first, second, skip, path: None });
+                out.features.push(Feature::Pattern { name: unique(name), features, bodies, made, first, second, skip, path: None, start: 0.0 });
             };
             let left: Vec<[u32; 2]> = skip.clone();
             if !features.is_empty() || !bodies.is_empty() {
@@ -16091,14 +16105,16 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             if !count.unit.is_empty() || !(2.0..=1e6).contains(&n) {
                 return no("count not read", "has a count that is not read");
             }
-            // from a place within the path the extent counts from the path's start
-            if p.start.abs() > 1e-9 {
-                return no("start within the path", "starts within its path");
-            }
             if distance.value < 0.0 {
                 return no("against the path", "runs against its path");
             }
             let copies = n as usize - 1;
+            // from a place within the path the extent counts from the path's start
+            let start = if p.start.abs() > 1e-9 { p.start } else { 0.0 };
+            let before = if p.extent && start != 0.0 { distance.value - p.step * copies as f64 } else { 0.0 };
+            if !(0.0..1.0).contains(&start) || !(0.0..distance.value).contains(&before) {
+                return no("start not read", "starts at a place on its path that is not read");
+            }
             let (mut features, mut bodies, mut one_each) = (Vec::new(), Vec::new(), false);
             match p.kind {
                 1 => {
@@ -16130,9 +16146,12 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 }
             }
             pattern_values.push((out.features.len(), false, count, distance, false));
+            if before > 0.0 {
+                path_starts.push((out.features.len(), before * MM));
+            }
             let first = Along { direction: [0.0; 3], count: String::new(), distance: String::new(), extent: p.extent, symmetric: false };
             let path = Some((Curves { sketch: run.place, ids: run.ids }, p.turns));
-            out.features.push(Feature::Pattern { name: unique(named(d, "PathPattern", place)), features, bodies, made, first, second: None, skip: Vec::new(), path });
+            out.features.push(Feature::Pattern { name: unique(named(d, "PathPattern", place)), features, bodies, made, first, second: None, skip: Vec::new(), path, start });
             continue;
         }
         if design.group(f) == REVERSE_NORMAL {
@@ -16594,7 +16613,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             }
             ribs.push((out.features.len(), thickness, depth));
             // without a side SolidCraft fills toward the body, as Fusion's rib does
-            out.features.push(Feature::Rib { name: unique(named(d, "Rib", place)), sketch: sketch.place, curves, thickness: String::new(), depth: None, web });
+            out.features.push(Feature::Rib { name: unique(named(d, "Rib", place)), sketch: sketch.place, curves, thickness: String::new(), depth: None, web, flip: web && rib.flipped && depth.is_some() });
             continue;
         }
         if design.group(f) == DRAFT {
@@ -18934,10 +18953,11 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     if let Some(name) = out.features.iter().find_map(sheet) {
         return Err(refusal("surface-reshaped", "", format!("a feature other than a Thicken names the surface body of {name}: nothing would tell whether SolidCraft builds that body as the file has it")));
     }
-    // reading on past a refusal: the feature stepped over may be the extrude
+    // sketches and construction alone are a history too; reading on past a refusal, the feature
+    // stepped over may be all there is
     let stepped = past.is_some_and(|p| !p.skip.is_empty() || !others.is_empty());
-    if !stepped && !out.features.iter().any(|f| matches!(f, Feature::Patch { .. } | Feature::Extrude { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Sheet { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Surface { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Stored { .. })) {
-        return Err(refusal("no-extrude", "", "the timeline holds no extrude".into()));
+    if !stepped && out.features.is_empty() {
+        return Err(refusal("no-extrude", "", "nothing of the timeline is written: it holds no sketch, no construction and no feature that makes a body".into()));
     }
     // in front the user parameters its parameters name, and those these name
     let with_users = |wanted| {
@@ -19223,6 +19243,11 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             (true, true) => format!("-{}", distance.name),
             (false, _) => format!("{} mm", num(distance.value * MM * if turned { -1.0 } else { 1.0 })),
         };
+    }
+    for (k, before) in path_starts {
+        if let Feature::Pattern { first, .. } = &mut out.features[k] {
+            first.distance = format!("{} - {} mm", first.distance, num(before));
+        }
     }
     let bored = pipes.iter().filter(|p| p.3).count();
     for (k, size, thickness, bored) in pipes {
@@ -19619,6 +19644,18 @@ pub(crate) fn removed(meta: &Meta, bulk: &[u8]) -> BTreeSet<u64> {
     list.extend(items.filter(|f| takes(f) && !structure::suppressed(design.bytes(*f), &states, design.version)));
     let records = list.iter().filter(|f| takes(f)).filter_map(|&f| taken_away(&design, f)).flatten();
     records.filter_map(|r| body_record(&design, r)).filter(|b| b.2).map(|b| b.0).collect()
+}
+
+/// The body objects of the surface bodies a Stitch or an Unstitch of the feature list used up,
+/// when the body's record says it is gone: the blob still stores each as it last was.
+pub(crate) fn stitched(meta: &Meta, bulk: &[u8]) -> BTreeSet<u64> {
+    let Ok(design) = Design::new(meta, bulk) else { return BTreeSet::new() };
+    let used = feature_list(&design).unwrap_or_default().into_iter().filter_map(|f| match design.group(f) {
+        STITCH => stitch_record(&design, f).map(|r| r.used),
+        UNSTITCH => unstitch_record(&design, f).map(|r| r.1),
+        _ => None,
+    });
+    used.flatten().filter_map(|r| body_record(&design, r)).filter(|b| b.2).map(|b| b.0).collect()
 }
 
 /// For each component of the design in the archive `data` whose history [`of_design`]
@@ -21509,6 +21546,9 @@ mod tests {
 
     #[test]
     fn a_pattern_runs_along_its_path() {
+        // one that starts within its path
+        let part = features_of("pathstart").pop().unwrap()["pattern"].take();
+        assert_eq!((&part["start_fraction"], &part["spacing"], &part["extent"]), (&json!("0.2"), &json!("d6 - 10 mm"), &json!(true)));
         let pattern = features_of("pathpattern").pop().unwrap();
         assert_eq!(pattern["pattern"], json!({
             "type": "path", "path_sketch": pattern["pattern"]["path_sketch"], "path": ["l1", "a1"], "count": "d5", "spacing": "d6",
@@ -25525,6 +25565,7 @@ mod tests {
             second,
             skip: Vec::new(),
             path: None,
+            start: 0.0,
         };
         let h = History { features: vec![pattern(None), pattern(Some(along([0.0, 0.0, -1.0], "2", "25 mm", true, false)))], ..History::default() };
         let written = h.written(4, 2);
@@ -25593,7 +25634,7 @@ mod tests {
         let early = |past| Repeated { list: &list, place: 3, starts: &starts[1..], past, sized: &[(50, 1)] }.places(&design, &[50], &features).map_err(|e| e.0);
         assert_eq!([early(false), early(true)], [Err("of another component"), Ok(vec![])]);
 
-        features.push(Feature::Pattern { name: "R-Pattern1".into(), features: vec![0, 2, 3], bodies: Vec::new(), made: Vec::new(), first: along, second: None, skip: vec![[1, 0]], path: None });
+        features.push(Feature::Pattern { name: "R-Pattern1".into(), features: vec![0, 2, 3], bodies: Vec::new(), made: Vec::new(), first: along, second: None, skip: vec![[1, 0]], path: None, start: 0.0 });
         let h = History { features, ..History::default() };
         assert_eq!(
             h.written(4, 2)[4],
@@ -27258,9 +27299,9 @@ mod tests {
             design.class.get_mut(&10).unwrap().1 = version;
             rib_record(&design, 10)
         };
-        let rib = Some(RibRecord { curves: vec![30], depth: None, shaped: [20, 21], thickness: 22 });
-        assert_eq!(read(4, &[7], [0, 0, 0, 1, 0, 0], 22), rib);
-        assert_eq!(read(4, &[7, 8, 9], [0, 1, 0, 1, 0, 0], 22), rib);
+        let rib = |flipped| Some(RibRecord { curves: vec![30], depth: None, flipped, shaped: [20, 21], thickness: 22 });
+        assert_eq!(read(4, &[7], [0, 0, 0, 1, 0, 0], 22), rib(false));
+        assert_eq!(read(4, &[7, 8, 9], [0, 1, 0, 1, 0, 0], 22), rib(true));
         // another version, flags not seen, a thickness that is no item
         assert_eq!(read(3, &[7], [0, 0, 0, 1, 0, 0], 22), None);
         assert_eq!(read(4, &[7], [0, 0, 1, 1, 0, 0], 22), None);

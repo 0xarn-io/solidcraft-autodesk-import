@@ -401,6 +401,8 @@ pub struct Body {
     /// The solids and faces written.
     pub solids: usize,
     pub faces: usize,
+    /// A surface body: its open shells stand for the solids.
+    pub surface: bool,
     pub tolerance: Tolerance,
     /// The body as STEP, lengths in mm.
     pub step: String,
@@ -428,6 +430,8 @@ pub struct Read {
     /// Per component (by its place in the plan), the solid bodies the reader left out of
     /// it before the check (`status_colors`).
     pub short: BTreeMap<usize, usize>,
+    /// Of the same the bodies that are no solids: surfaces not read, wires, empty bodies.
+    pub unread: BTreeMap<usize, usize>,
     /// Per component (by its place in the plan), the history of its design as SolidCraft
     /// features, or why it is not written (`crate::history`): a design's timeline is its
     /// one component's; which component of a design of several a feature is in is not
@@ -520,6 +524,11 @@ pub struct Candidate {
     pub bodies: usize,
     /// Solid bodies of it were not carried over, or which bodies are its own is not read.
     pub left_out: bool,
+    /// Its surface bodies: the import feature of each in the design document, and what
+    /// SolidCraft measured of it.
+    pub sheets: Vec<(u64, Vec<Value>)>,
+    /// Its bodies that are no solids and are not carried over.
+    pub unread: usize,
     /// Its bodies as SolidCraft measured each alone (the bodies of every `alone`); `None`:
     /// not every one was measured.
     pub stored: Option<Vec<Value>>,
@@ -535,6 +544,10 @@ pub struct Candidate {
 /// The code of the bodies of components that are not placed, and what it says.
 const NOT_PLACED: &str = "body-not-placed";
 const NOT_PLACED_MESSAGE: &str = "the bodies of components that are not placed are left out with them";
+
+/// The code of the bodies that are no solids and are not carried over, and what it says.
+const NO_SOLID: &str = "body-no-solid";
+const NO_SOLID_MESSAGE: &str = "bodies that are neither solids nor surfaces that are read (wires, empty bodies) are left out";
 
 /// The code of the bodies the caller left out ([`Read::leave_out`]).
 pub const NOT_CONFIRMED: &str = "body-not-confirmed";
@@ -819,7 +832,10 @@ fn base_steps(data: &[u8], own: Option<(&Structure, &structure::Component)>, nam
                     if !check::not_a_solid(&why) && why != autodesk_core::brep::NO_SOLID {
                         return Err(of_base(why));
                     }
-                    h.set_base(body, None);
+                    match open.surface(record).ok().filter(|_| why == autodesk_core::brep::NOT_CLOSED) {
+                        Some(surface) => h.set_surface(body, step::write_open(&surface, name), [surface.solids.len(), surface.faces.len()]),
+                        None => h.set_base(body, None),
+                    }
                 }
             }
             wanted.retain(|b| *b != body);
@@ -868,18 +884,23 @@ impl Read {
             *self.short.entry(c).or_insert(0) += open.missing.len();
         }
         for &(key, record) in &open.asked {
-            let read = open.body(record).map(|solid| {
-                let mut text = step::write(&solid, name);
+            let sized = |solid: &autodesk_core::brep::Solid, surface: bool| {
+                let mut text = if surface { step::write_open(solid, name) } else { step::write(solid, name) };
                 text.shrink_to_fit();
-                (solid.solids.len(), solid.solids.iter().map(Vec::len).sum::<usize>(), Tolerance::of(&solid), text)
+                (solid.solids.len(), if surface { solid.faces.len() } else { solid.solids.iter().map(Vec::len).sum::<usize>() }, surface, Tolerance::of(solid), text)
+            };
+            let read = open.body(record).map(|solid| sized(&solid, false)).or_else(|why| match why.to_string() == autodesk_core::brep::NOT_CLOSED {
+                true => open.surface(record).map(|sheet| sized(&sheet, true)).map_err(|_| why),
+                false => Err(why),
             });
             let losses = &mut self.plan.losses;
-            let (solids, faces, tolerance, text) = match read {
+            let (solids, faces, surface, tolerance, text) = match read {
                 Ok(read) => read,
                 Err(why) => {
                     let why = why.to_string();
                     if check::not_a_solid(&why) || why == autodesk_core::brep::NO_SOLID {
-                        lose(losses, "body-no-solid", 1, "bodies that are no solid bodies (surfaces, wires, empty bodies) are left out");
+                        lose(losses, NO_SOLID, 1, NO_SOLID_MESSAGE);
+                        *self.unread.entry(c).or_insert(0) += 1;
                     } else {
                         lose(losses, "body-not-read", 1, "solid bodies the reader does not carry over are left out");
                         *self.refused.entry(why).or_insert(0) += 1;
@@ -897,6 +918,7 @@ impl Read {
                 name: name.to_string(),
                 solids,
                 faces,
+                surface,
                 tolerance,
                 step: text,
                 joined: key.is_some_and(|k| task.joined.contains(&k)),
@@ -914,6 +936,10 @@ impl Read {
         if let Some(b) = self.bodies.get_mut(body) {
             if b.left_out.is_none() {
                 b.left_out = Some(why.to_string());
+                if b.surface {
+                    *self.unread.entry(b.component).or_insert(0) += 1;
+                    return lose(&mut self.plan.losses, NO_SOLID, 1, NO_SOLID_MESSAGE);
+                }
                 lose(&mut self.plan.losses, NOT_CONFIRMED, 1, "solid bodies SolidCraft does not read as they were written are left out");
             }
         }
@@ -921,12 +947,14 @@ impl Read {
 
     /// The design document and the report. The STEP texts move into the document.
     pub fn write(self) -> Imported {
-        let Read { root, plan, bodies, refused, mut short, mut history, placed: overrides, hidden, pictures: hung, meshes, kept: designs } = self;
+        let Read { root, plan, bodies, refused, mut short, unread, mut history, placed: overrides, hidden, pictures: hung, meshes, kept: designs } = self;
         let mut stored: Vec<Option<Vec<Value>>> = vec![Some(Vec::new()); plan.components.len()];
         let mut kept = vec![0usize; plan.components.len()];
         // per component, its bodies joined into another: the place among its solids, and
         // their measured bodies
         let mut joined: Vec<Vec<(usize, std::ops::Range<usize>)>> = vec![Vec::new(); plan.components.len()];
+        // per component its surface bodies: the place among its solids, and as measured
+        let mut sheets: Vec<Vec<(usize, Vec<Value>)>> = vec![Vec::new(); plan.components.len()];
         let mut losses = plan.losses;
         let mut tree = Tree::default();
         for c in &plan.components {
@@ -955,7 +983,25 @@ impl Read {
                 left.push(about);
                 place.push(None);
                 facts.push(None);
-                *short.entry(b.component).or_insert(0) += 1;
+                if !b.surface {
+                    *short.entry(b.component).or_insert(0) += 1;
+                }
+                continue;
+            }
+            if b.surface {
+                let pieces = b.alone.as_ref().and_then(|a| a["bodies"].as_array()).cloned();
+                if pieces.is_none() {
+                    stored[b.component] = None;
+                }
+                let pieces = pieces.unwrap_or_default();
+                let solids = &mut tree.components[b.component].solids;
+                at_step.push((b.component, b.worn.body, solids.len()));
+                sheets[b.component].push((solids.len(), pieces.clone()));
+                dressed.push((b.component, looks::Body { component: 0, pieces, dress: b.worn, points: b.points }));
+                step_bytes += b.step.len();
+                solids.push(design::Solid { name: b.name, step: b.step });
+                place.push(None);
+                facts.push(None);
                 continue;
             }
             kept[b.component] += 1;
@@ -1123,6 +1169,19 @@ impl Read {
             *left_out.entry(l.code).or_insert(0) += l.count;
         }
         let count = |code: &str| losses.iter().filter(|l| l.code == code).map(|l| l.count).sum::<usize>();
+        // the surface bodies beside the solids, by their import features
+        let feature = |c: usize, at: usize| Some(written.solids.get(c)?.get(at)?.as_ref()?.0);
+        let mut surfaces = Vec::new();
+        let mut open: Vec<Vec<(u64, Vec<Value>)>> = vec![Vec::new(); plan.components.len()];
+        let mut surfaces_placed = 0;
+        for (c, of) in sheets.into_iter().enumerate() {
+            for (at, pieces) in of {
+                let Some(id) = feature(c, at) else { continue };
+                surfaces_placed += pieces.len().max(1) * placements[c].len();
+                surfaces.push(json!({ "component": plan.components[c].name, "component_id": written.component_ids.get(c).copied().flatten(), "feature": id, "alone": pieces }));
+                open[c].push((id, pieces));
+            }
+        }
         let removed: BTreeMap<&str, usize> = REMOVED
             .iter()
             .map(|&code| (code, count(code)))
@@ -1142,6 +1201,9 @@ impl Read {
                 "solids": pieces.iter().sum::<u64>(),
                 "solids_placed": solids_placed,
                 "not_solids": count("body-no-solid"),
+                "surfaces": surfaces.len(),
+                "surfaces_placed": surfaces_placed,
+                "surfaces_stored_placed": surfaces_placed,
                 "left_out": left_out,
                 "removed": removed,
                 "bodies_refused": refused,
@@ -1150,6 +1212,7 @@ impl Read {
             },
             "parts": parts.into_iter().map(|(_, about)| about).collect::<Vec<Value>>(),
             "bodies_left_out": left,
+            "surfaces": surfaces,
             "instances": instances,
             "loss": losses.iter().map(Loss::json).collect::<Vec<Value>>(),
         });
@@ -1196,6 +1259,8 @@ impl Read {
                     history,
                     bodies: kept[c],
                     left_out: plan.components[c].id.is_none() || short.get(&c).copied().unwrap_or(0) > 0,
+                    sheets: std::mem::take(&mut open[c]),
+                    unread: unread.get(&c).copied().unwrap_or(0),
                     stored: stored[c].take(),
                     joined: joined[c].iter().filter_map(|(at, bodies)| Some((written.solids.get(c)?.get(*at)?.as_ref()?.0, bodies.clone()))).collect(),
                     placements: std::mem::take(&mut placements[c]),
@@ -1297,10 +1362,12 @@ fn held(components: &[Component], joints: &[(usize, Joints)], sources: &[(usize,
 /// The most bodies one loss item names (the report's `bodies_joined` lists them all).
 const MOST_NAMED: usize = 12;
 
-/// Takes the surface bodies the design's histories hold off the loss `body-no-solid`, which
-/// counts every one the designs list.
+/// Takes the surface bodies the design's histories make off the loss `body-no-solid`, which
+/// counts those the reader did not carry over.
 fn carried(report: &mut Value) {
-    let surfaces = report["history"]["surfaces"].as_u64().unwrap_or(0);
+    let surfaces = report["history"]["surfaces_more"].as_u64().unwrap_or(0);
+    let placed = |key: &str| report["totals"]["surfaces_placed"].as_u64().unwrap_or(0) + report["history"][key].as_u64().unwrap_or(0);
+    report["totals"]["surfaces_placed"] = json!(placed("surfaces_more_placed"));
     let Some(losses) = report["loss"].as_array_mut().filter(|_| surfaces > 0) else { return };
     for l in losses.iter_mut().filter(|l| l["code"] == "body-no-solid") {
         l["count"] = json!(l["count"].as_u64().unwrap_or(0).saturating_sub(surfaces));
@@ -1308,7 +1375,6 @@ fn carried(report: &mut Value) {
     losses.retain(|l| l["code"] != "body-no-solid" || l["count"] != 0);
     let left = report["totals"]["not_solids"].as_u64().unwrap_or(0).saturating_sub(surfaces);
     report["totals"]["not_solids"] = json!(left);
-    report["totals"]["surfaces_placed"] = report["history"]["surfaces_placed"].clone();
 }
 
 /// Ends the report of [`Read::write`] and its design `json` of exact solids once the
@@ -1413,24 +1479,39 @@ mod tests {
     use super::*;
     use crate::structure::{BlobList, Occurrence, OtherDesign};
 
-    /// The surface bodies the histories hold are no loss any more; without one nothing changes.
+    /// The surface bodies a history makes and the reader did not carry over are no loss any more;
+    /// without one nothing changes.
     #[test]
     fn a_surface_body_in_a_history_is_not_left_out() {
         let report = |listed: u64, held: u64| {
             let mut r = json!({
-                "history": { "surfaces": held, "surfaces_placed": 2 * held },
+                "history": { "surfaces": held + 1, "surfaces_more": held, "surfaces_more_placed": 2 * held },
                 "loss": [{ "code": "body-no-solid", "count": listed }, { "code": "sketch-fixed", "count": 1 }],
-                "totals": { "not_solids": listed },
+                "totals": { "not_solids": listed, "surfaces_placed": 2 },
             });
             carried(&mut r);
             r
         };
         let some = report(3, 1);
-        assert_eq!((&some["loss"][0]["count"], &some["totals"]), (&json!(2), &json!({ "not_solids": 2, "surfaces_placed": 2 })));
+        assert_eq!((&some["loss"][0]["count"], &some["totals"]), (&json!(2), &json!({ "not_solids": 2, "surfaces_placed": 4 })));
         let all = report(1, 1);
         assert_eq!((all["loss"].as_array().unwrap().len(), &all["loss"][0]["code"]), (1, &json!("sketch-fixed")));
         assert_eq!(report(3, 0)["loss"][0]["count"], 3);
-        assert_eq!(report(3, 0)["totals"], json!({ "not_solids": 3 }));
+        assert_eq!(report(3, 0)["totals"], json!({ "not_solids": 3, "surfaces_placed": 2 }));
+    }
+
+    /// A design of a surface body alone: the body is in the design and counted, no solid is.
+    #[test]
+    fn a_surface_body_is_carried_over() {
+        let data = std::fs::read(format!("{}/../../tests/fixtures/fusion/features/surfaceonly.f3d", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let read = read(&data, "surfaceonly").unwrap();
+        assert_eq!(read.bodies.iter().map(|b| (b.surface, b.solids)).collect::<Vec<_>>(), [(true, 1)]);
+        assert!(read.bodies[0].step.contains("OPEN_SHELL"));
+        let out = read.write();
+        let n = |key: &str| out.report["totals"][key].as_u64().unwrap();
+        assert_eq!((n("surfaces"), n("surfaces_placed"), n("solids_placed"), n("not_solids")), (1, 1, 0, 0));
+        assert_eq!(out.json["features"].as_array().unwrap().iter().filter(|f| f["type"] == "import").count(), 1);
+        assert_eq!(out.histories[0].sheets.len(), 1);
     }
 
     fn component(id: u64, name: &str, bodies: usize) -> structure::Component {
@@ -1654,6 +1735,7 @@ mod tests {
             name: name.to_string(),
             solids: 1,
             faces: 6,
+            surface: false,
             tolerance: Tolerance::default(),
             step: format!("ISO-10303-21; /* {name} */ END-ISO-10303-21;"),
             alone: None,

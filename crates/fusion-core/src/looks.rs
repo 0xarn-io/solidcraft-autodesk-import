@@ -587,7 +587,10 @@ const SAME_VOLUME: f64 = 1e-4;
 /// names the copies of the other placements by the same name with the placement behind it.
 fn names<'a>(wardrobe: &Wardrobe, listed: &'a [Value]) -> Vec<Vec<Option<(&'a str, usize)>>> {
     let place = |v: &Value| Some([v[0].as_f64()?, v[1].as_f64()?, v[2].as_f64()?]);
-    let all: Vec<(&str, f64, [f64; 3])> = listed.iter().filter_map(|b| Some((b["name"].as_str()?, b["volume_mm3"].as_f64()?, place(&b["center_of_mass"])?))).collect();
+    let all: Vec<(&str, f64, [f64; 3])> = listed.iter().filter_map(|b| {
+        let own = crate::selfcheck::as_sheet(b);
+        Some((b["name"].as_str()?, own["volume_mm3"].as_f64()?, place(&own["center_of_mass"])?))
+    }).collect();
     let mut taken: BTreeSet<&str> = BTreeSet::new();
     let mut find = |body: &Body, piece: &Value| {
         let (volume, center) = (piece["volume"].as_f64()?, place(&piece["center"])?);

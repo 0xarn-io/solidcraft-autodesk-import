@@ -48,9 +48,9 @@ fn alone(args: &Args, step: &str) -> Result<(Value, f64), String> {
 
 /// Whether SolidCraft reads the body as it was written (`selfcheck::confirmed`), with the
 /// seconds its measure took.
-fn confirmed(reply: &Value, name: &str, solids: usize, faces: usize, seconds: f64) -> Result<Value, String> {
-    let mut alone = selfcheck::confirmed(reply, solids, faces)?;
-    selfcheck::named_as_design(&mut alone, ALONE.trim_end_matches(".step"), name);
+fn confirmed(reply: &Value, body: &import::Body, seconds: f64) -> Result<Value, String> {
+    let mut alone = selfcheck::body_confirmed(reply, body)?;
+    selfcheck::named_as_design(&mut alone, ALONE.trim_end_matches(".step"), &body.name);
     alone["seconds"] = json!((seconds * 100.0).round() / 100.0);
     Ok(alone)
 }
@@ -437,7 +437,7 @@ pub fn design(args: &Args) -> Result<u8, String> {
             let body = &read.bodies[k];
             let answer = alone(args, &body.step)
                 .map_err(|e| format!("SolidCraft cannot measure the stored solid: {e}"))
-                .and_then(|(reply, seconds)| confirmed(&reply, &body.name, body.solids, body.faces, seconds));
+                .and_then(|(reply, seconds)| confirmed(&reply, body, seconds));
             match answer {
                 Ok(alone) => read.bodies[k].alone = Some(alone),
                 Err(why) => read.leave_out(k, &why),
@@ -493,7 +493,7 @@ pub fn design(args: &Args) -> Result<u8, String> {
     };
     drop(bytes);
     let totals = report["totals"].clone();
-    if !(args.no_run || args.check_only) && totals["bodies"].as_u64().unwrap_or(0) > 0 {
+    if !(args.no_run || args.check_only) && (totals["bodies"].as_u64().unwrap_or(0) + totals["surfaces"].as_u64().unwrap_or(0) > 0 || opened != input) {
         let design = format!("{name}.sc");
         let (answer, _) = rebuild_once(&args.outdir, &opened, &design, Emit::Document);
         let bodies = answer["reply"]
@@ -530,6 +530,7 @@ pub fn design(args: &Args) -> Result<u8, String> {
             "feature history ({} sketches, {} extrudes, {} revolves, {} boxes and cylinders, {} fillets, {} chamfers, {} holes, {} Combines, {} parameters): {}",
             about["sketches"], about["extrudes"], about["revolves"], about["primitives"], about["fillets"], about["chamfers"], about["holes"], about["combines"], about["params"],
             about["message"].as_str().unwrap_or(match about["within_tolerance"].as_u64() {
+                None | Some(0) if about["stored"] == 0 && about["stored_surfaces"] == 0 => "the file holds no body, and it makes none",
                 None | Some(0) => "it gives exactly the stored solids",
                 Some(_) => "it gives the stored solids, some only within their own tolerance",
             })

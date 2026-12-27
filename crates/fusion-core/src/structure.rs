@@ -724,7 +724,7 @@ fn left_by_timeline<'a>(
 pub(crate) const REMOVED_BODY: &str = "body-removed-by-feature";
 /// The code of the bodies the timeline used up and the design leaves out, and what it says.
 pub(crate) const USED_UP: &str = "body-used-up";
-pub(crate) const USED_UP_MESSAGE: &str = "a body a Combine used up as a tool, or a join took in whole, is not in the design";
+pub(crate) const USED_UP_MESSAGE: &str = "a body a Combine used up as a tool, a join took in whole or a Stitch made part of another is not in the design";
 
 impl Structure {
     /// The structure from the two streams of a design's segment folder.
@@ -756,6 +756,8 @@ impl Structure {
         let mut blobs: BTreeMap<Option<u64>, Vec<BlobList>> = BTreeMap::new();
         // the bodies a Combine or a join used up are still listed, and stored as they last were
         let used_up = crate::history::used_up(&meta, bulk);
+        // and the surfaces a Stitch made one of
+        let stitched = crate::history::stitched(&meta, bulk);
         // and so is a body that was moved into a new component, which stores its own
         let moved_out = crate::history::moved_out(&meta, bulk);
         // and so is one a RemoveBody removed
@@ -779,7 +781,7 @@ impl Structure {
                 }
                 let mut left_out = Vec::new();
                 bodies.retain(|&(key, ref body)| {
-                    let gone = used_up.contains(body);
+                    let gone = used_up.contains(body) || stitched.contains(body);
                     if gone {
                         lose(losses, USED_UP, USED_UP_MESSAGE);
                     }

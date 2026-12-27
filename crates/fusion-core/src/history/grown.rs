@@ -102,6 +102,8 @@ pub(super) struct PathPattern {
     pub path: u64,
     /// Where on the path what it repeats stands: a share of it.
     pub start: f64,
+    /// The way from one to the next, cm.
+    pub step: f64,
     /// As a rectangular pattern's: 2 bodies, 1 features.
     pub kind: u32,
     pub extent: bool,
@@ -126,7 +128,7 @@ pub(super) fn path_pattern(design: &Design, id: u64) -> Option<PathPattern> {
     let _: [f64; 3] = f64s(&mut c)?;
     let [1, 0, turns @ (0 | 1), 0] = c.take(4)?[..] else { return None };
     let path = one(design, &mut c, PROFILE)?;
-    let _: [f64; 1] = f64s(&mut c)?;
+    let [step]: [f64; 1] = f64s(&mut c)?;
     (one(design, &mut c, ITEM)? == distance).then_some(())?;
     one(design, &mut c, SPOT)?;
     let [start]: [f64; 1] = f64s(&mut c)?;
@@ -151,5 +153,5 @@ pub(super) fn path_pattern(design: &Design, id: u64) -> Option<PathPattern> {
     }
     let objects = one(design, &mut c, PROFILE)?;
     (c.u32()? == 0).then_some(())?;
-    Some(PathPattern { made, count, distance, turns: turns == 1, path, start, kind, extent: extent == 1, objects })
+    Some(PathPattern { made, count, distance, turns: turns == 1, path, start, step, kind, extent: extent == 1, objects })
 }

@@ -174,7 +174,11 @@ mod tests {
     use super::*;
 
     fn read(stands: &[(u64, bool)], way: &mut dyn FnMut(&Stored, &Stored) -> Way) -> History {
-        let data = std::fs::read(format!("{}/../../tests/fixtures/fusion/features/filvarm.f3d", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        read_of("filvarm", stands, way)
+    }
+
+    fn read_of(name: &str, stands: &[(u64, bool)], way: &mut dyn FnMut(&Stored, &Stored) -> Way) -> History {
+        let data = std::fs::read(format!("{}/../../tests/fixtures/fusion/features/{name}.f3d", env!("CARGO_MANIFEST_DIR"))).unwrap();
         let features: Stands = stands.iter().map(|(f, whole)| (*f, (*whole, "a reason".to_string()))).collect();
         let stand = Standing { component: None, features: features.into(), data: data.clone().into(), way: way.into(), trails: Default::default() };
         of_design_with(&data, Some(&stand)).unwrap().pop().unwrap().1.unwrap()
@@ -209,6 +213,15 @@ mod tests {
         assert_eq!(kinds(&h), ["sketch", "extrude", "remove", "import"]);
         let written = h.written(1, 1);
         assert_eq!((&written[2]["bodies"], &written[3]["body_names"]), (&written[1]["body_names"], &written[1]["body_names"]));
+    }
+
+    /// The Extend of a surface: the surface body as the file keeps it takes the place of the shorter
+    /// one, and the history holds one surface body, not none.
+    #[test]
+    fn a_surface_body_stands_as_its_result() {
+        let h = read_of("extend", &[], &mut |_, _| panic!("not asked"));
+        assert_eq!(kinds(&h), ["sketch", "surface_extrude", "remove", "import"]);
+        assert_eq!(h.surfaces(), [1, 1]);
     }
 
     #[test]

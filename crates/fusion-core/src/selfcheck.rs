@@ -117,6 +117,40 @@ pub fn confirmed(reply: &Value, solids: usize, faces: usize) -> Result<Value, St
     Ok(json!({ "bodies": bodies }))
 }
 
+/// A body of `inspect.measure` in the form bodies are compared in: a surface body has no volume
+/// and no centre of mass, and is told by its area and the middle of its bounding box.
+pub(crate) fn as_sheet(b: &Value) -> Value {
+    let mut own = b.clone();
+    if b["closed"] == false {
+        let at = |end: &str, k: usize| b["bbox"][end][k].as_f64();
+        own["volume_mm3"] = b["area_mm2"].clone();
+        own["center_of_mass"] = (0..3).map(|k| Some((at("min", k)? + at("max", k)?) / 2.0)).collect::<Option<Vec<f64>>>().map_or(Value::Null, |c| json!(c));
+    }
+    own
+}
+
+/// [`confirmed`] of any body of a file: a surface body is read as written when it gives as many
+/// open bodies as it has shells, each with an area, and no face fewer.
+pub fn body_confirmed(reply: &Value, body: &import::Body) -> Result<Value, String> {
+    if !body.surface {
+        return confirmed(reply, body.solids, body.faces);
+    }
+    let bodies = reply["bodies"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let notes: Vec<String> = reply["timeline"].as_array().into_iter().flatten().filter_map(|f| f["warning"].as_str().map(str::to_string)).collect();
+    let faces: u64 = bodies.iter().filter_map(|b| b["faces"].as_u64()).sum();
+    if bodies.len() != body.solids || bodies.iter().any(|b| b["closed"] != false || !b["area_mm2"].is_number() || !b["bbox"].is_object()) {
+        return Err("SolidCraft does not read the surface as it was written".into());
+    }
+    if (faces as usize) < body.faces.saturating_sub(slivers_healed(&notes)) {
+        return Err(format!("SolidCraft reads {faces} faces of the {} of the surface", body.faces));
+    }
+    let of = |b: &Value| {
+        let own = as_sheet(b);
+        json!({ "name": b["name"], "volume": own["volume_mm3"], "area": b["area_mm2"], "center": own["center_of_mass"], "bbox": [b["bbox"]["min"], b["bbox"]["max"]], "faces": b["faces"], "closed": false })
+    };
+    Ok(json!({ "bodies": bodies.iter().map(of).collect::<Vec<Value>>() }))
+}
+
 /// How many bodies are staged in one design for a look.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Batch {
@@ -250,7 +284,7 @@ fn answer(reply: &Value, read: &Read, k: usize) -> Result<Value, String> {
         })
         .cloned()
         .collect();
-    let mut alone = confirmed(&json!({ "bodies": bodies, "timeline": [feature] }), body.solids, body.faces)?;
+    let mut alone = body_confirmed(&json!({ "bodies": bodies, "timeline": [feature] }), body)?;
     named_as_design(&mut alone, &name, &body.name);
     Ok(alone)
 }
@@ -748,7 +782,8 @@ fn alone_in_place(solids: &Value, kept: &[(u64, &History)], most: &Batch) -> boo
 /// (`RCM_f360_archive.f3z`: a fillet of `Motor Mounts` rounded a terminal block instead).
 /// `others`: with those import features, as the design is handed over; else without them,
 /// every component and occurrence still there ([`alone_in_place`]).
-fn history_document(solids: &Value, kept: &[(u64, &History)], others: bool) -> Option<Value> {
+/// `beside`: the import features of surface bodies no history makes, which stand beside theirs.
+fn history_document(solids: &Value, kept: &[(u64, &History)], beside: &[u64], others: bool) -> Option<Value> {
     let features = solids["features"].as_array()?;
     let mut next = highest(solids) + 1;
     let mut out = serde_json::Map::new();
@@ -756,7 +791,7 @@ fn history_document(solids: &Value, kept: &[(u64, &History)], others: bool) -> O
     for (key, value) in solids.as_object()? {
         match key.as_str() {
             "features" => {
-                let stays = |f: &&Value| f["type"] != "import" || (others && of_another(f, kept));
+                let stays = |f: &&Value| f["type"] != "import" || (others && of_another(f, kept)) || f["id"].as_u64().is_some_and(|id| beside.contains(&id));
                 let mut all: Vec<Value> = Vec::new();
                 for (component, h) in kept {
                     all.extend(h.written(next, *component));
@@ -1285,6 +1320,19 @@ struct Decided {
     without: Vec<u64>,
     /// Its cuts that removed nothing, as "NAME: remark".
     idle: Vec<String>,
+    /// Its surface bodies in the design ([`import::Candidate::sheets`]), and those of them the
+    /// history does not make: they stand beside it as the file stores them.
+    sheets: Vec<(u64, Vec<Value>)>,
+    beside: Vec<u64>,
+}
+
+impl Decided {
+    /// How many surface bodies the design holds of the component, and their faces.
+    fn surfaces(&self) -> [usize; 2] {
+        let made = self.history.as_ref().map_or([0; 2], History::surfaces);
+        let stored = self.sheets.iter().filter(|s| self.history.is_none() || self.beside.contains(&s.0)).flat_map(|s| &s.1);
+        stored.fold(made, |n, b| [n[0] + 1, n[1] + b["faces"].as_u64().unwrap_or(1) as usize])
+    }
 }
 
 /// The outcome of a component of a design that stores no history.
@@ -1381,7 +1429,7 @@ const STOOD_LOOKS: usize = 8;
 /// as its result"), when it then gives the stored solids; none: it is not asked for. An error: why
 /// that gives no history either.
 fn stood(candidate: &import::Candidate, kept: &Decided, host: &mut Option<&mut dyn Host>) -> Result<Option<(History, Decided)>, String> {
-    let wanted = kept.about["outcome"] == "solids" && !candidate.left_out && candidate.stored.as_ref().is_some_and(|s| !s.is_empty());
+    let wanted = kept.about["outcome"] == "solids" && !candidate.left_out && candidate.stored.as_ref().is_some_and(|s| !s.is_empty() || !candidate.sheets.is_empty());
     let (Some(again), Some(host)) = (candidate.again.as_ref().filter(|_| wanted), host.as_mut()) else { return Ok(None) };
     let mut stands = Stands::new();
     let (mut last, mut about) = (candidate.history.as_ref().ok().cloned(), kept.about.clone());
@@ -1400,7 +1448,7 @@ fn stood(candidate: &import::Candidate, kept: &Decided, host: &mut Option<&mut d
                     // where each step of the file stands is read with it
                     last = again.read(&stands, &mut |_, _| Way::default()).ok();
                 }
-                let f = last.as_ref().and_then(|h| departs(h, again, *host)).ok_or("which feature departs from the file is not told")?;
+                let f = last.as_ref().and_then(|h| departs(h, again, *host)).ok_or_else(|| format!("{message} (which feature departs from the file is not told)"))?;
                 match stands.get_mut(&f) {
                     // with the whole body, where parts of it do not give the solid
                     Some(stand) if stand.0 => return Err(format!("{message} (with whole bodies too)")),
@@ -1439,7 +1487,8 @@ fn as_stored(bodies: &[Value]) -> Vec<Value> {
 fn departs(h: &History, again: &import::Again, host: &mut dyn Host) -> Option<u64> {
     let mut look = |document: Value| {
         let reply = host.look(&mut |out| serde_json::to_writer(out, &document).map_err(std::io::Error::other)).ok()?;
-        not_built(&reply, &[], usize::MAX).is_none().then(|| solids_apart(&reply).0)
+        // its surface bodies too, each told as a sheet is
+        not_built(&reply, &[], usize::MAX).is_none().then(|| reply["bodies"].as_array().into_iter().flatten().map(as_sheet).collect::<Vec<Value>>())
     };
     // the steps that a feature written here ends
     let ends: Vec<(u64, usize, usize, usize)> = h.course.iter().filter_map(|&(f, blob, step)| {
@@ -1656,7 +1705,7 @@ fn losses(h: &History) -> Value {
 
 /// [`decide`] for the history as it stands.
 fn decide_as_read(candidate: import::Candidate, host: &mut Option<&mut dyn Host>, keep: bool) -> Decided {
-    let import::Candidate { component, design, name, history, left_out, stored, joined, placements, .. } = candidate;
+    let import::Candidate { component, design, name, history, left_out, stored, joined, placements, sheets, unread, .. } = candidate;
     let mut out = Decided {
         component,
         about: json!({ "name": name, "component": component, "outcome": "solids", "checked": false }),
@@ -1666,6 +1715,8 @@ fn decide_as_read(candidate: import::Candidate, host: &mut Option<&mut dyn Host>
         placements,
         without: Vec::new(),
         idle: Vec::new(),
+        sheets,
+        beside: Vec::new(),
     };
     let h = match history {
         Ok(h) => h,
@@ -1691,7 +1742,8 @@ fn decide_as_read(candidate: import::Candidate, host: &mut Option<&mut dyn Host>
         out.refuse(false, "solids-not-checked", "", "SolidCraft did not measure the stored solids: there is nothing to check the history against".into(), false);
         return out;
     };
-    if want.is_empty() {
+    // sketches and construction alone: there is no body to compare, and none may come of them
+    if want.is_empty() && out.sheets.is_empty() && (unread > 0 || h.count() == 0) {
         out.refuse(false, "no-solid", "", "the component stores no solid body: there is nothing to check the history against".into(), false);
         return out;
     }
@@ -1765,6 +1817,28 @@ fn decide_as_read(candidate: import::Candidate, host: &mut Option<&mut dyn Host>
         out.refuse(true, "history-differs", "surface bodies", format!("the history gives {}, and it holds {} of the file", said(surfaces), said(held)), keep);
         return out;
     }
+    // each surface body it makes is one the file stores, as far as they are read; those it does
+    // not make stand beside it
+    let mut made: Vec<Value> = reply["bodies"].as_array().into_iter().flatten().filter(|b| b["closed"] == false).map(as_sheet).collect();
+    for (feature, pieces) in &out.sheets {
+        let mut rest = made.clone();
+        let found = pieces.iter().all(|p| rest.iter().position(|g| differs(p, g).is_empty()).map(|k| rest.swap_remove(k)).is_some());
+        match found {
+            true => made = rest,
+            false => out.beside.push(*feature),
+        }
+    }
+    if made.len() > unread || (want.is_empty() && !out.beside.is_empty()) {
+        out.beside.clear();
+        out.refuse(true, "history-differs", "surface bodies", "the history does not give the surface bodies the file stores".into(), keep);
+        return out;
+    }
+    if let (false, Some(loss)) = (out.beside.is_empty(), out.about["loss"].as_array_mut()) {
+        loss.push(json!({ "code": "surface-beside", "count": out.beside.len(), "message": "surface bodies that no feature read makes stand beside the history as the file stores them" }));
+    }
+    out.about["surfaces_more"] = json!(made.len());
+    out.about["surfaces_more_placed"] = json!(made.len() * out.placements.len());
+    out.about["stored_surfaces"] = json!(out.sheets.len());
     let mut same = compared(&want.iter().collect::<Vec<&Value>>(), &built);
     if same.is_err() && !joined.is_empty() {
         let rest: Vec<&Value> = want.iter().enumerate().filter(|(k, _)| !joined.iter().any(|j| j.1.contains(k))).map(|(_, b)| b).collect();
@@ -1859,7 +1933,15 @@ fn history_within(histories: Vec<import::Candidate>, solids: &Value, mut host: O
             }
             h.distinct_bodies(&mut bodies);
         }
-        if candidate.bodies == 0 && !candidate.left_out {
+        if candidate.bodies == 0 && candidate.sheets.is_empty() && !candidate.left_out {
+            // sketches and construction alone come in when they build nothing
+            if candidate.history.as_ref().is_ok_and(|h| h.count() > 0) && candidate.unread == 0 {
+                let decided = decide_as_read(candidate.clone(), &mut host, false);
+                if decided.history.is_some() {
+                    all.push(decided);
+                    continue;
+                }
+            }
             if !matches!(&candidate.history, Err(r) if r.code == "no-features" || r.code == crate::history::NO_HISTORY) {
                 idle.push(candidate.name);
             }
@@ -1895,7 +1977,7 @@ fn history_within(histories: Vec<import::Candidate>, solids: &Value, mut host: O
         let kept = kept(all);
         match kept.is_empty() {
             true => None,
-            false => history_document(solids, &kept, others),
+            false => history_document(solids, &kept, &all.iter().filter(|d| d.history.is_some()).flat_map(|d| d.beside.iter().copied()).collect::<Vec<u64>>(), others),
         }
     };
     // the design as it will be, with the solids of the other components: every built body
@@ -1968,7 +2050,7 @@ fn history_within(histories: Vec<import::Candidate>, solids: &Value, mut host: O
                     let holding: Vec<u64> = rest().filter(|d| d.stored.is_some()).map(|d| d.component).collect();
                     let more = rest().any(|d| d.stored.is_none());
                     let (bodies, surfaces) = solids_apart(&reply);
-                    let held = all.iter().filter_map(|d| Some(d.history.as_ref()?.surfaces().map(|n| n * d.placements.len()))).fold([0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+                    let held = all.iter().filter(|d| others || d.history.is_some()).map(|d| d.surfaces().map(|n| n * d.placements.len())).fold([0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
                     let features = all.iter().filter_map(|d| d.history.as_ref()).map(History::count).sum();
                     // the components whose built bodies are not all there: a feature that
                     // finds its edge or face by a point found it on a body of another
@@ -2123,7 +2205,7 @@ fn history_within(histories: Vec<import::Candidate>, solids: &Value, mut host: O
         "components_no_history": none,
         "components_solids": all.len() - kept.len() - base - none,
         "features": sum("features"), "sketches": sum("sketches"), "extrudes": sum("extrudes"), "revolves": sum("revolves"), "sweeps": sum("sweeps"), "pipes": sum("pipes"), "lofts": sum("lofts"), "primitives": sum("primitives"), "fillets": sum("fillets"), "chamfers": sum("chamfers"), "holes": sum("holes"), "combines": sum("combines"), "params": sum("params"),
-        "thickens": sum("thickens"), "surfaces": sum("surfaces"), "surfaces_placed": sum("surfaces_placed"), "built": sum("built"), "stored": sum("stored"), "used_up": sum("used_up"), "within_tolerance": sum("within_tolerance"),
+        "thickens": sum("thickens"), "surfaces": sum("surfaces"), "surfaces_placed": sum("surfaces_placed"), "surfaces_more": sum("surfaces_more"), "surfaces_more_placed": sum("surfaces_more_placed"), "stored_surfaces": sum("stored_surfaces"), "built": sum("built"), "stored": sum("stored"), "used_up": sum("used_up"), "within_tolerance": sum("within_tolerance"),
         "components_within_tolerance": kept.iter().filter(|d| near(&d.about)).count(),
         "tolerance_mm": kept.iter().filter_map(|d| d.about["tolerance_mm"].as_f64()).fold(0.0, f64::max),
         "loss": loss,
@@ -2245,6 +2327,7 @@ fn history_title(code: &str) -> (&'static str, &'static str, &'static str) {
         "sketches-of-base-features" => ("Sketches of a base feature copied", "sketch", "degraded"),
         "sketches-of-other-components" => ("Sketches of another component copied", "sketch", "degraded"),
         "stored-step" => ("Feature that stands as its result", "feature", "degraded"),
+        "surface-beside" => ("Surface body as the file stores it", "surface body", "degraded"),
         "feature-not-built" => ("Feature that changes no solid left out", "feature", "degraded"),
         "extrude-of-several-sketches" => ("Extrude of several sketches split", "extrude", "degraded"),
         "thin-outlines-drawn" => ("Outline of a thin extrude drawn", "sketch", "degraded"),
@@ -2374,8 +2457,9 @@ pub fn told(report: &Value, checked: &Checked) -> Value {
         _ => String::new(),
     };
     let holds = format!(
-        "{} in {}{pieces}, {}, {} of {} placed",
+        "{}{} in {}{pieces}, {}, {} of {} placed",
         counted(n("bodies"), "body"),
+        if n("surfaces") > 0 { format!(" and {}", counted(n("surfaces"), "surface body")) } else { String::new() },
         match n("bodies_placed") {
             1 => "1 place".to_string(),
             places => format!("{places} places"),
@@ -2451,7 +2535,7 @@ pub fn told(report: &Value, checked: &Checked) -> Value {
     let names = |of: &[&Value]| of.iter().map(|c| c["name"].as_str().unwrap_or_default()).collect::<Vec<&str>>().join(", ");
     let of_all = match parts.len() {
         1 => String::new(),
-        all => format!("{kept} of the {all} components with solid bodies: "),
+        all => format!("{kept} of the {all} components with bodies or a history: "),
     };
     if is_history {
         let count = |key: &str| about[key].as_u64().unwrap_or(0);
@@ -2464,8 +2548,14 @@ pub fn told(report: &Value, checked: &Checked) -> Value {
         let last = kinds.pop().unwrap_or_default();
         let holds = format!("{} and {last} with {}", kinds.join(", "), counted(count("params"), "parameter"));
         let first = |of: &[&Value]| of.first().and_then(|c| c["message"].as_str()).unwrap_or_default().to_string();
+        // what the history was compared with: solids, surface bodies, or that there is no body
+        let gives = match (about["stored"].as_u64().unwrap_or(0), about["stored_surfaces"].as_u64().unwrap_or(0)) {
+            (0, 0) => "SolidCraft built it and it makes no body, as the Fusion file holds none".to_string(),
+            (0, sheets) => format!("SolidCraft built it and it gives the surface bodies the Fusion file stores: area, bounding box and faces of {}", counted(sheets, "surface body")),
+            (solids, sheets) => format!("SolidCraft built it and it gives exactly the solids the Fusion file stores: body count, volume, area, bounding box and centre of mass of {}{}", counted(solids, "solid"), if sheets > 0 { format!(", and area and bounding box of {}", counted(sheets, "surface body")) } else { String::new() }),
+        };
         match parts.len() - aside - none.len() {
-            1 if parts.len() == 1 && !clean.is_empty() => items.push(item("info", "Feature history, checked", "feature history", &format!("The design holds its feature history ({holds}), editable. SolidCraft built it and it gives exactly the solids the Fusion file stores: body count, volume, area, bounding box and centre of mass of {}", counted(about["stored"].as_u64().unwrap_or(0), "solid")), "history-checked")),
+            1 if parts.len() == 1 && !clean.is_empty() => items.push(item("info", "Feature history, checked", "feature history", &format!("The design holds its feature history ({holds}), editable. {gives}"), "history-checked")),
             1 if parts.len() == 1 && !close.is_empty() => items.push(item("info", "Feature history, checked within tolerance", "feature history", &format!("The design holds its feature history ({holds}), editable. {}", within_words(&close)), "history-within-tolerance")),
             1 if parts.len() == 1 && !differing.is_empty() => items.push(item("degraded", "Feature history kept although it differs", "feature history", &format!("The design holds its feature history ({holds}) because the option Content asks for it: {why}. The default gives the exact solids instead"), "history-kept")),
             1 if parts.len() == 1 => items.push(item("degraded", "Feature history not checked", "feature history", &format!("The design holds its feature history ({holds}) because the option Content asks for it, unchecked: {why}"), "history-unchecked")),
@@ -2647,6 +2737,7 @@ pub fn told(report: &Value, checked: &Checked) -> Value {
     };
     let summary = match (is_history, as_stored, solid.is_empty()) {
         (true, true, true) if aside > 0 || !none.is_empty() => format!("Fusion design with the feature history of {kept} of {} components, checked against the stored solids, the others {others}: {holds}; {left}", parts.len()),
+        (true, true, true) if about["stored"] == 0 && about["stored_surfaces"] == 0 => format!("Fusion design with its feature history, no body in the file: {}; {left}", counted(about["sketches"].as_u64().unwrap_or(0), "sketch")),
         (true, true, true) => format!("Fusion design with its feature history, checked against the stored solids: {holds}; {left}"),
         (true, true, false) => format!("Fusion design with the feature history of {kept} of {} components, checked against the stored solids, the others as exact solids: {holds}; {left}", parts.len()),
         (true, false, _) => format!("Fusion design with its feature history, NOT the stored solids (option Content): {holds}; {left}"),
@@ -2677,6 +2768,7 @@ pub fn told(report: &Value, checked: &Checked) -> Value {
             "history": about,
             "root": report["root"],
             "totals": totals,
+            "meshes": report["meshes"]["written"].as_array().map_or(0, Vec::len),
             "loss": loss,
             "check": report["check"],
             "bodies_left_out": left_out,
@@ -2710,6 +2802,7 @@ mod tests {
             name: name.to_string(),
             solids: 1,
             faces: 6,
+            surface: false,
             tolerance: Tolerance::default(),
             step: text(name, bytes),
             alone: None,
@@ -3090,6 +3183,8 @@ mod tests {
             bodies: 1,
             left_out: false,
             stored: Some(vec![stored()]),
+            sheets: vec![],
+            unread: 0,
             joined: vec![],
             placements: vec![(UNIT, [0.0; 3])],
             again: None,
@@ -3308,17 +3403,25 @@ mod tests {
         assert_eq!((&features[1]["type"], &features[1]["sketch"], &features[1]["extent"]["distance"]), (&json!("extrude"), &json!(8), &json!("d2")));
         assert_eq!((features.len(), &document["params"][0]["expr"]), (2, &json!("2 mm")));
         // a surface body beside them that the history does not hold; one it holds is no solid
-        let open = |faces: u64| json!({ "closed": false, "volume_mm3": null, "faces": faces });
+        let sheet = |faces: u64, area: f64| json!({ "closed": false, "volume_mm3": null, "area_mm2": area, "faces": faces, "bbox": { "min": [0.0, 0.0, 0.0], "max": [2.0, 2.0, 0.0] } });
+        let open = |faces: u64| sheet(faces, 4.0);
         let form = |surfaces| {
             let mut h = a_history();
             h.features.push(Feature::Base { name: "Form1".into(), body: 7, kept: Some(("a.smb".into(), 1)), step: "ISO".into(), named: None, surfaces });
-            candidate(1, "d", Ok(h))
+            import::Candidate { unread: 1, ..candidate(1, "d", Ok(h)) }
         };
         host.bodies = json!([open(2), built(8.0, [1.0; 3])]);
         assert_eq!(ask(&mut host, one(), false).report["what"], "surface bodies");
         let got = ask(&mut host, form([1, 2]), false);
         assert_eq!((&got.report["outcome"], &got.report["built"], &got.report["surfaces"], &got.report["surfaces_placed"]), (&json!("history"), &json!(1), &json!(1), &json!(1)));
         assert_eq!(ask(&mut host, form([1, 3]), false).report["what"], "surface bodies");
+        assert_eq!(got.report["surfaces_more"], 1);
+        // the surface body the file stores: the same as the history's, or another
+        let measured = |area: f64| vec![json!({ "volume": area, "area": area, "center": [1.0, 1.0, 0.0], "bbox": [[0.0, 0.0, 0.0], [2.0, 2.0, 0.0]], "faces": 2 })];
+        let with = |area: f64, unread| import::Candidate { unread, sheets: vec![(9, measured(area))], ..form([1, 2]) };
+        let got = ask(&mut host, with(4.0, 0), false);
+        assert_eq!((&got.report["outcome"], &got.report["surfaces_more"], &got.report["stored_surfaces"]), (&json!("history"), &json!(0), &json!(1)));
+        assert_eq!(ask(&mut host, with(5.0, 0), false).report["what"], "surface bodies");
         host.bodies = json!([built(8.0, [1.0; 3])]);
         assert_eq!(ask(&mut host, form([1, 2]), false).report["what"], "surface bodies");
         // another volume: the exact solids, with what differs; the option keeps the history, named
@@ -3357,13 +3460,25 @@ mod tests {
         let refused = Refusal { code: "feature-kind", what: "Fillet, Hole".into(), message: "m".into() };
         let got = ask(&mut host, candidate(1, "d", Err(refused.clone())), false);
         assert_eq!((&got.report["reason"], &got.report["what"]), (&json!("feature-kind"), &json!("Fillet, Hole")));
-        // a design without a solid body: its own refusal, or that it has none
+        // a design without a solid body: its own refusal, or that it has none and the history
+        // builds one
         let empty = import::Candidate { bodies: 0, stored: Some(vec![]), ..candidate(1, "d", Err(refused)) };
         assert_eq!(ask(&mut host, empty, false).report["reason"], "feature-kind");
         let empty = import::Candidate { bodies: 0, stored: Some(vec![]), ..one() };
-        assert_eq!(ask(&mut host, empty, false).report["reason"], "no-solid");
+        assert_eq!(ask(&mut host, empty.clone(), false).report["reason"], "no-solid");
         assert_eq!(history(vec![], &solids, Some(&mut host), false).report["reason"], "history-not-read");
-        assert_eq!(host.asked, asked);
+        assert_eq!(host.asked, asked + 1);
+        // its sketches alone build none: they are its history
+        host.bodies = json!([]);
+        let mut sketches = a_history();
+        sketches.features.truncate(1);
+        let sketches = import::Candidate { history: Ok(sketches), ..empty };
+        let got = ask(&mut host, sketches.clone(), false);
+        assert_eq!((&got.report["outcome"], &got.report["sketches"], &got.report["stored"]), (&json!("history"), &json!(1), &json!(0)));
+        assert_eq!(got.document.unwrap()["features"].as_array().unwrap().iter().filter(|f| f["type"] == "sketch").count(), 1);
+        // not where a body of it was not read
+        assert_eq!(ask(&mut host, import::Candidate { unread: 1, ..sketches }, false).report["reason"], "no-solid");
+        host.bodies = json!([built(8.0, [1.0; 3])]);
         // no SolidCraft: not checked, so the exact solids
         let got = history(vec![one()], &solids, None, false);
         assert_eq!((&got.report["outcome"], &got.report["checked"], &got.report["reason"]), (&json!("solids"), &json!(false), &json!("history-not-checked")));
@@ -3909,7 +4024,7 @@ mod tests {
         let told = told(&json!({ "history": got.report, "totals": {}, "loss": [] }), &checked);
         let codes: Vec<&str> = told["items"].as_array().unwrap().iter().map(|i| i["code"].as_str().unwrap()).collect();
         assert_eq!(codes, ["history-checked", "sketch-fixed", "parameter-renamed", "exact-solids", "timeline-without-solid"]);
-        assert!(told["items"][0]["message"].as_str().unwrap().contains("2 of the 3 components with solid bodies"), "{}", told["items"][0]["message"]);
+        assert!(told["items"][0]["message"].as_str().unwrap().contains("2 of the 3 components with bodies or a history"), "{}", told["items"][0]["message"]);
         assert!(told["items"][3]["message"].as_str().unwrap().contains("top (the timeline holds features that are not read yet: Fillet)"));
         assert!(told["summary"].as_str().unwrap().starts_with("Fusion design with the feature history of 2 of 3 components"));
         assert_eq!(told["details"]["design"], "history of some components, exact solids of the others");

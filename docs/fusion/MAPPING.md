@@ -166,7 +166,7 @@ incomplete, `info` and `degraded` do not):
 | `root-occurrence-moved` | degraded: a root occurrence with a transform of its own, not applied |
 | `body-not-read`, `blob-unread`, `body-not-in-blob`, `blob-missing` | solid bodies the reader does not carry over (its reasons: the report's `totals.bodies_refused`), listed bodies a blob does not hold, a blob that is missing |
 | `body-mesh` | dropped: a mesh body that is not read or does not fit ("Mesh bodies"), by name with the reason; `mesh` (info) names those in the design |
-| `body-no-solid` | info: surfaces, wires, empty bodies ("Checking a design"), less the surface bodies a checked history holds (`totals.surfaces_placed`) |
+| `body-no-solid` | info: wires, empty bodies and surfaces that are not read ("Surface bodies"), less those a checked history makes |
 | `body-not-confirmed` | SolidCraft does not read the body's STEP as written (`totals.bodies_not_confirmed`) |
 | `body-joined-kept` | degraded: a body in the design that the timeline joined into another one, each named with its component as SolidCraft names it (the report's `bodies_joined`): it may be surplus ("Bodies of a join or cut") |
 | `design-over-open-limit` | degraded: the design is written whole and is larger than SolidCraft opens by default (256 MiB, `design::OPEN_LIMIT_BYTES`); the item says where the user raises the limit. Named by the command line, which knows the size written |
@@ -177,8 +177,8 @@ incomplete, `info` and `degraded` do not):
 `bodies_placed`, their `solids` and `solids_placed` (a body of several separate pieces is one
 body in Fusion and a body for each piece in SolidCraft: `solids_placed` is the number of
 bodies the opened design shows; `Schematic practice v1.f3d`: a copper layer of 8 pieces),
-`not_solids`, `surfaces_placed` (the surface bodies the histories hold, for each place;
-never among `solids_placed`; absent when there is none), `left_out` by code for the dropped items, `removed` by code
+`not_solids`, `surfaces` and `surfaces_placed` (the surface bodies in the design, for each place;
+never among `solids_placed`), `left_out` by code for the dropped items, `removed` by code
 for what the timeline removed, `bodies_refused` and
 `bodies_not_confirmed` by reason, `step_bytes`), `parts` (each body written: component,
 blob, key, record, feature, `step`, solids, faces, tolerance, `alone`: SolidCraft's measure
@@ -235,6 +235,19 @@ check of the history.
   nothing places, and those past 96 MB of numbers together (SolidCraft opens no design past 256 MB).
 - SolidCraft measures each as Fusion has it: 264 triangles 3931.852 mm³, 134,680 triangles
   33646.89 mm³, moved, scaled and in inches (own samples).
+
+## Surface bodies
+
+- **A listed body whose shells are not closed is a surface body** (`import::Body::surface`): its
+  STEP has open shells (`step::write_open`), an import feature of its component like a solid's.
+  SolidCraft confirms it alone (`selfcheck::body_confirmed`): as many open bodies as shells, no
+  face fewer. It has no volume, so it is told by its area and its bounding box.
+- One that a Stitch or an Unstitch used up is still listed, and is left out (`body-used-up`).
+- **In a history** each surface body it makes is one the file stores, or as many more as the file
+  has bodies that were not read. A stored one that no feature read makes stands beside the
+  history as its import feature (`surface-beside`, degraded).
+- A component of surface bodies only is decided as any other. One of sketches and construction
+  only has them as its history when SolidCraft builds no body from it.
 
 ## Names of bodies
 
@@ -500,7 +513,7 @@ plugins folder of the run's own, each file is imported through it (`file.import`
 body of the design SolidCraft then holds is measured where it stands. The bodies are
 compared with those the command line places (the second stage's expectations), each used
 once, by what a body is and where it stands (`check_assembly.judge`: volume, area, centre of
-mass, the box as "bbox only"), never by name: the plugin's design names its bodies as the
+mass, the box as "bbox only"; surface and mesh bodies are counted, against the report), never by name: the plugin's design names its bodies as the
 command line's only while it places the same ones. The bodies of a component that holds its
 checked history in the plugin's report (`details.history.components`, tied to the command
 line's bodies by the component's id in the document: `component_id` of the report's
@@ -2087,8 +2100,9 @@ component stays its solids):
   (Extrude36, 38 and 39).
 - **PathPattern** (FORMAT.md) of features or bodies → `pattern` of the type `path`: `path_sketch`, `path`,
   `count` and `spacing` as parameters, `extent`, `orient` when the copies turn, `follow_frame` and
-  `from_seed`. It follows its path's sketch. Refused (`path-pattern`): `start within the path`,
-  `against the path`, `of faces`, a path that is no sketch's (as a sweep's), `record not read` (also
+  `from_seed`. It follows its path's sketch. One that starts within its path has
+  `start_fraction`, and its distance less what lies in front of the start, as an expression, so that it
+  follows its parameter. Refused (`path-pattern`): `start not read`, `against the path`, `of faces`, a path that is no sketch's (as a sweep's), `record not read` (also
   with instances left out).
 - **BoundaryFill** (FORMAT.md) → `boundary_fill`: the bodies as `tools`, the planes as what they
   follow, and as the point of each cell the centre of mass of the body it made: one that lies
@@ -2376,7 +2390,7 @@ component stays its solids):
 - **Rib** (FORMAT.md "Rib") → `rib`: the sketch, its `curves` in the file's order, the thickness
   as a parameter, `whole_curves`, `depth` when it has one. SolidCraft too puts half to each side of
   the sketch and fills to the next face on the body's side; `flip` is not written. A **Web** is the
-  same with `web` and `normal`. One turned away from the body, and a Web whose curves run on to a
+  same with `web` and `normal`, and one with a depth that Fusion flips has `flip`. One turned away from the body, and a Web whose curves run on to a
   wall, are built otherwise: `history-differs`.
   - Refused (`rib`): `drafted or rounded` (an angle or a radius that is not 0), `sketch curve
     not read`, `record not read`; a sketch that is not read is `profile-sketch`.
@@ -2997,8 +3011,7 @@ behind the model"):
   maker made alone. Else the component keeps its exact solids, and `results` in its report says why.
 - Each is a loss item (`stored-step`, with the reason): its values change nothing here. A feature
   no step is of is left out (`feature-not-built`).
-- Not yet: components with bodies moved in from another one; sketches that are refused; designs
-  that store surface bodies only.
+- Not yet: components with bodies moved in from another one; sketches that are refused.
 
 #### Timeline groups
 

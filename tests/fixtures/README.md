@@ -61,13 +61,14 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/features/sweeptwist.f3d` | a square swept along a line with a twist |
 | `fusion/features/combine.f3d` | two boxes combined to what they have in common |
 | `fusion/features/patch.f3d`, `stitch.f3d` | a circle's patch thickened; a circle extruded as a surface, two patches on its ends, sewn to a solid |
-| `fusion/features/pathpattern.f3d` | a peg repeated along a line and an arc, turned along them |
+| `fusion/features/pathpattern.f3d`, `pathstart.f3d` | a peg repeated along a line and an arc, turned along them; one that starts within its path |
 | `fusion/features/offsetsurface.f3d` | the top of a box offset as a surface, then thickened |
 | `fusion/features/replaceface.f3d` | the top of a box replaced by a construction plane above it |
-| `fusion/features/web.f3d` | a web of 5 mm depth across an open box |
+| `fusion/features/web.f3d`, `webflip.f3d` | a web of 5 mm depth across an open box; one without a depth on the other side of its sketch |
 | `fusion/features/sweeptaper.f3d` | a rectangle swept along a line with a taper |
 | `fusion/features/sweepgroove.f3d` | a groove cut round a closed path in a plate |
 | `fusion/features/sweeprail.f3d`, `sweepparallel.f3d` | a rectangle swept along a line and stretched toward a guide rail; a circle held parallel to itself |
+| `fusion/features/surfaceonly.f3d`, `extend.f3d` | a swept surface and no solid; an extruded surface made longer by an Extend |
 | `fusion/features/sweepsurface.f3d` | an arc swept as a surface, then thickened |
 | `fusion/features/pipepart.f3d`, `pipesquare.f3d`, `pipetriangle.f3d` | a pipe over 0.8 of its path; a square tube round a corner; a triangular bar |
 | `fusion/features/boundaryfill.f3d`, `boundaryfillremoved.f3d` | two cells of a block and a cylinder parted by a plane, filled; one cell of two blocks that go with it |
