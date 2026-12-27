@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use crate::history::{rooted, sheet_rules, Around, Feature, History};
 use crate::import::{self, Read};
-use crate::{looks, status_colors, Error};
+use crate::{joints, looks, status_colors, Error};
 
 /// SolidCraft as the check asks it (the plugin: the host's `evaluate`; the command line:
 /// `solidcraft-cli`).
@@ -40,6 +40,12 @@ pub trait Host {
         _design: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
         _asked: &[Around],
     ) -> Result<Vec<Value>, String> {
+        Err("not asked".into())
+    }
+
+    /// Opens `design`, has SolidCraft solve its joints (`timeline.roll_to {}`) and gives
+    /// `inspect.measure`'s bodies, each with its name and centre of mass.
+    fn settle(&mut self, _design: &Value) -> Result<Value, String> {
         Err("not asked".into())
     }
 }
@@ -446,11 +452,12 @@ pub fn import(data: Vec<u8>, name: &str, route: Route) -> Result<Given, Error> {
         Some(h) => Some(&mut **h),
         None => None,
     };
+    let main = read.plan.components.first().map(|c| c.design);
     let checked = check(&mut read, first, off, &Batch::DESIGN);
     if !progress(0.9, "Writing the design") {
         return Err(Error::Cancelled);
     }
-    let import::Imported { mut json, mut report, components, histories, wardrobe } = read.write();
+    let import::Imported { mut json, mut report, components, histories, wardrobe, assembly } = read.write();
     report["check"] = match &checked.outcome {
         Outcome::Checked => json!({ "outcome": "bodies confirmed" }),
         Outcome::NothingToCheck => json!({ "outcome": "nothing to check" }),
@@ -471,7 +478,12 @@ pub fn import(data: Vec<u8>, name: &str, route: Route) -> Result<Given, Error> {
     if let Some(document) = document {
         json = document;
     }
-    dress(&mut report, &mut json, &wardrobe, bodies, host, !colors);
+    let again: Option<&mut dyn Host> = match host.as_mut() {
+        Some(h) => Some(&mut **h),
+        None => None,
+    };
+    dress(&mut report, &mut json, &wardrobe, bodies, again, !colors);
+    report["joints"] = joints::apply(&mut json, &assembly, main, host);
     let mut told = told(&report, &checked);
     if colors {
         let looks = status_colors::looks(&components, checked.outcome == Outcome::Checked, &report["history"]);
@@ -640,7 +652,7 @@ fn same_surfaces(held: [usize; 2], got: [usize; 2]) -> bool {
 }
 
 /// The highest id a design document holds (the STEP texts are not searched).
-fn highest(v: &Value) -> u64 {
+pub(crate) fn highest(v: &Value) -> u64 {
     match v {
         Value::Object(o) => o
             .iter()
@@ -2422,7 +2434,7 @@ pub fn told(report: &Value, checked: &Checked) -> Value {
             code,
         ));
     }
-    for (severity, title, subject, message, code) in looks::items(&report["appearances"]) {
+    for (severity, title, subject, message, code) in looks::items(&report["appearances"]).into_iter().chain(joints::items(&report["joints"])) {
         items.push(item(severity, title, &subject, &message, code));
     }
     // what the timeline removed is not in the design and no loss: said once, apart

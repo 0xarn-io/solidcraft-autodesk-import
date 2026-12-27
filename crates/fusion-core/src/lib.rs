@@ -11,6 +11,7 @@ pub mod check;
 mod closed;
 pub mod history;
 pub mod import;
+pub mod joints;
 pub mod looks;
 pub mod selfcheck;
 pub mod status_colors;

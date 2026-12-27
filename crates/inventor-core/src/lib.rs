@@ -14,7 +14,6 @@ pub mod assembly_design;
 pub mod assembly_features;
 pub mod assembly_history;
 pub mod assembly_import;
-pub mod assembly_joints;
 pub mod blend;
 pub mod brep;
 pub mod budget;
@@ -40,6 +39,7 @@ pub mod sketch3d;
 pub mod status_colors;
 mod step_planes;
 
+pub use autodesk_core::joints as assembly_joints;
 pub use autodesk_core::{curve, geom, helix, regions, step, winding};
 
 use std::cell::OnceCell;

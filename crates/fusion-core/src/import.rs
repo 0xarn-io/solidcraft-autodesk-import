@@ -15,7 +15,9 @@ use autodesk_core::measure::Tolerance;
 use autodesk_core::step;
 use serde_json::{json, Value};
 
+use crate::history::joints::Joints;
 use crate::history::{History, Refusal};
+use crate::joints::{Assembly, Placed as Joined};
 use crate::structure::{self, Placed, Structure};
 use crate::looks::{self, Clothes, Dress, Wardrobe};
 use crate::{check, Error};
@@ -135,6 +137,10 @@ pub struct Plan {
     pub occurrences: Vec<design::Occurrence>,
     /// For each of `occurrences` the design it is from and its id there.
     pub sources: Vec<(usize, u64)>,
+    /// What holds the occurrences of each design that is reached.
+    pub joints: Vec<(usize, Joints)>,
+    /// The occurrences fixed to their parents, as in `sources`.
+    pub tied: Vec<(usize, u64)>,
     pub losses: Vec<Loss>,
     /// The occurrences the placed designs hold, their root occurrences not counted, read or not.
     pub occurrences_in_file: usize,
@@ -223,6 +229,7 @@ pub fn plan(designs: &[(String, Result<Structure, String>)], root: usize, name: 
         for l in &s.losses {
             lose(&mut p.losses, l.code, l.count, &l.message);
         }
+        p.joints.push((d, s.joints.clone()));
         queue.push_back(d);
     };
     add(root, top, &mut p, &mut queue, &mut index);
@@ -283,6 +290,9 @@ pub fn plan(designs: &[(String, Result<Structure, String>)], root: usize, name: 
             *number += 1;
             let own = o.name.as_deref().and_then(design::held_name);
             p.sources.push((d, o.id));
+            if o.tied {
+                p.tied.push((d, o.id));
+            }
             p.occurrences.push(design::Occurrence {
                 component,
                 within,
@@ -365,6 +375,8 @@ pub fn plan(designs: &[(String, Result<Structure, String>)], root: usize, name: 
     placed.dedup();
     p.designs = placed.len();
     let never = seen.iter().filter(|s| !**s).count();
+    // a design none of whose components is in the design holds nothing
+    p.joints.retain(|j| placed.binary_search(&j.0).is_ok());
     lose(&mut p.losses, "design-not-placed", never, "designs of the file that no placed occurrence places are not read");
     p
 }
@@ -995,6 +1007,9 @@ impl Read {
                 stack.push((o.component, format!("{path}/{}", o.name), rr, tt, chain));
             }
         }
+        let mut assembly = held(&plan.components, &plan.joints, &plan.sources, &occurrences, &written);
+        let id = |s: &(usize, u64)| plan.sources.iter().position(|x| x == s).and_then(|o| written.occurrence_ids.get(o).copied().flatten());
+        assembly.grounded.extend(plan.tied.iter().filter_map(id));
         let placed = written.occurrence_ids.iter().filter(|o| o.is_some()).count();
         let mut left_out: BTreeMap<&str, usize> = BTreeMap::new();
         for l in losses.iter().filter(|l| l.severity == "dropped") {
@@ -1065,6 +1080,7 @@ impl Read {
             components,
             histories,
             wardrobe,
+            assembly,
         }
     }
 }
@@ -1094,6 +1110,49 @@ pub struct Imported {
     pub histories: Vec<Candidate>,
     /// What the bodies wear, for [`looks::apply`].
     pub wardrobe: Wardrobe,
+    /// What holds the occurrences, for [`crate::joints::apply`].
+    pub assembly: Assembly,
+}
+
+/// The joints, motion links and grounds of the placed designs with the ids their occurrences
+/// have in the design that is written. A joint made in a component holds in each placement of
+/// it, as in SolidCraft: it is written on the first.
+fn held(components: &[Component], joints: &[(usize, Joints)], sources: &[(usize, u64)], occurrences: &[design::Occurrence], written: &design::Written) -> Assembly {
+    let mut out = Assembly::default();
+    let id = |o: usize| written.occurrence_ids.get(o).copied().flatten();
+    // the way down to the first placement of each component
+    let mut down: Vec<Option<Vec<u64>>> = vec![None; components.len()];
+    if let (Some(first), Some(top)) = (down.first_mut(), written.top_occurrence) {
+        *first = Some(vec![top]);
+    }
+    let mut queue = VecDeque::from([0usize]);
+    while let Some(c) = queue.pop_front() {
+        for (o, x) in occurrences.iter().enumerate().filter(|(_, x)| x.within == c) {
+            let (Some(id), Some(way), None) = (id(o), down.get(c).cloned().flatten(), &down[x.component]) else { continue };
+            down[x.component] = Some(way.into_iter().chain([id]).collect());
+            queue.push_back(x.component);
+        }
+    }
+    let of: HashMap<(usize, u64), u64> = sources.iter().enumerate().filter_map(|(o, s)| Some((*s, id(o)?))).collect();
+    for (d, all) in joints {
+        let path = |component: u64, path: &[u64]| -> Option<Vec<u64>> {
+            let c = components.iter().position(|c| c.design == *d && c.id == Some(component))?;
+            let mut way = down[c].clone()?;
+            for o in path {
+                way.push(*of.get(&(*d, *o))?);
+            }
+            Some(way)
+        };
+        for j in &all.joints {
+            match j.sides.iter().map(|s| path(j.component, &s.path)).collect::<Option<Vec<_>>>() {
+                Some(paths) => out.joints.push(Joined { design: *d, joint: j.clone(), paths }),
+                None => out.unplaced.push(crate::joints::name_of(j)),
+            }
+        }
+        out.links.extend(all.links.iter().map(|l| (*d, l.clone())));
+        out.grounded.extend(all.grounded.iter().filter_map(|(c, p)| path(*c, p)?.last().copied()));
+    }
+    out
 }
 
 /// The most bodies one loss item names (the report's `bodies_joined` lists them all).
@@ -1258,6 +1317,7 @@ mod tests {
             parent,
             listed: true,
             removed: false,
+            tied: false,
             transform,
         }
     }

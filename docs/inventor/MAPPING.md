@@ -4184,7 +4184,7 @@ is left out by the proof; one that holds is written).
 
 ## Assemblies: joints in the plugin
 
-`inventor_core::assembly_joints`, `assembly_check::Constraints::ByHand`; the plugin and `autodesk2sc X.iam
+`autodesk_core::joints` (`inventor_core::assembly_joints`; Fusion uses it too), `assembly_check::Constraints::ByHand`; the plugin and `autodesk2sc X.iam
 --as-plugin` (also `--plan --as-plugin`) share it. SolidCraft's `evaluate` runs five commands on
 a staged design (`document.inspect`, `inspect.measure`, `model.edges`, `model.faces`,
 `timeline.roll_to`; WORKING-NOTES "Assemblies: what `evaluate` allows for joints"), so the

@@ -2035,6 +2035,16 @@ Measured with the real plugin headless (memory by a probe build's `memory_size(0
   [T:2, bar]}`.
 - **A ball joint's values** are z-y-z turns of b's frame in a's; with the two z axes on one line
   SolidCraft saves half the turn as the first value and half as the third (25°, 0, 25° for 50°).
+- **Offsets and values** (0.73): b = a · values · T(offset_xy, offset) · Rz(angle). The values begin
+  beyond offset and angle: a cylindrical joint 7 mm along z with `offset` 5 has the value 2.
+  pin_slot: `[turn, slide along a's x]`; planar's x and y are in a's frame, not turned by `angle`.
+- **Expressions of a joint** are saved beside the numbers: `exprs: {offset: "gap * 2", angle:
+  "turn", limits: [["-turn", null], [null, null]]}`, a pair for each value once there is one
+  (`null` for a pair does not open). `limits` has `null` for a value without one.
+- **Motion link**: `assembly.links: [{a, ia, b, ib, ratio, offset}]`: joint ids, the place in each
+  joint's values; b = ratio · a + offset in radians and mm.
+- **With the rigid group a changed joint parameter is a conflict** and no part moves; with the
+  group deleted the part follows. `suppressed: true` on a joint is saved as it is.
 - **A joint's free values are no part of whether it holds**: with the rigid group a changed
   first value is no conflict and is saved back as the true value; a changed rigid offset moves
   the part. So a stand-in design proves the fixed freedoms only, as `joint.list` does.

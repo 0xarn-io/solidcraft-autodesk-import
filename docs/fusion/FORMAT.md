@@ -443,7 +443,11 @@ Inventor). Layout, the parts that hold in every version:
    (the second is another text in parts that came from an electronics design:
    `SparkFun-Clocks|511|HC49US|...`); from 10 on `01`, u64, `00 01`, u32, `00`; in version 11
    a copy of the transform in front of the GUIDs. Not needed for the structure; the number's
-   place differs by version and is not pinned down for all.
+   place differs by version and is not pinned down for all. In files of December 2026 it
+   begins, right behind the references of 2: u32, `01`, u32 0, **u8: 1 = fixed to its parent**
+   ("Ground to parent": Fusion gives it to a component's first occurrence, the user takes it
+   off), `00`, u32 the number, the placement as in 4 (two designs that differ in this alone
+   differ in this byte).
 4. The reference to the component again (found by searching backwards for it), then:
    - u8: 1 = the transform is the identity and no matrix follows; 0 = **16 f64 follow, a
      4x4 matrix by rows**, the translation in the fourth column (centimetres), the last row
@@ -1057,8 +1061,7 @@ extrudes, fillets and chamfers).
   joints and 77 as-built joints also reach a body record, by the face or edge a joint was
   set on: they name it, they do not change it. Each ends with the item list of the component
   it was made in, usually the root, and its occurrences may be of other components. The
-  positions they gave are in the occurrences' placements. Joint kinds, limits and offsets are
-  not decoded.
+  positions they gave are in the occurrences' placements. What each holds: "Joints".
 - **PasteInstance** `D57B1A22` (1479 in 107 files: `CopyPaste` 879, `CutPaste` 594), **insert**
   `428B5C6E` (1723/84), **DerivedInstance** `66E375EA` (841/39), fastener `2931E994` (21/4),
   `8DBAF917` (208/11): like `54F9ACE8` they stand in the item list of the **parent** their
@@ -1124,6 +1127,59 @@ extrudes, fillets and chamfers).
   object `6CCF41D5` that names the work plane (and the frame leads to it, "Sketches").
   The sketch stands on its frame `F47A46FB` as every other (`PCB Mockup`; `rods` of
   `out/fusion-extracted/a22626ee7939214cd23e/2.f3d`, work plane 336, sketch feature 364).
+
+#### Joints
+
+From 25 small designs made for it, each joint compared with what Fusion says of it (kind, frames,
+offset, angle, flip, limits, values); not counted over the corpus.
+
+**The relation `7F5A0426`** says what a Joint `8DFDD543`, an As-built joint or a rigid group (both
+`AA8B3D40`) holds; each refers to one:
+
+1. Header; `01`; u32 count and the occurrences its paths go through, each a reference and a u32.
+   None when the joint is suppressed.
+2. u8; when 1 a u32 follows (a joint inside a placed sub-assembly).
+3. **Six freedoms**, the turns about x, y, z and the slides along them, each u32 0 or 1 and then:
+   a reference to the relation itself, u8 whether the maximum is in use, u8 the minimum, ten
+   bytes 0, f64 maximum, minimum, 0 (radians, cm), u32 an id: 2 the turn of a joint (3, 4, 5 those
+   of a ball), 6, 7, 8 the slides along x, y, z.
+4. u32 **kind**: 0 rigid, 1 revolute, 2 slider, 4 cylindrical, 6 pin-slot, 7 planar, 8 ball, 11
+   rigid group. u8 1 for a Joint, else 0; u32 its number among those of its component; `00`.
+5. u32 count of **sides** (2; of a rigid group one for each member): the frame (`01` the identity,
+   `00` and a matrix by rows, cm), u32 0, **the path**: `03`, u32 count and the u32 **numbers of
+   the occurrences** from the joint's component down (none: the component's own bodies), two
+   bytes, u64 0, `01`, u32 1, a reference to the component.
+6. s16 the user's name for it, empty when it has Fusion's own; then bytes not looked at.
+
+**An occurrence's number** is one count over the whole design and stays: a deleted occurrence
+leaves its number unused, so it is not a place in `ComponentInstancesRoot`. The occurrences of 1
+stand in the order of their numbers, which gives number and occurrence. A path object `549FBB80`
+holds the same path in front of the reference to its component; with one number it also refers to
+the feature that placed the occurrence (`54F9ACE8`, `D57B1A22`), whose creation item `2D6E13A1`
+names it. (With more numbers the feature may be that of an outer copy.)
+
+**What it means.** A side's frame in its component is the path's placements times the matrix. The
+first side's frame is the second's, moved by the freedoms: a turn is positive about, a slide along
+the axis of the second side. The first side moves. The value is nowhere to be read but from the
+placements.
+
+**The Joint's own object** has the frame of the first side as it was picked: behind the first
+reference to a JointOrigin `02E8AA49` six bytes 0 and the frame (`01`, or `00` and a matrix), then
+the second side's the same way. The first side's matrix in 5 differs from it by offset z, angle
+and flip: matrix⁻¹ · picked = T(0, 0, offset) · Rz(angle) · (1, or diag(1, −1, −1) when flipped).
+An as-built joint has none of the three.
+
+**Parameters** of a joint are items `D91D429C` whose first reference is the joint; behind it u32 a
+place (0 to 5: angle x, y, z, offset x, y, z; then the limits in use), `00`, f64 the value, the
+reference to the parameter, u32 what it is: 1 to 6 those six; the freedom's id for a minimum, the
+id + 100 for a maximum.
+
+**MotionLink `29098FE8`** refers to `3A218162`: `01`, u32 count and references with a u32, u8, u32,
+the two relations, u32 u32 the ids of the freedoms linked, eight bytes 0, **u8 1 = reversed**, five
+bytes 0, f64 f64 how far each goes (radians, cm). Its parameters are `Value1` and `Value2`.
+
+**Ground `21E03EC1`** → `2E3AC990` → the occurrence's path `549FBB80`. Only occurrences right in
+the root have one.
 
 #### Construction planes
 
@@ -7312,7 +7368,7 @@ header and profile, the revolve's header and axis, the fillet and the chamfer; t
 chamfer's distance when it has two or an angle (the stored solid shows it); an extrude's extents other than one distance and the symmetric one, its
 `a` = 3, a profile of faces or of lines that overlap in part; sketch points of class
 version 10, splines, ellipses, the constraints and dimensions "A sketch's constraints" leaves open;
-of a base feature all but its bodies; joints. The other segments
+of a base feature all but its bodies; the geometric relationships. The other segments
 (`FusionACTSegmentType1`, `FusionBrowserSegmentType1`, `ACT1`) have the same two streams and
 were not read. Nothing of Inventor's `container`, `nodes` or `convert` applies.
 
@@ -7336,8 +7392,8 @@ were not read. Nothing of Inventor's `container`, `nodes` or `convert` applies.
    list of occurrences; a `.smb` with several bodies beyond its keys; a reader for a body's
    name and for a component's name where the backward search fails (447); the occurrences
    of another design in stream versions 2 to 4 (797 occurrences not read); a `BulkStream.dat` above 512 MiB (one design:
-   the archive reader's limit). What a joint holds (its kind, limits, offsets) is not decoded ("Entries that make no geometry"),
-   nor what Arrange `8ADB24F3` moves and what the PCB feature `B0EEF272` does in its component.
+   the archive reader's limit). Not decoded either: what a geometric relationship holds,
+   what Arrange `8ADB24F3` moves and what the PCB feature `B0EEF272` does in its component.
 4. The history ("The history": the feature list, the parameters, a sketch's placement,
    points, lines, circles, arcs, splines and ellipses, an extrude's operation (new body, join, cut), sides,
    direction, start, extents, distance with its sign, the symmetric measure, a revolve's operation,

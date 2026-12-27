@@ -1,4 +1,5 @@
-//! The plugin's joints (docs/inventor/MAPPING.md "Assemblies: joints in the plugin"): SolidCraft's
+//! The joints of an assembly as SolidCraft saves them (docs/inventor/MAPPING.md "Assemblies:
+//! joints in the plugin", docs/fusion/MAPPING.md "Joints"): SolidCraft's
 //! `evaluate` lets an importer open and measure a design but not make a joint or list its
 //! conflicts, so the joints of an assembly are written as SolidCraft saves them, from the
 //! frames the file gives (the same `joint.create` the command line asks for, turned into the
@@ -13,7 +14,7 @@
 //! and are not written this way.
 //!
 //! Nothing here runs SolidCraft: the caller opens the stand-in design
-//! (`assembly_check::Host::settle`).
+//! (Inventor: `assembly_check::Host::settle`; Fusion: `selfcheck::Host::settle`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -88,14 +89,29 @@ impl Motion {
 
 /// The occurrences of a design document: id → (component, transform), and the first
 /// occurrence of each component in the document's order.
-struct Tree {
+pub struct Tree {
     motion: HashMap<u64, Motion>,
     component: HashMap<u64, u64>,
     first: BTreeMap<u64, u64>,
 }
 
 impl Tree {
-    fn of(json: &Value) -> Tree {
+    /// The frame `frame` (by rows, mm) of the occurrence at the end of `path` in the design's
+    /// coordinates.
+    pub fn placed(&self, path: &[u64], frame: &[[f64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
+        let m = self.world(path)?;
+        let column = |k: usize| [frame[0][k], frame[1][k], frame[2][k]];
+        let c = [m.direction(column(0)), m.direction(column(1)), m.direction(column(2)), m.point(column(3))];
+        let row = |i: usize| [c[0][i], c[1][i], c[2][i], c[3][i]];
+        Some([row(0), row(1), row(2), [0.0, 0.0, 0.0, 1.0]])
+    }
+
+    /// [`saved`] on the design of this tree.
+    pub fn saved(&self, command: &Value) -> Result<Value, String> {
+        saved_on(command, self)
+    }
+
+    pub fn of(json: &Value) -> Tree {
         let mut t = Tree {
             motion: HashMap::new(),
             component: HashMap::new(),
@@ -176,9 +192,10 @@ impl Origin {
 /// The joint SolidCraft saves for the `joint.create` `command` on the design `json` (without
 /// `id` and `name`): each origin in its component's coordinates (`snap` of type point), its
 /// occurrence named as SolidCraft names it, and the values that put each part where the design
-/// places it: revolute the turn from a's x to b's about a's z, slider the slide along a's z,
-/// cylindrical both, planar b's origin in a's plane and the turn, ball the three turns (z, y,
-/// z) of b's frame in a's; limits in radians and mm.
+/// places it, beyond its `offset`s and `angle`: revolute the turn from a's x to b's about a's z,
+/// slider the slide along a's z, cylindrical both, planar b's origin in a's plane and the turn,
+/// pin-slot the turn and the slide along a's x, ball the three turns (z, y, z) of b's frame in
+/// a's; limits in radians and mm.
 pub fn saved(command: &Value, json: &Value) -> Result<Value, String> {
     saved_on(command, &Tree::of(json))
 }
@@ -216,14 +233,18 @@ fn saved_on(command: &Value, tree: &Tree) -> Result<Value, String> {
         [r(a.z, xb), r(a.z, yb), r(a.z, zb)],
     ];
     let d = sub(b.at, a.at);
-    let at = [dot(d, a.x), dot(d, ya), dot(d, a.z)];
-    let turn = rot[1][0].atan2(rot[0][0]);
+    let f = |key: &str| p[key].as_f64().unwrap_or(0.0);
+    let at = [dot(d, a.x) - f("offset_x"), dot(d, ya) - f("offset_y"), dot(d, a.z) - f("offset")];
+    // the joint's angle is no part of its values
+    let (sin, cos) = f("angle").to_radians().sin_cos();
+    let turn = (rot[1][0] * cos - rot[0][0] * sin).atan2(rot[0][0] * cos + rot[1][0] * sin);
     let values: Vec<f64> = match kind {
         "rigid" => Vec::new(),
         "revolute" => vec![turn],
         "slider" => vec![at[2]],
         "cylindrical" => vec![turn, at[2]],
         "planar" => vec![at[0], at[1], turn],
+        "pin_slot" => vec![turn, at[0]],
         "ball" => {
             let beta = rot[2][2].clamp(-1.0, 1.0).acos();
             // z on z (or against it): only the sum (the difference) of the two z turns is
@@ -249,7 +270,7 @@ fn saved_on(command: &Value, tree: &Tree) -> Result<Value, String> {
     let angular: &[bool] = match kind {
         "revolute" => &[true],
         "slider" => &[false],
-        "cylindrical" => &[true, false],
+        "cylindrical" | "pin_slot" => &[true, false],
         "planar" => &[false, false, true],
         "ball" => &[true, true, true],
         _ => &[],
@@ -271,7 +292,6 @@ fn saved_on(command: &Value, tree: &Tree) -> Result<Value, String> {
             }
         })
         .collect();
-    let f = |key: &str| p[key].as_f64().unwrap_or(0.0);
     let mut joint = json!({
         "kind": kind, "a": sides[0], "b": sides[1],
         "values": values.into_iter().map(num).collect::<Vec<_>>(), "limits": limits,
@@ -387,7 +407,7 @@ pub fn proof(commands: &[Value], json: &Value) -> Proof {
             j
         })
         .collect();
-    let design = json!({ "format": crate::document::FORMAT, "name": "joints", "units": "mm", "params": [], "features": features, "components": components, "occurrences": occurrences, "assembly": { "joints": saved } });
+    let design = json!({ "format": crate::design::FORMAT, "name": "joints", "units": "mm", "params": [], "features": features, "components": components, "occurrences": occurrences, "assembly": { "joints": saved } });
     Proof {
         design,
         boxes,
@@ -546,5 +566,21 @@ mod tests {
         assert_eq!(held(&p, &json!({ "bodies": bodies })).unwrap(), vec![false]);
         bodies.pop();
         assert!(held(&p, &json!({ "bodies": bodies })).is_err());
+    }
+
+    #[test]
+    fn a_value_begins_at_the_offset_and_the_angle() {
+        // b 7 mm along a's z and 30 degrees about it: 5 and 10 of them are the joint's own
+        let (c, s) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
+        let cmd = |kind: &str, at: [f64; 3]| {
+            json!({ "params": { "type": kind, "flip": true, "offset": 5.0, "angle": 10.0,
+                "a": { "path": [6, 7], "point": [0.0, 0.0, 0.0], "z": [0.0, 0.0, 1.0], "x": [1.0, 0.0, 0.0] },
+                "b": { "path": [6, 9, 12], "point": at, "z": [0.0, 0.0, 1.0], "x": [c, s, 0.0] } } })
+        };
+        let values = |kind: &str, at: [f64; 3]| -> Vec<f64> { saved(&cmd(kind, at), &design()).unwrap()["values"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
+        let near = |got: Vec<f64>, want: [f64; 2]| assert!(got.len() == 2 && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-12), "{got:?} {want:?}");
+        near(values("cylindrical", [0.0, 0.0, 7.0]), [20f64.to_radians(), 2.0]);
+        // the slot runs along a's x
+        near(values("pin_slot", [3.0, 0.0, 5.0]), [20f64.to_radians(), 3.0]);
     }
 }

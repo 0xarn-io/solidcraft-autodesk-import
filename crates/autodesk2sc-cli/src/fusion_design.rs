@@ -187,6 +187,20 @@ fn words_missing(answer: &Value) -> bool {
 }
 
 impl selfcheck::Host for CliHost<'_> {
+    fn settle(&mut self, design: &Value) -> Result<Value, String> {
+        let bytes = serde_json::to_vec(design).map_err(|e| e.to_string())?;
+        std::fs::write(self.folder.join(STAGED), &bytes).map_err(|e| format!("{STAGED}: {e}"))?;
+        let folder = self.folder;
+        let started = Instant::now();
+        let mut answer = asked(self.cache, folder, "assembly joints on stand-ins", &bytes, || crate::assembly::settle_once(folder, STAGED));
+        self.seconds += started.elapsed().as_secs_f64();
+        let _ = std::fs::remove_file(folder.join(STAGED));
+        match answer["error"].as_str() {
+            Some(e) => Err(e.to_string()),
+            None => Ok(answer["measure"].take()),
+        }
+    }
+
     fn look(
         &mut self,
         design: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
@@ -431,7 +445,8 @@ pub fn design(args: &Args) -> Result<u8, String> {
         }
     }
     let confirm_s = started.elapsed().as_secs_f64();
-    let import::Imported { mut json, mut report, histories, wardrobe, .. } = read.write();
+    let main = read.plan.components.first().map(|c| c.design);
+    let import::Imported { mut json, mut report, histories, wardrobe, assembly, .. } = read.write();
     let input = format!("{name}.document.json");
     // the design as its history, when SolidCraft builds exactly the stored solids from it
     let mut host = CliHost {
@@ -448,6 +463,7 @@ pub fn design(args: &Args) -> Result<u8, String> {
     import::settle(&mut report, &mut json, &left_out);
     let mut document = document;
     selfcheck::dress(&mut report, document.as_mut().unwrap_or(&mut json), &wardrobe, bodies, ask(&mut host, args.no_run), true);
+    report["joints"] = fusion_core::joints::apply(document.as_mut().unwrap_or(&mut json), &assembly, main, ask(&mut host, args.no_run));
     for feature in json["features"].as_array().into_iter().flatten() {
         if let (Some(file), Some(step)) = (feature["file"].as_str(), feature["step"].as_str()) {
             std::fs::write(args.outdir.join(file), step).map_err(|e| format!("{file}: {e}"))?;
@@ -500,7 +516,7 @@ pub fn design(args: &Args) -> Result<u8, String> {
             loss["message"].as_str().unwrap_or_default()
         );
     }
-    for (severity, title, subject, message, code) in fusion_core::looks::items(&report["appearances"]) {
+    for (severity, title, subject, message, code) in fusion_core::looks::items(&report["appearances"]).into_iter().chain(fusion_core::joints::items(&report["joints"])) {
         if severity != "info" {
             println!("{severity} {code}: {title}, {subject} ({message})");
         }

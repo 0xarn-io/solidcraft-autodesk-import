@@ -137,6 +137,8 @@ pub struct Occurrence {
     /// Not listed, and the timeline says why: none of the features that made it is in
     /// effect, or each was followed by a Remove. It is not in the design.
     pub removed: bool,
+    /// Fixed to the component it is placed in ("Ground to parent").
+    pub tied: bool,
     /// The placement in the parent, by rows, lengths in mm.
     pub transform: [[f64; 4]; 4],
 }
@@ -169,6 +171,8 @@ pub struct Structure {
     pub joined: BTreeSet<u64>,
     /// False when a blob object was not read: which bodies are the design's is then not known.
     pub blobs_read: bool,
+    /// What holds the occurrences to each other.
+    pub joints: crate::history::joints::Joints,
     pub losses: Vec<Loss>,
 }
 
@@ -401,7 +405,7 @@ struct Tail {
 
 /// A 4x4 matrix by rows, its translation (the fourth column) brought to mm; the last row is
 /// 0 0 0 1.
-fn matrix(c: &mut Cursor) -> Option<[[f64; 4]; 4]> {
+pub(crate) fn matrix(c: &mut Cursor) -> Option<[[f64; 4]; 4]> {
     let mut out = [[0.0; 4]; 4];
     for row in out.iter_mut() {
         for value in row.iter_mut() {
@@ -510,6 +514,31 @@ fn occurrence(d: &[u8], id: u64, version: u32) -> Option<(Ref, usize, Tail)> {
         }
     }
     Some((placed, count, last??))
+}
+
+/// Whether an occurrence is fixed to its parent: behind the first references to its component
+/// a u32, a byte 1, a u32 0, this byte, 0, its number among the component's placements and the
+/// placement (1, or 0 and a matrix).
+fn tied(d: &[u8], id: u64, version: u32) -> bool {
+    let read = || -> Option<bool> {
+        let (_, p) = header(d, id)?;
+        let mut c = Cursor { d, p };
+        c.u8()?;
+        for _ in 0..c.count(1)? {
+            reference(&mut c, version)?;
+        }
+        c.u32()?;
+        let lead = (c.u8()?, c.u32()?);
+        let tied = c.u8()?;
+        let number = (c.u8()?, c.u32()?);
+        let placed = match c.u8()? {
+            1 => true,
+            0 => matrix(&mut c).is_some(),
+            _ => false,
+        };
+        (lead == (1, 0) && number.0 == 0 && number.1 > 0 && placed && tied < 2).then_some(tied == 1)
+    };
+    read().unwrap_or(false)
 }
 
 /// The name of a component: the last text of its object, in front of `00` and the reference
@@ -734,8 +763,9 @@ impl Structure {
         let moved_out = crate::history::moved_out(&meta, bulk);
         // and so is one a RemoveBody removed
         let removed = crate::history::removed(&meta, bulk);
-        for _ in 0..crate::history::joints(&meta, bulk) {
-            lose(losses, "joints", "the timeline's joints, as-built joints, grounds, motion links and geometric relationships are not imported: every occurrence stands where the file places it, and all are held there together");
+        out.joints = crate::history::joints::read(&meta, bulk);
+        for _ in 0..out.joints.unread {
+            lose(losses, "joints", "some of the timeline's joints, grounds, motion links and geometric relationships are not read: every occurrence stands where the file places it, and all are held there together");
         }
         for _ in 0..crate::history::sheet_metal(&meta, bulk) {
             lose(losses, "sheet-metal-rules", "the timeline's conversions to sheet metal are not imported: each body stays as it is, without its sheet metal rule and flat pattern");
@@ -907,6 +937,7 @@ impl Structure {
                 parent,
                 listed,
                 removed,
+                tied: tied(d, id, version),
                 transform: tail.transform,
             });
         }

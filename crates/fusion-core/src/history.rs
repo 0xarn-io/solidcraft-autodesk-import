@@ -27,6 +27,7 @@ mod text;
 mod planes;
 mod axes;
 mod holes;
+pub mod joints;
 pub use names::Around;
 pub(crate) use names::face_name;
 pub use axes::{Axle, Rod};
@@ -13292,7 +13293,7 @@ struct Shared<'a> {
 }
 
 /// The names in the expression `text`.
-fn words(text: &str) -> Vec<&str> {
+pub(crate) fn words(text: &str) -> Vec<&str> {
     text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .filter(|w| w.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_'))
         .collect()
@@ -18380,12 +18381,6 @@ fn taken_in(design: &Design, list: &[u64], parts: &Split) -> BTreeSet<u64> {
     out
 }
 
-/// How many entries of the design's feature list hold occurrences to each other or to the
-/// design ([`JOINTS`]).
-pub(crate) fn joints(meta: &Meta, bulk: &[u8]) -> usize {
-    count_of(meta, bulk, &JOINTS)
-}
-
 /// How many bodies' conversions to sheet metal the design's feature list holds
 /// (docs/fusion/FORMAT.md "Entries that make no geometry").
 pub(crate) fn sheet_metal(meta: &Meta, bulk: &[u8]) -> usize {
@@ -18703,7 +18698,7 @@ mod tests {
                 (2, vec![], counted(&[("8DFDD543", 1)])),
             ]
         );
-        assert_eq!(joints(&meta, &bulk), 3);
+        assert_eq!(count_of(&meta, &bulk, &JOINTS), 3);
         assert_eq!((count_of(&meta, &bulk, &["E8816367"]), sheet_metal(&meta, &bulk)), (1, 0));
     }
 

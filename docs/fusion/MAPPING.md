@@ -74,7 +74,7 @@ Losses, each with a count (`structure::Loss`); nothing of them is left out in si
 | `occurrence-unlisted` | kept and marked: its parent's list does not name it and the timeline does not say that it was removed (or a timeline is not read) |
 | `occurrence-several-components` | it refers to several components: the last is taken |
 | `other-design-unknown`, `other-design-unresolved` | the design an occurrence places is not in the stream's list, or not found in the file (every such occurrence of a lone `.f3d`) |
-| `joints` | the joints, as-built joints, grounds, motion links and geometric relationships of the feature list, which are not imported: every occurrence stands where the file places it, held with the others by the rigid group. `degraded`, counted for the design and so the same whether its components come as history or as exact solids; a design without a feature list is not counted |
+| `joints` | the geometric relationships of the feature list, and the joints, as-built joints, rigid groups, grounds and motion links that are not read ("Joints" has the others): every occurrence stands where the file places it, held with the others by the rigid group. `degraded`, counted for the design and so the same whether its components come as history or as exact solids; a design without a feature list is not counted |
 | `sheet-metal-rules` | the feature list's conversions to sheet metal: each body stays as it is, without its sheet metal rule and flat pattern. `degraded`, counted for the design as `joints` are |
 | `root-occurrence` | the design has not exactly one root occurrence |
 | `listed body is not in the blob` | a reason of the check: the blob has no body for a listed key |
@@ -190,6 +190,35 @@ Nothing is left out for size on the command line (a design over SolidCraft's 256
 limit is written as it is and named, `design-over-open-limit`; the command line's own
 opening then ends with SolidCraft's refusal). The bodies' measures alone run one after the
 other.
+
+## Joints
+
+`fusion_core::joints` (what is read: `history::joints`; FORMAT.md "Joints"), the same on both routes,
+on the design as it is handed over. Every occurrence stays in the one rigid group; the joints sit
+beside it and act once the user deletes the group (until then a changed joint parameter is a
+conflict in SolidCraft, and nothing moves). The item `joint` says so.
+
+- **Sides**: SolidCraft's `a` is Fusion's second side, `b` the first, which moves; `flip` true (equal
+  frames). A side's path starts at the first placement of the joint's component; a joint inside a
+  component is written once and holds in each placement. z is the freedom's axis, x the next one
+  round (planar: z the axis it turns about; pin-slot: x the axis it slides along).
+- **Offset, angle and flip** are the joint's own numbers where the picked frame gives back exactly
+  one shift along z, one turn about it and the flip, and the joint's axis is z; else the frame has
+  them in it and they are 0 (the parts stand the same, the numbers are not editable).
+- **Values** come from where the parts stand. **Limits** are written with both ends in use and the
+  value between them, a turn's ends moved by a whole turn when that brings it in; else the joint
+  has no limit (`joint-limits`). A ball joint's limits are about other axes than SolidCraft's.
+- **Parameters**: an offset, angle or limit follows its Fusion parameter (`exprs`), for the design
+  whose parameters the document holds (the root). A parameter of value 0 without a name in it is a
+  number.
+- **Rigid group**: a rigid joint from its first member to each other. **Suppressed**: written
+  suppressed. **Ground** and "Ground to parent": `grounded`. **Motion link**: `assembly.links`,
+  `ratio` = second / first (negative when reversed), `offset` from where the parts stand.
+- **Written only when it holds**: the fixed freedoms are 0 within 1e-4 mm and 1e-6 rad where the
+  file places the parts, and SolidCraft leaves the stand-ins where they are
+  (`autodesk_core::joints::proof`, `Host::settle`). The joints with parameters are proved once more
+  with them; when that fails they keep the numbers (`joint-fixed`).
+- Left out by name: `joint-not-imported` (with the reason), `joint-link`.
 
 ## The plugin's loop
 
@@ -615,8 +644,7 @@ component stays its solids):
   another design, DerivedInstance, RemoveInstance: nothing is lost, the occurrences are
   in the design where the file places them), patterns and mirrors of components
   (`component-copies`: the copies stand in their places and no longer follow), joints and
-  what else holds occurrences together (the design's loss `joints`, not said again for the
-  component), decals (`decals`), conversions to
+  what else holds occurrences together ("Joints", not said again for the component), decals (`decals`), conversions to
   sheet metal (the design's loss `sheet-metal-rules`, not said again), position snapshots (loss `position-snapshots`),
   timeline groups (`timeline-groups`: their members are read in the list's order as if
   not grouped), work points and the work planes and axes that are not read (`work-geometry`; the others are

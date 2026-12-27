@@ -355,7 +355,7 @@ fn joints_once(folder: &Path, input: &str) -> (Value, bool) {
 /// The stand-in design of the plugin's joints in `folder` (`input`), as the plugin opens it:
 /// its joints solved (`timeline.roll_to` to the end), then its bodies measured; or why there
 /// is no answer; and whether the program ran to its end.
-fn settle_once(folder: &Path, input: &str) -> (Value, bool) {
+pub fn settle_once(folder: &Path, input: &str) -> (Value, bool) {
     let (script, out) = (
         format!("{input}.settle.json"),
         format!("{input}.settle.out.json"),

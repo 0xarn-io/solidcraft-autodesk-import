@@ -107,6 +107,17 @@ impl<F: FnMut(&[u8]) -> Result<(), String>> Write for Pieces<F> {
     }
 }
 
+/// The stand-in design of the joints: a staged design's joints are solved once its timeline
+/// is rolled to the end, not when it is opened (WORKING-NOTES).
+pub fn settle(design: &Value) -> Result<Value, String> {
+    evaluate::reset();
+    Pieces::new(|piece| evaluate::stage(piece).map_err(|e| format!("{e:?}")))
+        .document(design)?;
+    run("timeline.roll_to", "{}")?;
+    let bodies: Vec<Value> = measure_bodies()?.iter_mut().map(|b| json!({ "name": b["name"].take(), "center_of_mass": b["center_of_mass"].take() })).collect();
+    Ok(json!({ "bodies": bodies }))
+}
+
 /// The host's `evaluate` interface as the check's host: the design is staged and opened
 /// once, its features and the number of its bodies are asked, nothing is measured.
 struct Evaluate;
@@ -121,15 +132,8 @@ impl assembly_check::Host for Evaluate {
         Ok(json!({ "timeline": features["timeline"].take(), "body_count": bodies["body_count"] }))
     }
 
-    /// The stand-in design of the joints: a staged design's joints are solved once its
-    /// timeline is rolled to the end, not when it is opened (WORKING-NOTES).
     fn settle(&mut self, design: &Value) -> Result<Value, String> {
-        evaluate::reset();
-        Pieces::new(|piece| evaluate::stage(piece).map_err(|e| format!("{e:?}")))
-            .document(design)?;
-        run("timeline.roll_to", "{}")?;
-        let bodies: Vec<Value> = measure_bodies()?.iter_mut().map(|b| json!({ "name": b["name"].take(), "center_of_mass": b["center_of_mass"].take() })).collect();
-        Ok(json!({ "bodies": bodies }))
+        settle(design)
     }
 
     /// The bodies the parts' histories build: the import features after them rolled back.

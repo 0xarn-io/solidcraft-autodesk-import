@@ -59,6 +59,10 @@ impl selfcheck::Host for Evaluate {
         }
         Ok(out)
     }
+
+    fn settle(&mut self, design: &Value) -> Result<Value, String> {
+        crate::assembly::settle(design)
+    }
 }
 
 /// Imports the Fusion file `file` (the file SolidCraft opened): the design goes to the
