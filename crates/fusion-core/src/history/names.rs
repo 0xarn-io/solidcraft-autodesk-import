@@ -135,6 +135,17 @@ pub(super) fn seat(plane: [[f64; 3]; 3], at: Option<([f64; 3], usize)>, either: 
     stand(f, place(&f["point"])?, own_name(f, faces)?)
 }
 
+/// Whether the one face that holds the `k`th of the points asked for, `p`, is not flat.
+pub(super) fn curved(k: usize, p: [f64; 3], around: &Value) -> bool {
+    face_at(around, k, p, None).is_some_and(|(f, _)| place(&f["plane_normal"]).is_none())
+}
+
+/// Whether a flat face lies in the plane `plane`.
+pub(super) fn any_flat(plane: &[[f64; 3]; 3], around: &Value) -> bool {
+    let normal = unit(cross(plane[1], plane[2]));
+    bodies(around).any(|(_, faces)| faces.iter().any(|f| place(&f["plane_normal"]).is_some_and(|n| dot(n, normal).abs() > 1.0 - 1e-6) && may_hold(f, plane[0])))
+}
+
 /// Whether the face `name` is a plane, and whether it is a cylinder, its name its alone.
 pub(super) fn flat(name: &str, around: &Value) -> bool {
     face_called(name, around).is_some_and(|f| place(&f["plane_normal"]).is_some())

@@ -32,6 +32,7 @@ mod grown;
 mod rounds;
 mod shifts;
 pub mod joints;
+pub mod pictures;
 pub use names::Around;
 pub(crate) use names::face_name;
 pub use axes::{Axle, Rod};
@@ -1351,6 +1352,8 @@ pub struct History {
     /// By the place of a Move from a point (0) to a point (1) and that number what the point is
     /// found by.
     pub holds: BTreeMap<(usize, usize), Hold>,
+    /// Its construction planes by their objects in the file: the name of each one's feature.
+    pub planes: BTreeMap<u64, String>,
 }
 
 /// What a history has besides when its sketches follow their dimensions
@@ -14385,6 +14388,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             } else if let Some(read) = planes.read(design, shared, component, $p, &by_item) {
                 let name = unique(called(ORIGIN_PLANE, "Plane"));
                 planes.written(design, $p, &name);
+                out.planes.extend(design.refs_of($p, ORIGIN_PLANE).first().map(|o| (*o, name.clone())));
                 for &size in &read.sizes {
                     if !wanted.iter().any(|w| std::ptr::eq(*w, size)) {
                         wanted.push(size);
@@ -19026,10 +19030,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             "position-snapshots" => "the timeline's position snapshots are not imported: every occurrence stands where the file places it now",
             "timeline-groups" => "the timeline's groups are not imported: their features come in the timeline's order, not grouped",
             "work-geometry" => "the timeline's construction planes, axes and points that are not read are not imported: a feature made with one has it where the file does",
-            "canvases" => "the timeline's canvases (pictures on a plane) are not imported",
             "joint-origins" => "the timeline's joint origins are not imported",
             "component-copies" => "the timeline's patterns and mirrors of components are not imported: each copy they made is placed where the file has it, and no longer follows them",
-            "decals" => "the timeline's decals (pictures on a face) are not imported",
             "meshes" => "the timeline's meshes and the features that change them are not imported: no feature that is read is made of one",
             "derive-links" => "the timeline's Derive features are not imported: the bodies they brought stay, without the link to the design they come from",
             _ => continue,

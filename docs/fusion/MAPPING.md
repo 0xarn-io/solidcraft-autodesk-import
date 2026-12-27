@@ -220,6 +220,28 @@ conflict in SolidCraft, and nothing moves). The item `joint` says so.
   with them; when that fails they keep the numbers (`joint-fixed`).
 - Left out by name: `joint-not-imported` (with the reason), `joint-link`.
 
+## Canvases and decals
+
+`fusion_core::pictures` (what is read: `history::pictures`; FORMAT.md "Canvases and decals"), the
+same on both routes, on the design as it is handed over. Both become an entry of the document's
+`canvases`, in their component, with the picture in `data` (base64), its name, opacity and whether
+it is shown (item `picture`).
+
+- **Place**: from the three corners as they lie in the component, in the axes of SolidCraft's
+  plane: `center`, `angle`, `width`, `flip` when mirrored there, `height` when its sides are not as its
+  pixels'.
+- **Plane**: the construction plane of the history that has the same object, an origin plane, or the
+  face SolidCraft names under it (asked once, with the design open); it follows that one. On a face
+  a canvas keeps its place from the origin when the face grows; Fusion keeps it from the face's
+  middle. Else a fixed plane, said by name (`picture-fixed`).
+- **Decals** lie on flat faces only. One on a round face is left out: SolidCraft finds no flat face
+  at its middle, or its triangles go on with a small turn (at most 25°). One that goes on over an
+  edge lies flat (`picture-flat`).
+- Left out by name (`picture-not-imported`): that, a picture that is neither PNG nor JPEG or not in
+  the file, and what is past 128 MB of pictures (SolidCraft opens no design past 256 MB).
+- Suppressed and rolled back ones are not in the design. "Displayed through", "selectable" and
+  "renderable" have no like in SolidCraft and are not said.
+
 ## The plugin's loop
 
 `fusion_core::selfcheck::import`, the same code in the plugin
@@ -644,11 +666,11 @@ component stays its solids):
   another design, DerivedInstance, RemoveInstance: nothing is lost, the occurrences are
   in the design where the file places them), patterns and mirrors of components
   (`component-copies`: the copies stand in their places and no longer follow), joints and
-  what else holds occurrences together ("Joints", not said again for the component), decals (`decals`), conversions to
+  what else holds occurrences together ("Joints", not said again for the component), canvases and decals ("Canvases and decals"), conversions to
   sheet metal (the design's loss `sheet-metal-rules`, not said again), position snapshots (loss `position-snapshots`),
   timeline groups (`timeline-groups`: their members are read in the list's order as if
   not grouped), the work planes, axes and points that are not read (`work-geometry`; the others are
-  features, "Construction planes", "Axes" and "Construction points"), canvases (`canvases`), joint origins
+  features, "Construction planes", "Axes" and "Construction points"), joint origins
   (`joint-origins`: a place for a joint, no body), what brings a mesh in or changes one
   (`meshes`; the mesh bodies are the design's loss `body-mesh`; a Convert Mesh makes a solid
   and is imported, below) and the Derive features ExternalDerived

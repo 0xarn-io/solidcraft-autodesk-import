@@ -14,7 +14,7 @@ Inventor 2024 parts made by the project's author and published with the project 
 | `bar.ipt` | arcs, tangency, symmetry, two extrudes, fillets, a hole, a mirror (not fully imported yet) |
 
 `fusion/` holds a Fusion design its author gave for issue 18, to be published here under the
-project's licence (`MIT OR Apache-2.0`). The designs in `fusion/dimensions/`, `fusion/appearances/` and `fusion/joints/` were made for this
+project's licence (`MIT OR Apache-2.0`). The designs in `fusion/dimensions/`, `fusion/appearances/`, `fusion/joints/` and `fusion/pictures/` were made for this
 project, from plain shapes, to show how a sketch keeps its dimensions and constraints.
 
 | File | Contains |
@@ -46,6 +46,10 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/joints/linked.f3d` | a revolute joint whose offset and angle follow user parameters, one more, a motion link between them |
 | `fusion/joints/kinds.f3d` | a joint to the root's own body, a slider, a suppressed ball, a rigid group, a grounded part |
 | `fusion/joints/nested.f3d` | a component placed twice with a joint inside; two joints of the root to parts in it |
+| `fusion/pictures/planes.f3d` | a canvas on a construction plane above a block, one on its side, a decal on its top |
+| `fusion/pictures/suppressed.f3d` | a canvas and a decal, and a suppressed one of each |
+| `fusion/pictures/mirrored.f3d` | a canvas turned upside down |
+| `fusion/pictures/decals.f3d` | a decal turned by 0.4, one over the edge of its face, one on a cylinder |
 | `fusion/features/filvarm.f3d` | a fillet of 2 to 5 mm along one edge, 4 mm at 0.4 of it |
 | `fusion/features/loft3.f3d`, `loftpt.f3d` | a loft through three circles; one from a square to a point |
 | `fusion/features/sweeptwist.f3d` | a square swept along a line with a twist |

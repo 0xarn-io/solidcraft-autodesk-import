@@ -24,7 +24,8 @@ against it. Anything it cannot carry over is listed in the import report.
 
 - **Fusion:** components and bodies in their places, as exact solids. A component whose history
   rebuilds exactly those solids opens with it, editable: sketches, extrudes, revolves, holes,
-  fillets, chamfers, shells, patterns, mirrors, splits and more, in the forms read so far.
+  fillets, chamfers, shells, patterns, mirrors, splits and more, in the forms read so far. Colours,
+  materials, joints, canvases and decals come along.
 - **Inventor:** parts with their parameters, sketches and features; assemblies with their parts in
   place. A part that would rebuild differently opens as its exact solid instead.
 

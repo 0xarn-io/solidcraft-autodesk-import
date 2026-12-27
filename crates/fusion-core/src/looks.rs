@@ -517,7 +517,12 @@ pub struct Place {
 }
 
 impl Place {
-    fn put(&self, p: [f64; 3]) -> [f64; 3] {
+    /// The point of the component that stands at `p` in the design.
+    pub(crate) fn back(&self, p: [f64; 3]) -> [f64; 3] {
+        std::array::from_fn(|i| (0..3).map(|k| self.rotation[k][i] * (p[k] - self.translation[k])).sum())
+    }
+
+    pub(crate) fn put(&self, p: [f64; 3]) -> [f64; 3] {
         std::array::from_fn(|i| (0..3).map(|k| self.rotation[i][k] * p[k]).sum::<f64>() + self.translation[i])
     }
 }

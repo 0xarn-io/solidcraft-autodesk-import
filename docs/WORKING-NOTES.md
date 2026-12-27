@@ -894,6 +894,12 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   product. A reference is not trimmed. A component reference that is a number in canonical form
   (`"3"`, not `"03"`) is the id of a component when one has that id, else a name; a feature
   reference prefers the name (`timeline.rename {feature: "3"}` renames the feature named `3`).
+- **Pictures in a design document** (0.73.0): `canvases: [{id, name, component, plane, center, width,
+  height?, angle (radians), flip?, opacity, visible, pixels, format, data}]`. `data` is the file in
+  base64; a saved `.sc` has it as a blob. `plane` is an origin, a construction, a custom or a `face`
+  plane (by `name` and `at` it follows the face). `run --out X.json` refuses a design with pictures:
+  save it as `.sc`. `snapshot` does not draw them; `canvas.frame_sketch {canvas}`, in the picture's
+  component, draws the rectangle around one, which shows where it stands.
 - **Appearances in a design document**: `appearances: {bodies: {"BODY NAME": look}, components:
   {"COMPONENT ID": look}}` at the top, a look `{color: [r, g, b] 0–255, name, opacity}`. An
   importer's `appearances.components` survives `file.import` and `file.save`; `appearance.chain`

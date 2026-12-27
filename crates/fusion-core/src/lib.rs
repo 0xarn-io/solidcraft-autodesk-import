@@ -13,6 +13,7 @@ pub mod history;
 pub mod import;
 pub mod joints;
 pub mod looks;
+pub mod pictures;
 pub mod selfcheck;
 pub mod status_colors;
 pub mod structure;

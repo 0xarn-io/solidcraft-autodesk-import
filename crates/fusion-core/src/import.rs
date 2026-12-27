@@ -19,7 +19,9 @@ use crate::history::joints::Joints;
 use crate::history::{History, Refusal};
 use crate::joints::{Assembly, Placed as Joined};
 use crate::structure::{self, Placed, Structure};
+use crate::history::pictures::{self, Pictures};
 use crate::looks::{self, Clothes, Dress, Wardrobe};
+use crate::pictures::Album;
 use crate::{check, Error};
 
 /// The name of a component whose name is not read, and of a body in it.
@@ -430,6 +432,8 @@ pub struct Read {
     pub history: BTreeMap<usize, Result<History, Refusal>>,
     /// Per design (by its number) the placements with an appearance of their own.
     pub placed: BTreeMap<usize, Vec<(Vec<u64>, looks::Worn)>>,
+    /// Per design its canvases and decals.
+    pub pictures: BTreeMap<usize, Pictures>,
 }
 
 /// A component whose design's history was read or refused, for `selfcheck::history`.
@@ -580,6 +584,7 @@ fn read_designs(
     }
     // what the bodies and placements wear
     let mut clothes: BTreeMap<usize, Clothes> = of_design.keys().map(|&d| (d, looks::of_design(&designs[d].1))).collect();
+    out.pictures = of_design.keys().map(|&d| (d, pictures::read(&designs[d].1))).filter(|p| p.1 != Pictures::default()).collect();
     // a design nothing is placed from is not read
     for (d, design) in designs.iter_mut().enumerate() {
         if !of_design.contains_key(&d) {
@@ -854,7 +859,7 @@ impl Read {
 
     /// The design document and the report. The STEP texts move into the document.
     pub fn write(self) -> Imported {
-        let Read { root, plan, bodies, refused, mut short, history, placed: overrides, .. } = self;
+        let Read { root, plan, bodies, refused, mut short, history, placed: overrides, pictures: hung } = self;
         let mut stored: Vec<Option<Vec<Value>>> = vec![Some(Vec::new()); plan.components.len()];
         let mut kept = vec![0usize; plan.components.len()];
         // per component, its bodies joined into another: the place among its solids, and
@@ -1053,6 +1058,20 @@ impl Read {
             .filter_map(|(c, id)| id.map(|id| (id, kept[c], short.get(&c).copied().unwrap_or(0))))
             .filter(|&(_, kept, short)| kept + short > 0)
             .collect();
+        let id = |c: usize| written.component_ids.get(c).copied().flatten();
+        let mut album = Album::default();
+        for (c, x) in plan.components.iter().enumerate() {
+            let (Some(id), Some(theirs)) = (id(c), hung.get(&x.design)) else { continue };
+            album.pictures.extend(theirs.read.iter().filter(|p| x.id.is_none() || p.component == x.id).map(|p| (id, p.clone())));
+            if let Some(Ok(h)) = history.get(&c) {
+                let plane = |name: &str| h.features.iter().find_map(|f| match f {
+                    crate::history::Feature::Plane { name: n, plane, .. } if n == name => Some(*plane),
+                    _ => None,
+                });
+                album.planes.extend(h.planes.iter().filter_map(|(object, name)| Some(((id, *object), (name.clone(), plane(name)?)))));
+            }
+        }
+        album.left = hung.values().flat_map(|p| &p.left).map(|(name, why)| (name.clone(), why.to_string())).collect();
         let histories = history
             .into_iter()
             .filter_map(|(c, history)| {
@@ -1069,7 +1088,6 @@ impl Read {
                 })
             })
             .collect();
-        let id = |c: usize| written.component_ids.get(c).copied().flatten();
         let wardrobe = Wardrobe {
             bodies: dressed.into_iter().filter_map(|(c, b)| Some(looks::Body { component: id(c)?, ..b })).collect(),
             places: places.into_iter().enumerate().filter_map(|(c, p)| Some((id(c)?, p))).collect(),
@@ -1081,6 +1099,7 @@ impl Read {
             histories,
             wardrobe,
             assembly,
+            album,
         }
     }
 }
@@ -1112,6 +1131,8 @@ pub struct Imported {
     pub wardrobe: Wardrobe,
     /// What holds the occurrences, for [`crate::joints::apply`].
     pub assembly: Assembly,
+    /// Its canvases and decals, for [`crate::pictures::apply`].
+    pub album: Album,
 }
 
 /// The joints, motion links and grounds of the placed designs with the ids their occurrences

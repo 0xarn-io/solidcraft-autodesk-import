@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use crate::history::{rooted, sheet_rules, Around, Feature, History};
 use crate::import::{self, Read};
-use crate::{joints, looks, status_colors, Error};
+use crate::{joints, looks, pictures, status_colors, Error};
 
 /// SolidCraft as the check asks it (the plugin: the host's `evaluate`; the command line:
 /// `solidcraft-cli`).
@@ -457,7 +457,7 @@ pub fn import(data: Vec<u8>, name: &str, route: Route) -> Result<Given, Error> {
     if !progress(0.9, "Writing the design") {
         return Err(Error::Cancelled);
     }
-    let import::Imported { mut json, mut report, components, histories, wardrobe, assembly } = read.write();
+    let import::Imported { mut json, mut report, components, histories, wardrobe, assembly, album } = read.write();
     report["check"] = match &checked.outcome {
         Outcome::Checked => json!({ "outcome": "bodies confirmed" }),
         Outcome::NothingToCheck => json!({ "outcome": "nothing to check" }),
@@ -483,6 +483,11 @@ pub fn import(data: Vec<u8>, name: &str, route: Route) -> Result<Given, Error> {
         None => None,
     };
     dress(&mut report, &mut json, &wardrobe, bodies, again, !colors);
+    let again: Option<&mut dyn Host> = match host.as_mut() {
+        Some(h) => Some(&mut **h),
+        None => None,
+    };
+    hang(&mut report, &mut json, &album, &wardrobe, again);
     report["joints"] = joints::apply(&mut json, &assembly, main, host);
     let mut told = told(&report, &checked);
     if colors {
@@ -509,6 +514,15 @@ pub fn dress(report: &mut Value, json: &mut Value, wardrobe: &looks::Wardrobe, b
     let bytes: usize = json["features"].as_array().into_iter().flatten().filter_map(|f| f["step"].as_str()).map(str::len).sum();
     let small = bytes <= Batch::DESIGN.bytes && wardrobe.bodies.len() <= Batch::DESIGN.bodies;
     report["appearances"] = looks::apply(json, wardrobe, bodies, host.filter(|_| small), looks);
+}
+
+/// The canvases and decals of `album` in the design `json` that is handed over, and what the
+/// report says of them ([`pictures::apply`]). A design of many bodies is not opened for the faces
+/// they lie on.
+pub fn hang(report: &mut Value, json: &mut Value, album: &pictures::Album, wardrobe: &looks::Wardrobe, host: Option<&mut dyn Host>) {
+    let bytes: usize = json["features"].as_array().into_iter().flatten().filter_map(|f| f["step"].as_str()).map(str::len).sum();
+    let small = bytes <= Batch::DESIGN.bytes && wardrobe.bodies.len() <= Batch::DESIGN.bodies;
+    report["pictures"] = pictures::apply(json, album, &wardrobe.places, host.filter(|_| small));
 }
 
 /// What [`history`] gives.
@@ -2141,7 +2155,6 @@ fn history_title(code: &str) -> (&'static str, &'static str, &'static str) {
         "sketch-conics" => ("Conic drawn as a spline", "curve", "degraded"),
         "sketch-ellipse-pieces" => ("Piece of an ellipse drawn as a spline", "curve", "degraded"),
         "component-copies" => ("Pattern or mirror of components not imported", "feature", "degraded"),
-        "decals" => ("Decal not imported", "decal", "dropped"),
         "meshes" => ("Mesh features not imported", "feature", "dropped"),
         "forms" => ("Form as the solid it made", "form", "degraded"),
         "face-outlines" => ("Extrudes of a face as it was picked, drawn", "feature", "degraded"),
@@ -2449,7 +2462,7 @@ pub fn told(report: &Value, checked: &Checked) -> Value {
             code,
         ));
     }
-    for (severity, title, subject, message, code) in looks::items(&report["appearances"]).into_iter().chain(joints::items(&report["joints"])) {
+    for (severity, title, subject, message, code) in looks::items(&report["appearances"]).into_iter().chain(joints::items(&report["joints"])).chain(pictures::items(&report["pictures"])) {
         items.push(item(severity, title, &subject, &message, code));
     }
     // what the timeline removed is not in the design and no loss: said once, apart

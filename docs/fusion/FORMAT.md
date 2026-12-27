@@ -999,8 +999,8 @@ extrudes, fillets and chamfers).
   whose occurrences were moved. Not decoded (it would hold placements). Confirmed on
   2 components built without it: the root of `Concept Car CAD Project.f3d` and
   `Y axis idle  bracket` of `New assembly.f3z`.
-- **Canvas** `0EE4A83E`: a picture on a plane, in the item list of its component; no
-  body record names one. Confirmed on the 31 boards of PCB designs that hold one
+- **Canvas** `0EE4A83E`: a picture on a plane ("Canvases and decals"), in the item list of its
+  component; no body record names one. Confirmed on the 31 boards of PCB designs that hold one
   beside sketches and extrudes: built without it, each board is exactly its stored
   solid in SolidCraft.
 - **Mesh features**: base mesh feature `99F6967E`, Scale of a mesh `548B7CBE`, Modify
@@ -1082,7 +1082,7 @@ extrudes, fillets and chamfers).
   further occurrences of the same component. No creation item names a MirrorComponent (0 of
   151); the component it made holds a derived base feature in its own item list ("Features
   the feature list leaves out"). No body record names any of them.
-- **Decal** `1339A425` (83/15): a picture on a face. It reaches the record of the body it lies on
+- **Decal** `1339A425` (83/15): a picture on a face ("Canvases and decals"). It reaches the record of the body it lies on
   (83 of 83) and no body record names it as maker.
 - **Convert to Sheet Metal** `ACE707B5` (`ConvertToSheetMetal`; 15 in 4 files, class version 0):
   no body record names it as maker (0 of the 213 in its four designs). From offset 19: `00`, a
@@ -7429,6 +7429,36 @@ id, its id in the library.
 - **Which one Fusion shows**: the face's, else the body's own, else the placement's, which holds
   for everything inside the occurrence, else the material's. Open: which of two placements one
   inside the other holds (taken: the inner one).
+
+### Canvases and decals
+
+Read from samples made for it, against the transforms Fusion's own interface gives and its
+viewport (a picture with a mark in its upper left corner).
+
+- **The file** of a picture is the archive's member `…/Images.BlobParts/Image.<GUID>.png`; the
+  object `830A2A2B` holds that name (`00 00`, s16; a design has four empty ones besides).
+- **Canvas** `0EE4A83E`: a reference to its picture `B2BEE56B`; a holder `7B6C3C2D` selects the plane
+  or face. `B2BEE56B` from offset 19: `00 00 01 00`, u8 selectable, u8 renderable, **u8 visible**;
+  f64 ×4 the picture's **lower left and lower right corner** in the plane (cm); a reference to the
+  plane object `8D424E29` or, for a face, the body object `D3937028`; **f32 opacity**; `00`; f64 ×9
+  the plane: a point (cm), u, v; references to the canvas and `8EF00D65`; `00`; a reference to the
+  file's name; u8 shown through (1); f64 ×4 the **upper left and upper right corner**; **s16 name**.
+  A mirrored canvas has its corners swapped, nothing else says so.
+- **Decal** `1339A425`: a reference to its picture `9A9B75AF`; a holder `2CA5A1CD` selects the body.
+  `9A9B75AF` from offset 19: `00 00`, a reference to the body's triangles `13412988`, u32 n, n × (f32 u,
+  f32 v): where each corner of them is in the picture, 0 to 1 from its lower left (no number for some
+  that are not under it); u32 1; f32 ×3 and f32 ×3 the picture's **directions along and up**, both as long as
+  the root of its area (cm): its sides are that times √(w/h) and √(h/w) of its pixels; **u8 visible**,
+  `00 00`; a reference `77102857`; f64 ×2 (how far the middle was picked from the middle of the face);
+  `00`; **f32 opacity**; a reference to the decal; `00`; a reference to the file's name; u32 0; f64 ×3 the **normal**
+  (on a round face that of the triangle), f64 ×3 the **middle** (cm); **s16 name**; u32 count and u32 each:
+  the corners of the triangles under it, three by three. A decal goes on over the edge of its face
+  onto the next one; the corners are shared there too.
+- **Triangles** `13412988`: the last n × f32 ×3 in front of the object's repeated header are the
+  corners' places (cm). The head was not decoded.
+- **Suppressed**: the byte b1 of "Suppressed and rolled back" is 1 also for a canvas no feature came
+  after yet. The two bytes in front of the reference to `B7F34D7B` are `01 00` for a suppressed
+  canvas or decal alone; b2 is 1 behind the marker, as for features.
 
 ### The display scene
 
