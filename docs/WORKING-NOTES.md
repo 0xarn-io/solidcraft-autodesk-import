@@ -34,14 +34,14 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
 - `face_names` does for faces what `edge_names` does for edges: shell, draft, offset_face, transform_face,
   split_face, thread, hole, emboss and an extrude's ends. An extrude's has one entry for each end told by a point, in
   the order `to`, `to2`, `from`, and none for an end with a `_ref`; an entry too many shifts the rest without a word. `to2`
-  needs `distance2` beside it (0.73.0).
+  needs `distance2` beside it (0.74.0).
 - A sketch's plane `{"type": "face", plane, at, name}` follows the face; a wrong name fails. A face inside another plane
   (offset, at_angle, a mirror's `plane`) follows only with an `anchor`, whose `path` and `author_path` are the ids of the
   occurrences down to the component ("face anchor path is invalid" otherwise) and whose `coordinates` and `x_axis`
   are in the face's own axes: u the world's x laid into it (y when the normal's x is 0.6 or more, z when its y is too), v = n × u.
-  An extrude's `to_ref` on such a face does not follow; `to` with `face_names` does (0.73.0).
+  An extrude's `to_ref` on such a face does not follow; `to` with `face_names` does (0.74.0).
 - `midplane` takes no anchor on its faces. An `at_angle` about its normal follows it, a half turn about a line
-  in the plane does not: `{"type": "flipped", "base"}` does that, anywhere a plane stands (0.73.0).
+  in the plane does not: `{"type": "flipped", "base"}` does that, anywhere a plane stands (0.74.0).
 - `sketch.solve` after `sketch.edit {sketch}` gives a sketch's open degrees of freedom (`dof`).
 - `sketch.project {axis}` gives a stub from −100 to 100 mm; it does not close a profile region.
 - A second projection of the same edge in one sketch is refused; make it once and reuse the id.
@@ -380,7 +380,7 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   histories compares such a body by `check_assembly.history_limits`, not as the stored solid.
 - **Chamfers at a corner.** Where three chamfered edges meet SolidCraft lets the three planes
   meet in a point; Inventor adds a corner face and removes d³ / 12 more at a right corner
-  (`kloc.ipt`: -40.25 against -40.333 mm³), and Fusion does the same. `corner: "chamfer"` (0.73.0) makes that face, between chamfers of one distance only
+  (`kloc.ipt`: -40.25 against -40.333 mm³), and Fusion does the same. `corner: "chamfer"` (0.74.0) makes that face, between chamfers of one distance only
   (with two distances or an angle SolidCraft refuses it); Fusion's chamfers are written with it, Inventor's not yet. Repro:
   `differs-nothing-lost/chamfer-three-edges-at-a-corner.json`.
 - **Patterns can leave copies out** since 0.62.0: `solid.pattern.circular {skip: [k]}`, k from 1,
@@ -651,7 +651,7 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   `Body1` unless it holds `"body_names": [name]`. The first unnamed body is `Body1` in both
   routes. `body.rename` is no timeline feature: it rewrites the name in the features that made
   the body.
-- **A body that follows two picks** (`solid.align`, 0.73.0). With points, faces or planes (`from`, `to`,
+- **A body that follows two picks** (`solid.align`, 0.74.0). With points, faces or planes (`from`, `to`,
   `from_plane`, `to_plane`) the design holds plain coordinates, or moves along a normal only. `from_frame` and
   `to_frame` as a joint's sides keep names and follow (`edge` with `corner`, `circle`, `face`, `sketch` with `point`), but a
   bare `point` does not. `match_axes: [true, true, true, false, false, false]` with them shifts without a turn.
@@ -895,7 +895,7 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   product. A reference is not trimmed. A component reference that is a number in canonical form
   (`"3"`, not `"03"`) is the id of a component when one has that id, else a name; a feature
   reference prefers the name (`timeline.rename {feature: "3"}` renames the feature named `3`).
-- **Pictures in a design document** (0.73.0): `canvases: [{id, name, component, plane, center, width,
+- **Pictures in a design document** (0.74.0): `canvases: [{id, name, component, plane, center, width,
   height?, angle (radians), flip?, opacity, visible, pixels, format, data}]`. `data` is the file in
   base64; a saved `.sc` has it as a blob. `plane` is an origin, a construction, a custom or a `face`
   plane (by `name` and `at` it follows the face). `run --out X.json` refuses a design with pictures:
@@ -907,7 +907,7 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   of every body then resolves to the component's look. Asked headless: `appearance.chain
   {target: {body: NAME}}` or `{component: NAME}` gives `active` (`face`, `body`, `component`,
   `material`) and per step its `look` (`color` as `#rrggbb`, `name`, `opacity`); an `opacity`
-  under 1 is kept as written (tests/test_appearance.py). Also seen (0.73.0):
+  under 1 is kept as written (tests/test_appearance.py). Also seen (0.74.0):
   - `faces: [{body, point, look, name}]`: the point in the component's own coordinates. By the
     point alone the look does not follow an edit, with the face's `name` it does.
   - `pbr: {metallic, roughness, dielectric_ior}` in a look, only with an `opacity` of exactly 1. A
@@ -1858,14 +1858,14 @@ have at most 4 files, 90 % at most 18, a few more than 500 (largest 1485); none 
   `X (2)`, `X (3)`, `X)` → `X)(2)`).
 - **Hidden** construction items are the document's `visibility.hidden_origin` (by name,
   design-wide; the object may hold that key alone).
-- **Mesh bodies** (0.73.0): a feature `{type: mesh_import, file, body_names, meshes: [{name,
+- **Mesh bodies** (0.74.0): a feature `{type: mesh_import, file, body_names, meshes: [{name,
   positions, triangles}]}` opens with its numbers inline, both flat lists, mm (a list of triples
   is refused); saved, they move into a blob (`mesh_blob`). `inspect.measure` gives an open one
   volume 0 and `closed: false`.
 - **A Fusion export can hold a path of the machine it was made on**: the material files nested in
   it (`.protein`, a zip in the zip) carry leftover memory, cut off anywhere. Search a sample for it
   unpacked through every level before it becomes a fixture; exporting again usually gives a clean one.
-- **Hidden bodies** (0.73.0) are `visibility.hidden_bodies`, by name and placement: `Body2` hides it in
+- **Hidden bodies** (0.74.0) are `visibility.hidden_bodies`, by name and placement: `Body2` hides it in
   the first placement alone, `Body2 (Top:1/Part:2)` in that one. The plain name is the placement
   whose occurrence is first in `occurrences`, in the first placement of its parent (an appearance
   under the plain name is for all). `solidcraft-cli snapshot --labels bodies` shows what is hidden.
@@ -2058,7 +2058,7 @@ Measured with the real plugin headless (memory by a probe build's `memory_size(0
   [T:2, bar]}`.
 - **A ball joint's values** are z-y-z turns of b's frame in a's; with the two z axes on one line
   SolidCraft saves half the turn as the first value and half as the third (25°, 0, 25° for 50°).
-- **Offsets and values** (0.73): b = a · values · T(offset_xy, offset) · Rz(angle). The values begin
+- **Offsets and values** (0.74.0): b = a · values · T(offset_xy, offset) · Rz(angle). The values begin
   beyond offset and angle: a cylindrical joint 7 mm along z with `offset` 5 has the value 2.
   pin_slot: `[turn, slide along a's x]`; planar's x and y are in a's frame, not turned by `angle`.
 - **Expressions of a joint** are saved beside the numbers: `exprs: {offset: "gap * 2", angle:
