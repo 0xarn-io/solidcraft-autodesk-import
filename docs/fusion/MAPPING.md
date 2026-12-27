@@ -1138,8 +1138,8 @@ component stays its solids):
   when a later Thicken of the component thickens that body (`history::sheet_of`): then the
   stored solids prove it. Any other keeps its refusal (`loft-surface`, `profile-sketch` with
   `single sketch curves`), as nothing would show it wrong. Such a body is counted and guarded
-  as a Form's surface (above); a feature other than a Thicken or a RemoveBody that names it
-  refuses the component (`surface-reshaped`).
+  as a Form's surface (above). Surface bodies are compared with the stored ones like solids; only where a
+  feature of the component is not read, one that names such a body refuses it (`surface-reshaped`).
   - A Loft: a new body, two sections of single sketch curves, or more with rails, nothing
     asked of its ends, no points mapped, the flags such a loft has (`loft-operation`,
     `loft-section`, `loft-condition`, `loft-points`, `loft-flags`, `loft-through`, each `of a
@@ -1206,6 +1206,11 @@ component stays its solids):
   - **SurfaceOffset** → `surface_offset`: a point on each face, the distance with its sign, a
     parameter, `corners` `extended`. Of a solid's faces only (`surface-offset` with `of a surface`):
     of a surface body its outward side is not told, and nothing would show the wrong one.
+  - **SurfaceExtend** → `surface_extend`: `body`, the `edges` by name, the distance by its parameter,
+    `stays_surface`. Any record but the one seen stands as its result.
+  - **SurfaceTrim** of one surface body by another → `surface_trim`: `body`, `tool_body` and `keep`, a point of the
+    piece that stays: of the points on the edges of the body as the file keeps it after the Trim the one farthest from the tool's
+    surfaces (`surface-trim` with `piece not told` within 0.01 mm of them or with several shells).
   - Confirmed by SolidCraft on designs of our own: the chain of a revolve, two ReverseNormals,
     an Unstitch, a Stitch and a Thicken (within the tolerance, 0.0097 mm), and a tube split by a
     Patch with one piece removed (exactly, 71779.11 mm³).
@@ -2037,7 +2042,8 @@ component stays its solids):
   they no longer follow the edge or axis; not for origin axes, which stay where they are). The copies stay bodies of their own; nothing
   in the file joins them. Refused: `pattern-kind` with `record not read`, `of faces`, `of selections that are not read`, `of a body that is not found`,
   `no copy left`, `parameters not read`, `count not read`, `symmetric with an extent and an even
-  count` (no sample says what the extent spans), `no distance`; `pattern-direction` with `direction not read`, `no
+  count` (no sample says what the extent spans), `no distance`; a second direction with a count of 1 or a distance of 0
+  is written with its parameters where the file tells the direction, so that it can grow; `pattern-direction` with `direction not read`, `no
   second direction` (a second count above 1 and a zero vector), `second direction not
   along its object` (the vector is neither the second object's direction nor its
   opposite: the first cannot be trusted then), `second direction not across the first`; `pattern-body` with `another
@@ -2110,8 +2116,8 @@ component stays its solids):
   with it are removed by their own features. Refused (`boundary-fill`): `record not read`,
   `operation N` (a join or a cut leaves no body of the cells to take the point from), `cells that make
   one body` (SolidCraft makes one body of each cell), `centre not read`, `body not found`, a plane's reasons.
-- **ReplaceFace** → `replace_face`: a point on each face and the target as a `custom` plane, as the
-  file has it. Refused (`replace-face`) onto anything but a plane, which SolidCraft does not take.
+- **ReplaceFace** → `replace_face`: each face by name and the target plane, followed where it is a
+  construction plane. Refused (`replace-face`) onto anything but a plane, which SolidCraft does not take.
 - **CircularPattern** of whole bodies or of features over any angle → `pattern` (FORMAT.md
   "CircularPattern"), in its place, as SolidCraft saves `solid.pattern.circular`: `bodies` the
   names of the bodies its selections name (as for a rectangular pattern) and `body_names`, body
@@ -2375,7 +2381,7 @@ component stays its solids):
 - **Emboss** (FORMAT.md "Emboss") on a flat face along its sketch's plane → `extrude` that
   starts on that face, the same shape: a join out of the body, or a cut into it for a depth
   below zero (Deboss), with the depth as a parameter. SolidCraft's own `emboss` is not
-  used: it finds its face only by SolidCraft's name for it (WORKING-NOTES.md). Loss
+  used: on a round face it projects the profile, Fusion lays it round (101.0 against 102.5 mm³ on a plain sample). Loss
   `emboss-extruded` (degraded).
   - **The face** (`history::embossed`): Fusion names all faces that go on smoothly from the
     picked one. The one named, or of several the only flat one along the sketch's plane with
@@ -2885,7 +2891,7 @@ A name's feature numbers are kept by place in the history (`F@0`) until it is wr
 Measured on 9 plain designs, command line and plugin alike: all 43 changes of one parameter
 give Fusion's volume and centre.
 
-**The edges of a fillet or chamfer by name.** SolidCraft finds an edge that is told by a point
+**The edges of a fillet, chamfer, Extend or Patch by name.** SolidCraft finds an edge that is told by a point
 alone only while an edge is there: after a change of size the feature fails ("none of the selected edges
 exist any more"). With its own names (`edge_names`, one for each point) it follows the body. They
 are got and tried in the same step as the links above (`selfcheck::linked`), for every history
@@ -2893,7 +2899,8 @@ that gives the stored solids:
 
 - The host gives the edges right before the feature. A point's edge is the one that holds it: a
   line, an arc or a circle as its three points and its length say, any other curve only at its middle; of
-  the feature's `body` where that is told.
+  the feature's `body` where that is told. Where several edges hold it, the one that runs on through it: a circle, not
+  the seam that ends there.
 - A feature gets the names of all its edges or none: one with an empty name among others gets a
   warning. None when a point has no edge or two, or two edges there have the same name.
 - A refused feature keeps its points and the rest is asked again. When the refusal names no
@@ -2903,7 +2910,7 @@ Measured on 10 plain designs, command line and plugin alike: all 73 changes of o
 Fusion's volume and centre; 61 without the names.
 
 **Faces by name** (`history::names`). The faces a Shell, Draft, OffsetFaces, SplitFace, DeleteFace,
-Thread, Hole or MoveFace without a turn picks get `face_names` in the same step, and so does the
+Thread, Hole, SurfaceOffset, ReplaceFace or MoveFace without a turn picks get `face_names` in the same step, and so does the
 curved or slanted face an extrude ends on. The host measures the face nearest each point (`inspect.measure`)
 and gives all the body's faces with their names (`model.faces`): the name is that of the one face with
 that area and place. All of a feature's faces get names or none. A sketch on a face gets the
@@ -2918,7 +2925,22 @@ told, by the only face that lies in the sketch's plane and looks its way.
 | at an offset | `offset` of an origin plane, a construction plane or a face, by its parameter (with ExtraOffset: the sum) |
 | at an angle | `at_angle` of the same about the line where the two meet; an edge also as `line` by name |
 | half way between two parallel faces | `midplane` of the two by name, turned about its normal to the file's axes |
+| through three points | `three_points`: corners, sketch points, construction points, the origin |
+| through two edges | `two_edges`: straight edges, sketch lines, axes |
+| along a path | `along_path` of a straight edge or a sketch curve, `t` its parameter; `1 - (t)` where SolidCraft's runs the other way. Of an arc edge or a spline between its ends: `custom` |
 | any other | `custom`, where the file has it |
+
+The last three (`history::picks`) have SolidCraft's own origin and axes, and the file's normal (`flipped` where
+SolidCraft's looks the other way). What only needs the plane names it. A sketch or another plane on it gets the file's axes:
+
+- Fusion lays the component's origin into the plane. Two features behind the plane do the same, `NAME normal` (an axis through
+  the origin, `normal_to_face`) and `NAME origin` (where it meets the plane), hidden and written only where something needs
+  them. The sketch stands on `square_to_line` of the two, turned about the axis by the angle between SolidCraft's x and the
+  file's. So the sketch slides on the plane as in Fusion when the plane tilts.
+- Along a path the origin is the path's place, as in Fusion: the plane itself, two flips for a half turn, else `at_angle`
+  about the straight edge or line.
+
+A sketch or Split on an origin plane with SolidCraft's axes there names it. Fusion's YZ axes are others: `custom`.
 
 - Its axes are those of the sketches on it. The base is the plane moved or turned back by the
   parameter's value and must then lie on what the file names; else the plane is `custom`.
@@ -2936,7 +2958,8 @@ told, by the only face that lies in the sketch's plane and looks its way.
 **Axes** (`history::axes`). What a revolve, a circular pattern or a Move by an angle turns about is named beside the
 stored line: a sketch line (`sketch_line`, `sketch_curve`), a straight or round edge or a round face by name
 (`axis_ref`, `rotate_about`), or the construction axis (`axis_feature`). A construction axis is a feature `construction_axis`:
-`edge`, `through_face`, `two_planes`, else `two_points` where the file has it.
+`edge`, `through_face`, `two_planes`, `normal_to_face` (a face or plane and a point, only where the file's axis looks the
+face's way), `two_points` of picked points, else `two_points` where the file has it.
 
 - An edge, face or sketch line has no sense in SolidCraft: it turns about the way whose longest part is more
   than 0. Where the stored line runs the other way the angle gets a minus; where two parts are alike long
@@ -2968,12 +2991,13 @@ Fusion's boxes; three are of a point of three planes, one takes away the edge it
 What is not named so stays where the file has it: loss `planes-fixed`, as for a plane.
 
 Measured on 157 plain designs with faces, planes, axes, holes and moves, those of the sketches among them, command
-line and plugin alike: 1062 of 1172 changes of one parameter give Fusion's volume and centre, 30 more its volume. The others are
+line and plugin alike: 1080 of 1172 changes of one parameter give Fusion's volume and centre, 23 more its volume. The others are
 splines and other curves held as they are, sketches with open degrees of freedom, a Move of a body onto a point of its own,
 patterned copies that stand apart from their body (pieces of one body in SolidCraft, bodies in Fusion: such a design
 opens as its exact solids), a revolve about an axis that leaves its sketch's plane (SolidCraft
 refuses it), and a sketch on a plane at an angle, which slides in Fusion when the angle or the base changes and not here
-(FORMAT.md). Open: planes through edges, points and along a path (SolidCraft has each, with other axes).
+(FORMAT.md). A pattern's direction stays a vector: SolidCraft takes no edge for it. A component without bodies takes the
+same way (`decide`): its sketches follow their dimensions, and the solved points are the file's in all 38 sketches tried.
 
 **The check decides** (`selfcheck::decide`): the history with these sketches
 (`History::with_dimensions`) is asked first and kept when it gives the stored solids. When

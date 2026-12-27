@@ -24,6 +24,9 @@ pub struct Stored {
     pub text: Rc<str>,
     /// Of a surface body its open shells and faces.
     pub surfaces: [usize; 2],
+    /// Of a surface body points on its edges, mm, and the surface of each of its faces.
+    pub around: Vec<[f64; 3]>,
+    pub on: Vec<Surface>,
 }
 
 /// The steps of the history behind the bodies of one blob, the oldest first.
@@ -102,6 +105,19 @@ impl Standing<'_> {
     pub(super) fn course(&self, design: &Design, list: &[u64]) -> Vec<(u64, usize, usize)> {
         let of = |f: &u64| self.trails().iter().find_map(|t| Some((*f, t.blob, steps_of(design, t, list, *f)?[1])));
         list.iter().filter_map(of).collect()
+    }
+
+    /// A point on the one piece the Trim `f` of `list` leaves of the surface body `body`, cut by
+    /// the surface body `tool` (their records): of those on the edges of what is left the one
+    /// farthest from the faces of the tool.
+    pub(super) fn kept_piece(&self, design: &Design, list: &[u64], f: u64, body: u64, tool: u64) -> Option<[f64; 3]> {
+        let result = self.result(design, list, f).ok()??;
+        let trail = &self.trails()[result.trail];
+        let of = |all: &[Stored], record: u64| all.iter().position(|b| trail.record(design, b, &[body, tool]) == Some(record));
+        let (tool, left) = (&result.before[of(&result.before, tool)?], &result.after[of(&result.after, body)?]);
+        let off = |p: &[f64; 3]| tool.on.iter().map(|s| s.distance(*p)).try_fold(f64::MAX, |least, d| Some(least.min(d?)));
+        let far = left.around.iter().filter_map(|p| Some((off(p)?, *p))).max_by(|a, b| a.0.total_cmp(&b.0));
+        far.filter(|(d, _)| left.surfaces[0] == 1 && !tool.on.is_empty() && *d > 0.01).map(|(_, p)| p)
     }
 
     /// The bodies before and after the feature `f` of `list`; none: no step is of it.
@@ -215,13 +231,22 @@ mod tests {
         assert_eq!((&written[2]["bodies"], &written[3]["body_names"]), (&written[1]["body_names"], &written[1]["body_names"]));
     }
 
-    /// The Extend of a surface: the surface body as the file keeps it takes the place of the shorter
-    /// one, and the history holds one surface body, not none.
+    /// The Extend of a surface, made to stand: the surface body as the file keeps it takes the
+    /// place of the shorter one, and the history holds one surface body, not none.
     #[test]
     fn a_surface_body_stands_as_its_result() {
-        let h = read_of("extend", &[], &mut |_, _| panic!("not asked"));
+        let h = read_of("extend", &[(279, false)], &mut |_, _| panic!("not asked"));
         assert_eq!(kinds(&h), ["sketch", "surface_extrude", "remove", "import"]);
         assert_eq!(h.surfaces(), [1, 1]);
+    }
+
+    /// Which piece of a surface a Trim leaves only the stored step tells.
+    #[test]
+    fn a_trim_keeps_the_piece_the_step_behind_it_has() {
+        let written = read_of("trim", &[], &mut |_, _| panic!("not asked")).written(1, 1);
+        let trim = written.last().unwrap();
+        assert_eq!(trim["type"], "surface_trim");
+        assert!(trim["tool_body"].is_string() && trim["tool_body"] != trim["body"] && trim["keep"].is_array(), "{trim}");
     }
 
     #[test]

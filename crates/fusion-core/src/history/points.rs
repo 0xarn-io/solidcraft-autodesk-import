@@ -106,16 +106,7 @@ impl History {
             }
             Reed::World(axis) => Some(json!({ "type": "world", "axis": axis })),
         };
-        let plane = |k: usize, base: &Base| match (&base.on, self.stands.get(&(place, k))) {
-            (Some(Hang::Face(_)), stand) => stand.map(|s| json!({ "type": "face", "at": s.at, "name": dimensions::numbered(&s.name, first) })),
-            (Some(Hang::Plane(_)), _) => self.followed(base, (place, k), true, first, component).map(|p| json!({ "type": "plane", "plane": p })),
-            (None, _) => {
-                // an origin plane, whichever way its axes run
-                let n = planes::normal(&base.plane);
-                let name = (0..3).find(|k| n[*k].abs() > 1.0 - 1e-9).map(|k| ["YZ", "XZ", "XY"][k]);
-                name.filter(|_| dot(n, base.plane[0]).abs() < 1e-6).map(|name| json!({ "type": "plane", "plane": { "type": "origin", "name": name } }))
-            }
-        };
+        let plane = |k: usize, base: &Base| self.plane_told((place, k), base, first, component);
         match spot {
             Spot::Corner => {
                 let edges = self.grips.get(&place)?;
@@ -134,6 +125,21 @@ impl History {
             Spot::Pierce(line, base) => Some(json!({ "type": "edge_and_plane", "edge": side(line)?, "plane": plane(0, base)? })),
             Spot::Planes(all) => Some(json!({ "type": "three_planes", "a": plane(0, &all[0])?, "b": plane(1, &all[1])?, "c": plane(2, &all[2])? })),
             Spot::Fixed => None,
+        }
+    }
+
+    /// The plane or face `base`, the `k`th thing the feature at `place` hangs on, as SolidCraft
+    /// picks one.
+    pub(super) fn plane_told(&self, (place, k): (usize, usize), base: &Base, first: u64, component: u64) -> Option<Value> {
+        match (&base.on, self.stands.get(&(place, k))) {
+            (Some(Hang::Face(_)), stand) => stand.map(|s| json!({ "type": "face", "at": s.at, "name": dimensions::numbered(&s.name, first) })),
+            (Some(Hang::Plane(_)), _) => self.followed(base, (place, k), true, first, component).map(|p| json!({ "type": "plane", "plane": p })),
+            (None, _) => {
+                // an origin plane, whichever way its axes run
+                let n = planes::normal(&base.plane);
+                let name = (0..3).find(|k| n[*k].abs() > 1.0 - 1e-9).map(|k| ["YZ", "XZ", "XY"][k]);
+                name.filter(|_| dot(n, base.plane[0]).abs() < 1e-6).map(|name| json!({ "type": "plane", "plane": { "type": "origin", "name": name } }))
+            }
         }
     }
 

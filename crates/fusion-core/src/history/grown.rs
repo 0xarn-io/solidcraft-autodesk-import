@@ -10,6 +10,9 @@ pub(super) const PATH_PATTERN: &str = "B0B3D9E5";
 const PATH_DEFINITION: &str = "BE1FB171";
 pub(super) const BOUNDARY_FILL: &str = "49004167";
 const CELLS: &str = "5AC5B5CD";
+pub(super) const EXTEND: &str = "D2BCAE08";
+pub(super) const TRIM: &str = "FF1741AE";
+const TRIM_CELLS: &str = "DA2BF3FE";
 const CELL: &str = "233D4E1B";
 /// A point on a path or a face ("Hole").
 const SPOT: &str = "69EE2FA7";
@@ -46,6 +49,26 @@ pub(super) fn replaced(design: &Design, id: u64) -> Option<(u64, u64)> {
     let target = one(design, &mut c, PROFILE)?;
     (c.u32()? == 1).then_some(())?;
     Some((target, one(design, &mut c, PROFILE)?))
+}
+
+/// Of the Extend `id` of a surface: the item of the distance and the holder of the edges. `None`:
+/// another layout, or one that does not go on as the surface lies.
+pub(super) fn extended(design: &Design, id: u64) -> Option<(u64, u64)> {
+    let mut c = surface_lead(design, id)?;
+    (c.u32()? == 0 && c.u32()? == 1).then_some(())?;
+    let distance = one(design, &mut c, ITEM)?;
+    (c.take(8)? == [0; 8] && c.u32()? == 0 && c.u32()? == 1).then_some(())?;
+    Some((distance, one(design, &mut c, PROFILE)?))
+}
+
+/// Of the Trim `id` of surfaces: the holder of what cuts and that of the bodies it trims.
+pub(super) fn trimmed(design: &Design, id: u64) -> Option<(u64, u64)> {
+    let mut c = surface_lead(design, id)?;
+    (c.u32()? == 1).then_some(())?;
+    one(design, &mut c, TRIM_CELLS)?;
+    let tool = one(design, &mut c, PROFILE)?;
+    (c.take(8)? == [0; 8] && c.u32()? == 0 && c.u32()? == 1).then_some(())?;
+    Some((tool, one(design, &mut c, PROFILE)?))
 }
 
 /// A BoundaryFill: what it makes, of what.

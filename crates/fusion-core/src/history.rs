@@ -25,6 +25,7 @@ pub(crate) mod dimensions;
 mod names;
 mod text;
 mod planes;
+mod picks;
 mod axes;
 mod holes;
 mod points;
@@ -41,8 +42,9 @@ pub mod stood;
 pub use names::Around;
 pub(crate) use names::face_name;
 pub use axes::{Axle, Rod};
+pub use picks::{Made, Pick};
 pub use points::{Reed, Spot};
-use grown::{BOUNDARY_FILL, PATH_PATTERN, REPLACE_FACE, SURFACE_OFFSET, WEB};
+use grown::{BOUNDARY_FILL, EXTEND, PATH_PATTERN, REPLACE_FACE, SURFACE_OFFSET, TRIM, WEB};
 pub use rounds::Round;
 pub use shifts::{Anchor, Hold};
 pub use holes::{Seat, Steer};
@@ -306,7 +308,7 @@ const SPLINE_EDGE: &str = "2319971D";
 /// spline's control polygon.
 const HELPER_LINES: [&str; 5] = ["AE42BAB6", "58751243", "16DEFC4D", "EA3B930A", "F279874A"];
 /// The feature kinds a refusal names (FORMAT.md "Kinds in the feature lists").
-const KINDS: [(&str, &str); 99] = [
+const KINDS: [(&str, &str); 101] = [
     (CONTOUR_FLANGE, "ContourFlange"),
     ("54F9ACE8", "component made or placed"),
     ("D7015B81", "BaseFeature"),
@@ -406,6 +408,8 @@ const KINDS: [(&str, &str); 99] = [
     (PATH_PATTERN, "PathPattern"),
     (REPLACE_FACE, "ReplaceFace"),
     (BOUNDARY_FILL, "BoundaryFill"),
+    (EXTEND, "SurfaceExtend"),
+    (TRIM, "SurfaceTrim"),
 ];
 const ATTRIBUTE: &[u8] = b"IntrinsicMetaTypeuint64";
 /// File lengths are cm.
@@ -975,11 +979,26 @@ pub enum Feature {
         distance: String,
         made: String,
     },
-    /// Faces of a body moved onto a plane: its origin and two directions in it.
+    /// A surface body made longer over its edges, by a point on each.
+    Extend {
+        name: String,
+        body: String,
+        edges: Vec<[f64; 3]>,
+        /// An expression.
+        distance: String,
+    },
+    /// A surface body cut by another one: the piece with the point `keep` stays.
+    Trim {
+        name: String,
+        body: String,
+        tool: String,
+        keep: [f64; 3],
+    },
+    /// Faces of a body moved onto a plane.
     Replace {
         name: String,
         faces: Vec<[f64; 3]>,
-        plane: [[f64; 3]; 3],
+        onto: Base,
     },
     Patch {
         name: String,
@@ -1160,6 +1179,8 @@ impl Feature {
             Feature::Patch { on: Rim::Edges(body, _), made, .. } => vec![body, made],
             Feature::Patch { made, .. } => vec![made],
             Feature::Grown { made, .. } => vec![made],
+            Feature::Extend { body, .. } => vec![body],
+            Feature::Trim { body, tool, .. } => vec![body, tool],
             Feature::Fill { tools, made, .. } => tools.iter_mut().chain(made).collect(),
             Feature::Unstitch { body, made, .. } => std::iter::once(body).chain(made).collect(),
             Feature::Stitch { bodies, made, .. } => bodies.iter_mut().chain(std::iter::once(made)).collect(),
@@ -1180,6 +1201,7 @@ impl Feature {
             Feature::Thread { face, body, .. } => (std::slice::from_ref(face), body.as_deref()),
             Feature::MoveFace { body, moved, .. } if moved.angle == 0.0 => (std::slice::from_ref(&moved.face), Some(body.as_str())),
             Feature::Hole { position, .. } => (std::slice::from_ref(position), None),
+            Feature::Grown { faces, .. } | Feature::Replace { faces, .. } => (faces.as_slice(), None),
             Feature::Extrude { more: Sides { onto: Some(end), .. }, .. } => (std::slice::from_ref(&end.point), None),
             _ => return None,
         };
@@ -1192,7 +1214,7 @@ impl Feature {
             | Feature::Pipe { name, .. } | Feature::Rib { name, .. } | Feature::Sweep { name, .. } | Feature::Loft { name, .. } | Feature::Combine { name, .. } | Feature::Fillet { name, .. }
             | Feature::Chamfer { name, .. } | Feature::Hole { name, .. } | Feature::Offset { name, .. } | Feature::MoveFace { name, .. } | Feature::Shell { name, .. } | Feature::Delete { name, .. }
             | Feature::SplitFace { name, .. } | Feature::Draft { name, .. } | Feature::Thread { name, .. } | Feature::Coil { name, .. } | Feature::Base { name, .. } | Feature::Surface { name, .. }
-            | Feature::Fill { name, .. } | Feature::Grown { name, .. } | Feature::Replace { name, .. } | Feature::Patch { name, .. } | Feature::ReverseNormal { name, .. } | Feature::Unstitch { name, .. }
+            | Feature::Fill { name, .. } | Feature::Grown { name, .. } | Feature::Extend { name, .. } | Feature::Trim { name, .. } | Feature::Replace { name, .. } | Feature::Patch { name, .. } | Feature::ReverseNormal { name, .. } | Feature::Unstitch { name, .. }
             | Feature::Stitch { name, .. } | Feature::Thicken { name, .. } | Feature::Stored { name, .. } | Feature::Tool { name, .. } | Feature::Move { name, .. } | Feature::Split { name, .. } | Feature::Remove { name, .. }
             | Feature::Mirror { name, .. } | Feature::Pattern { name, .. } | Feature::Circular { name, .. } | Feature::Plane { name, .. } | Feature::Axis { name, .. } | Feature::Point { name, .. }
             | Feature::Scale { name, .. } => name,
@@ -1418,6 +1440,9 @@ pub struct History {
     pub spots: BTreeMap<String, Spot>,
     /// By the place of such a hole or point the edges it is placed by.
     pub grips: BTreeMap<usize, Vec<Axle>>,
+    /// By the place of a construction plane or axis and the number of a corner or edge it was made
+    /// from, the edges that end there, or that edge.
+    pub tips: BTreeMap<(usize, usize), Vec<Axle>>,
     /// By the place of a Move from a point (0) to a point (1) and that number what the point is
     /// found by.
     pub holds: BTreeMap<(usize, usize), Hold>,
@@ -1615,10 +1640,10 @@ impl History {
         self.rests.iter().filter(|r| !r.taken.is_empty()).map(|r| r.sketch).collect()
     }
 
-    /// The places of its fillets and chamfers with edges that have no names yet
+    /// The places of its fillets, chamfers, Extends and Patches with edges that have no names yet
     /// ([`History::with_links`]).
     pub fn blends(&self) -> Vec<usize> {
-        let is = |(k, f): (usize, &Feature)| matches!(f, Feature::Fillet { edges, .. } | Feature::Chamfer { edges, .. } if !edges.is_empty() && !self.picks.contains_key(&k)).then_some(k);
+        let is = |(k, f): (usize, &Feature)| matches!(f, Feature::Fillet { edges, .. } | Feature::Chamfer { edges, .. } | Feature::Extend { edges, .. } | Feature::Patch { on: Rim::Edges(_, edges), .. } if !edges.is_empty() && !self.picks.contains_key(&k)).then_some(k);
         self.features.iter().enumerate().filter_map(is).collect()
     }
 
@@ -1644,7 +1669,7 @@ impl History {
                 let asked = out.entry(place).or_default();
                 (asked.edges, asked.faces) = (asked.edges || edges, asked.faces || faces);
             }
-            if self.asks_seat(place) || self.asks_spot(place) {
+            if self.asks_seat(place) || self.asks_spot(place) || self.asks_tips(place) {
                 out.entry(place).or_default().edges = true;
             }
             if self.asks_anchors(place) {
@@ -1671,8 +1696,12 @@ impl History {
             any |= dimensions::link(sketch, rest, around.get(&rest.sketch).unwrap_or(&Value::Null), &|name| dimensions::placed(name, first));
         }
         for place in self.blends().into_iter().filter(|p| !but.contains(p)) {
-            let (Feature::Fillet { edges: picked, body, .. } | Feature::Chamfer { edges: picked, body, .. }) = &self.features[place] else { continue };
-            let names = around.get(&place).and_then(|e| dimensions::edge_names(picked, body.as_deref(), e));
+            let (picked, body) = match &self.features[place] {
+                Feature::Fillet { edges, body, .. } | Feature::Chamfer { edges, body, .. } => (edges, body.as_deref()),
+                Feature::Extend { edges, body, .. } | Feature::Patch { on: Rim::Edges(body, edges), .. } => (edges, Some(body.as_str())),
+                _ => continue,
+            };
+            let names = around.get(&place).and_then(|e| dimensions::edge_names(picked, body, e));
             if let Some(names) = names.and_then(placed) {
                 out.picks.insert(place, names);
                 any = true;
@@ -1710,6 +1739,12 @@ impl History {
             if let Some(grips) = grips {
                 out.grips.insert(*place, grips);
                 any = true;
+            }
+            for (k, edges) in self.tips_in(*place, told) {
+                if let Some(edges) = edges.into_iter().map(|a| Some(Axle { name: dimensions::placed(&a.name, first)?, ..a })).collect() {
+                    out.tips.insert((*place, k), edges);
+                    any = true;
+                }
             }
             for (k, hold) in self.holds_in(*place, told) {
                 if let Some(names) = placed(hold.names.clone()) {
@@ -2053,6 +2088,16 @@ impl History {
         })
     }
 
+    /// The feature that made a surface body another one reshapes: right only when that body is
+    /// compared with the one the file stores.
+    pub fn reshaped_surface(&self) -> Option<&str> {
+        self.features.iter().find_map(|f| match f {
+            Feature::Surface { name, body: made, .. } | Feature::Patch { name, made, .. } | Feature::Stitch { name, made, solid: false, .. } if self.reshaped(made) => Some(name.as_str()),
+            Feature::Unstitch { name, made, .. } if made.iter().any(|m| self.reshaped(m)) => Some(name.as_str()),
+            _ => None,
+        })
+    }
+
     /// How many surface bodies the design holds of this history, those it imports or makes
     /// and does not remove, and their faces (of those it makes, the fewest).
     pub fn surfaces(&self) -> [usize; 2] {
@@ -2291,7 +2336,7 @@ impl History {
                     *angle = swapped(angle);
                 }
                 Feature::Offset { distance, .. } => *distance = swapped(distance),
-                Feature::Grown { distance, .. } => *distance = swapped(distance),
+                Feature::Grown { distance, .. } | Feature::Extend { distance, .. } => *distance = swapped(distance),
                 Feature::Shell { thickness, .. } | Feature::Thicken { thickness, .. } => *thickness = swapped(thickness),
                 Feature::Rib { thickness, depth, .. } => {
                     *thickness = swapped(thickness);
@@ -2313,7 +2358,7 @@ impl History {
                     }
                 }
                 Feature::Draft { angle, .. } => *angle = swapped(angle),
-                Feature::Plane { how: How::Offset { distance: size, .. } | How::Angle { angle: size, .. }, .. } => *size = swapped(size),
+                Feature::Plane { how: How::Offset { distance: size, .. } | How::Angle { angle: size, .. } | How::Made(Made::Path { share: size, .. }), .. } => *size = swapped(size),
                 Feature::Plane { .. } | Feature::Axis { .. } | Feature::Point { .. } => {}
                 Feature::Stitch { tolerance, .. } => *tolerance = swapped(tolerance),
                 Feature::Sheet { from: SheetFrom::Curves(_, distance, _), .. } => *distance = swapped(distance),
@@ -2322,7 +2367,7 @@ impl History {
                     *angle = swapped(angle);
                 }
                 Feature::Scale { factors, .. } => factors.iter_mut().for_each(|f| *f = swapped(f)),
-                Feature::Fill { .. } | Feature::Replace { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Sweep { .. } | Feature::Loft { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Stored { .. } | Feature::Move { .. } | Feature::MoveFace { .. } | Feature::Split { .. } | Feature::Mirror { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Sheet { .. } => {}
+                Feature::Fill { .. } | Feature::Replace { .. } | Feature::Trim { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Sweep { .. } | Feature::Loft { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Stored { .. } | Feature::Move { .. } | Feature::MoveFace { .. } | Feature::Split { .. } | Feature::Mirror { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Sheet { .. } => {}
             }
         }
         let mut first: Vec<(&String, &String)> = new.iter().collect();
@@ -2428,7 +2473,7 @@ impl History {
                     "type": "sketch", "id": id, "name": name,
                     "plane": match plane {
                         None => json!({ "type": "origin", "name": "XY" }),
-                        Some([o, x, y]) => json!({ "type": "custom", "plane": { "origin": o, "x_dir": x, "y_dir": y } }),
+                        Some(plane) => planes::standing(plane),
                     },
                     "sketch": sketch, "component": component,
                 }),
@@ -2718,9 +2763,17 @@ impl History {
                     "type": "surface_offset", "id": id, "name": name, "faces": faces, "distance": distance, "corners": "extended",
                     "stays_surface": true, "body_names": [made], "component": component,
                 }),
-                Feature::Replace { name, faces, plane: [origin, x, y] } => json!({
+                Feature::Extend { name, body, edges, distance } => json!({
+                    "type": "surface_extend", "id": id, "name": name, "body": body, "edges": edges, "distance": distance,
+                    "stays_surface": true, "component": component,
+                }),
+                Feature::Trim { name, body, tool, keep } => json!({
+                    "type": "surface_trim", "id": id, "name": name, "body": body, "plane": { "type": "origin", "name": "XY" },
+                    "tool_body": tool, "keep": keep, "component": component,
+                }),
+                Feature::Replace { name, faces, onto } => json!({
                     "type": "replace_face", "id": id, "name": name, "faces": faces, "component": component,
-                    "target": { "type": "custom", "plane": { "origin": origin, "x_dir": x, "y_dir": y } },
+                    "target": self.followed(onto, (k, 0), true, first, component).unwrap_or_else(|| planes::custom(&onto.plane)),
                 }),
                 Feature::ReverseNormal { name, body } => json!({ "type": "reverse_normal", "id": id, "name": name, "body": body, "component": component }),
                 Feature::Unstitch { name, body, faces, made } => json!({
@@ -2757,7 +2810,7 @@ impl History {
                 // as SolidCraft saves a split: the plane, or an origin plane that is not
                 // looked at beside several planes or a sketch's curves
                 Feature::Split { name, body, pieces, cut } => {
-                    let custom = |p: &[[f64; 3]; 3]| json!({ "type": "custom", "plane": { "origin": p[0], "x_dir": p[1], "y_dir": p[2] } });
+                    let custom = planes::standing;
                     let mut feature = json!({
                         "type": "split", "id": id, "name": name, "body": body, "body_names": pieces,
                         "plane": { "type": "origin", "name": "XY" }, "component": component,
@@ -14042,7 +14095,7 @@ fn read_past(meta_stream: &[u8], bulk: &[u8], faces: &dyn Fn() -> Vec<StoredFace
 /// OffsetFaces, a MoveFace, a Shell, a DeleteFace, a RemoveBody, a Tessellate, a base feature, a Form, a Convert Mesh, or the drill holes of a board of
 /// a PCB layout, a Patch, a ReverseNormal, an Unstitch, a Stitch, a Thicken, an Emboss, a Rib, or a Coil.
 fn is_read(group: &str) -> bool {
-    [SKETCH_FEATURE, SKETCH, EXTRUDE, REVOLVE, SWEEP, PIPE, CONTOUR_FLANGE, LOFT, PATCH, REVERSE_NORMAL, UNSTITCH, STITCH, BOX, CYLINDER, SPHERE, TORUS, COIL, FILLET, CHAMFER, HOLE, COMBINE, BASE_FEATURE, DERIVED, MOVE, MOVE_BODY, ALIGN, SCALE, MOVE_FACE, SPLIT, SPLIT_FACE, MIRROR, PATTERN, PATH_PATTERN, SURFACE_OFFSET, REPLACE_FACE, BOUNDARY_FILL, WEB, CIRCULAR, THREAD, OFFSET_FACES, REMOVE_BODY, TESSELLATE, SHELL, THICKEN, DELETE_FACE, REMOVE_FACES, DRAFT, EMBOSS, RIB, FORM, CONVERT_MESH, PCB_EXTRUDE, PCB_HOLE].contains(&group)
+    [SKETCH_FEATURE, SKETCH, EXTRUDE, REVOLVE, SWEEP, PIPE, CONTOUR_FLANGE, LOFT, PATCH, REVERSE_NORMAL, UNSTITCH, STITCH, BOX, CYLINDER, SPHERE, TORUS, COIL, FILLET, CHAMFER, HOLE, COMBINE, BASE_FEATURE, DERIVED, MOVE, MOVE_BODY, ALIGN, SCALE, MOVE_FACE, SPLIT, SPLIT_FACE, MIRROR, PATTERN, PATH_PATTERN, SURFACE_OFFSET, EXTEND, TRIM, REPLACE_FACE, BOUNDARY_FILL, WEB, CIRCULAR, THREAD, OFFSET_FACES, REMOVE_BODY, TESSELLATE, SHELL, THICKEN, DELETE_FACE, REMOVE_FACES, DRAFT, EMBOSS, RIB, FORM, CONVERT_MESH, PCB_EXTRUDE, PCB_HOLE].contains(&group)
 }
 
 /// Whether the class `group` is a base feature's: a plain one or a derived one.
@@ -14442,7 +14495,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     let mut records: HashMap<u64, Vec<u64>> = HashMap::new();
     if shared.stand.is_some()
         || brought.is_some_and(|b| !b.beside.is_empty())
-        || list.iter().any(|f| matches!(design.group(*f), COMBINE | CONTOUR_FLANGE | MOVE | MOVE_BODY | ALIGN | SCALE | SPLIT | MIRROR | PATTERN | CIRCULAR | REMOVE_BODY | TESSELLATE | SHELL | DELETE_FACE | REMOVE_FACES | SPLIT_FACE | MOVE_FACE | DRAFT | EMBOSS | THREAD | FILLET | CHAMFER | PATCH | REVERSE_NORMAL | UNSTITCH | STITCH | PATH_PATTERN | SURFACE_OFFSET | BOUNDARY_FILL))
+        || list.iter().any(|f| matches!(design.group(*f), COMBINE | CONTOUR_FLANGE | MOVE | MOVE_BODY | ALIGN | SCALE | SPLIT | MIRROR | PATTERN | CIRCULAR | REMOVE_BODY | TESSELLATE | SHELL | DELETE_FACE | REMOVE_FACES | SPLIT_FACE | MOVE_FACE | DRAFT | EMBOSS | THREAD | FILLET | CHAMFER | PATCH | REVERSE_NORMAL | UNSTITCH | STITCH | PATH_PATTERN | SURFACE_OFFSET | EXTEND | TRIM | BOUNDARY_FILL))
         || list.iter().any(|f| design.group(*f) == SWEEP && sweep_header(design, *f).is_some_and(|h| h.solid[0] == 0))
         || list.iter().filter(|f| matches!(sweep(design, **f), Some((4, _)))).count() > 1
     {
@@ -14580,12 +14633,34 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             }
         };
     }
+    // a point of a sketch by the sketch's object and its number in it, a curve's by its share
+    macro_rules! known {
+        ($do:expr) => {{
+            let mark = |object: u64, number: u64| {
+                let Feature::Sketch { name, .. } = &out.features[sketches.get(&object)?.place] else { return None };
+                let sized = &sized_sketches.iter().find(|s| s.0 == *name)?.2;
+                sized.marks.iter().find(|m| m.0 == number).map(|(_, id, at)| Seat::Point { sketch: name.clone(), id: id.clone(), at: *at })
+            };
+            let made = |object: u64| points_made.get(&object).cloned();
+            let at = |object: u64, number: u64, share: f64| {
+                let sketch = sketches.get(&object)?;
+                let sketch = std::iter::once(sketch).chain(&sketch.others).find(|s| s.holds(number))?;
+                let Feature::Sketch { plane, .. } = &out.features[sketch.place] else { return None };
+                let curve = sketch.curves.iter().find(|c| c.primary == Some(number))?;
+                picks::at_share(&curve.piece, &plane.unwrap_or([[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]), share)
+            };
+            let told = $do;
+            told(&picks::Known { drawn: drawn!(), mark: &mark, made: &made, at: &at })
+        }};
+    }
+    // the features that are in no timeline: what a sketch on a plane finds its place by
+    let mut props: BTreeSet<String> = BTreeSet::new();
     macro_rules! write_plane {
         ($at:expr, $p:expr) => {
             loose.push(($p, out.features.len()));
             let called = |object: &str, kind: &str| design.refs_of($p, object).first().and_then(|o| given_name(design, *o)).unwrap_or_else(|| named(design.bytes($p), kind, $at));
             if design.group($p) == axes::WORK_AXIS {
-                if let Some((line, rod)) = axes.read(design, shared, component, $p, &planes, drawn!()) {
+                if let Some((line, rod)) = known!(|known: &picks::Known| axes.read(design, shared, component, $p, &planes, known)) {
                     let name = unique(called(axes::AXIS_LINE, "Axis"));
                     axes.written(design, $p, &name);
                     out.rods.extend(rod.map(|r| (name.clone(), r)));
@@ -14603,7 +14678,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     out.spots.insert(name.clone(), spot);
                     out.features.push(Feature::Point { name, at });
                 }
-            } else if let Some(read) = planes.read(design, shared, component, $p, &by_item) {
+            } else if let Some(read) = known!(|known: &picks::Known| planes.read(design, shared, component, $p, &by_item, (&axes, known))) {
                 let name = unique(called(ORIGIN_PLANE, "Plane"));
                 planes.written(design, $p, &name);
                 out.planes.extend(design.refs_of($p, ORIGIN_PLANE).first().map(|o| (*o, name.clone())));
@@ -14615,7 +14690,14 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 if !read.sizes.is_empty() {
                     plane_values.push((out.features.len(), read.sizes, read.against));
                 }
+                let props_wanted = (read.used && matches!(read.how, How::Made(Made::Points(_) | Made::Lines(_)))).then(|| picks::helpers(&name, &read.plane, &mut |n| unique(n))).flatten();
                 out.features.push(Feature::Plane { name, plane: read.plane, how: read.how });
+                if let Some((axis, rod, point, spot)) = props_wanted {
+                    out.rods.insert(axis.name().to_string(), rod);
+                    out.spots.insert(point.name().to_string(), spot);
+                    props.extend([axis.name().to_string(), point.name().to_string()]);
+                    out.features.extend([axis, point]);
+                }
             }
         };
     }
@@ -15331,9 +15413,19 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 if !wanted.iter().any(|w| std::ptr::eq(*w, distance)) {
                     wanted.push(distance);
                 }
-                if n < 2.0 || k == 1 && distance.value.abs() * MM <= 1e-7 {
+                let flat = distance.value.abs() * MM <= 1e-7;
+                if n < 2.0 || k == 1 && flat {
                     // a direction of one instance: its distance moves nothing; and a second one
-                    // without a distance, whose rows all lie on the first
+                    // without a distance, whose rows all lie on the first. The second is written
+                    // where it is told, for its count and its distance to act once they are changed
+                    let own = p.directions.1.filter(|_| dot(p.vector, p.vector) < 1e-18).and_then(|object| pattern_direction(design, object));
+                    let vector = own.unwrap_or(p.vector);
+                    let length = dot(vector, vector).sqrt();
+                    let across = pattern_direction(design, p.directions.0).is_some_and(|first| dot(first, vector).abs() < 1e-6 * length);
+                    if k == 1 && !along.is_empty() && across && !p.extent && !p.symmetric[1] && p.suppressed.is_empty() && p.made.is_empty() {
+                        let direction = vector.map(|x| num(x / length));
+                        along.push((Along { direction, count: String::new(), distance: String::new(), extent: false, symmetric: false }, count, distance, false));
+                    }
                     continue;
                 }
                 instances *= n as usize;
@@ -15341,7 +15433,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 if p.symmetric[k] && p.extent && n as usize % 2 == 0 {
                     return Err(refusal("pattern-kind", "symmetric with an extent and an even count", me("stands on both sides of its bodies over an extent with an even count: what the extent spans there is not proved")));
                 }
-                if distance.value.abs() * MM <= 1e-7 {
+                if flat {
                     return Err(refusal("pattern-kind", "no distance", me("has no distance")));
                 }
                 let read = |object: u64| pattern_direction(design, object).ok_or_else(|| refusal("pattern-direction", "direction not read", me("has a direction that is not read")));
@@ -16082,6 +16174,37 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             out.features.push(Feature::Grown { name: unique(named(d, "Offset", place)), faces, distance: String::new(), made: format!("Body {made}") });
             continue;
         }
+        if design.group(f) == EXTEND {
+            let me = |what: &str| format!("the surface {} (object {f}) {what}", named(d, "Extend", place));
+            let no = |what: &str, why: &str| refusal("surface-extend", what, me(why));
+            let (item, holder) = grown::extended(design, f).ok_or_else(|| no("record not read", "has a record that is not read"))?;
+            let distance = by_item.get(&item).copied().filter(|p| p.role == "extendDistance" && p.value.is_finite() && p.value > 0.0 && LENGTHS.contains(&p.unit.as_str()));
+            let distance = distance.ok_or_else(|| no("record not read", "has a distance whose parameter is not read"))?;
+            let edges = edge_points(design, only, holder).map_err(|(what, why)| no(what, &why))?;
+            let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
+            let body = known.edged(design, only, [Some(holder), None], &mut out.features).ok_or_else(|| no("body not told", "has edges whose body is not told"))?;
+            if !wanted.iter().any(|w| std::ptr::eq(*w, distance)) {
+                wanted.push(distance);
+            }
+            surface_sizes.push((out.features.len(), false, distance));
+            out.features.push(Feature::Extend { name: unique(named(d, "Extend", place)), body, edges, distance: String::new() });
+            continue;
+        }
+        if design.group(f) == TRIM {
+            let me = |what: &str| format!("the surface {} (object {f}) {what}", named(d, "Trim", place));
+            let no = |what: &str, why: &str| refusal("surface-trim", what, me(why));
+            let (tool, trims) = grown::trimmed(design, f).ok_or_else(|| no("record not read", "has a record that is not read"))?;
+            let (Some(tool), Some(body)) = (held_body(design, tool), held_body(design, trims)) else {
+                return Err(no("not one body by another", "does not cut one surface body by another"));
+            };
+            let keep = shared.stand.and_then(|s| s.kept_piece(design, list, f, body, tool));
+            let keep = keep.ok_or_else(|| no("piece not told", "leaves a piece the file does not tell"))?.map(num);
+            let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
+            let names = known.named(design, &[body, tool], &mut out.features).map_err(|(what, why)| no(&what, &why))?;
+            let [body, tool] = <[String; 2]>::try_from(names).map_err(|_| no("body not told", "names bodies that are not told"))?;
+            out.features.push(Feature::Trim { name: unique(named(d, "Trim", place)), body, tool, keep });
+            continue;
+        }
         if design.group(f) == REPLACE_FACE {
             let me = |what: &str| format!("the ReplaceFace {} (object {f}) {what}", named(d, "ReplaceFace", place));
             let Some((target, holder)) = grown::replaced(design, f).filter(|_| design.class_version(f) == 1) else {
@@ -16089,7 +16212,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             };
             let (at, normal) = draft_plane(design, shared, home, target).map_err(|(what, _)| refusal("replace-face", &what, me("moves its faces onto something that is no plane read")))?;
             let faces = offset_faces(design, shared, home, holder).map_err(|(what, why)| refusal("replace-face", what, me(why)))?;
-            out.features.push(Feature::Replace { name: unique(named(d, "ReplaceFace", place)), faces, plane: face_plane(at, normal).map(|v| v.map(num)) });
+            let onto = Base { plane: face_plane(at, normal).map(|v| v.map(num)), on: planes.held(design, shared, component, target).filter(|_| home == component) };
+            out.features.push(Feature::Replace { name: unique(named(d, "ReplaceFace", place)), faces, onto });
             continue;
         }
         if design.group(f) == PATH_PATTERN {
@@ -16532,7 +16656,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             // which way the sketch's normal runs of the face: out of the body or into it
             let out_of = match picked.face.surface {
                 Some(Surface::Plane { normal, .. }) => dot(normal, cross(x, y)) * if picked.forward { 1.0 } else { -1.0 },
-                _ => return Err(refusal("emboss", "on a curved face", me("wraps its profile round a face that is not flat: SolidCraft's Emboss wants its own name of that face, which no file tells"))),
+                _ => return Err(refusal("emboss", "on a curved face", me("wraps its profile round a face that is not flat: SolidCraft's Emboss projects the profile onto the face, Fusion lays it round it, and the two differ"))),
             };
             if (out_of.abs() - 1.0).abs() > 1e-9 {
                 return Err(refusal("emboss", "on a slanted face", me("lays its profile on a face at a slant to its sketch, which is not read yet")));
@@ -18944,15 +19068,6 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         let _ = known.named(design, &[record], &mut out.features);
     }
     out.bodies = called::read(design, &mut out.features);
-    // of a surface body only number and faces are compared
-    let sheet = |f: &Feature| match f {
-        Feature::Surface { name, body: made, .. } | Feature::Patch { name, made, .. } | Feature::Stitch { name, made, solid: false, .. } if out.reshaped(made) => Some(name.clone()),
-        Feature::Unstitch { name, made, .. } if made.iter().any(|m| out.reshaped(m)) => Some(name.clone()),
-        _ => None,
-    };
-    if let Some(name) = out.features.iter().find_map(sheet) {
-        return Err(refusal("surface-reshaped", "", format!("a feature other than a Thicken names the surface body of {name}: nothing would tell whether SolidCraft builds that body as the file has it")));
-    }
     // sketches and construction alone are a history too; reading on past a refusal, the feature
     // stepped over may be all there is
     let stepped = past.is_some_and(|p| !p.skip.is_empty() || !others.is_empty());
@@ -19005,7 +19120,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             Feature::Fillet { radius, .. } => *radius = length,
             Feature::Chamfer { distance, .. } => *distance = length,
             Feature::Surface { sheet: Sheet::Extrude { distance, .. }, .. } => *distance = length,
-            Feature::Fill { .. } | Feature::Replace { .. } | Feature::Grown { .. } | Feature::Surface { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Rib { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Stored { .. } | Feature::Move { .. } | Feature::Scale { .. } | Feature::Split { .. } | Feature::Plane { .. } | Feature::Axis { .. } | Feature::Point { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::MoveFace { .. } | Feature::Shell { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Draft { .. } | Feature::Thicken { .. } | Feature::Sheet { .. } | Feature::Flange { .. } => {}
+            Feature::Fill { .. } | Feature::Replace { .. } | Feature::Grown { .. } | Feature::Extend { .. } | Feature::Trim { .. } | Feature::Surface { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Rib { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Stored { .. } | Feature::Move { .. } | Feature::Scale { .. } | Feature::Split { .. } | Feature::Plane { .. } | Feature::Axis { .. } | Feature::Point { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::MoveFace { .. } | Feature::Shell { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Draft { .. } | Feature::Thicken { .. } | Feature::Sheet { .. } | Feature::Flange { .. } => {}
         }
     }
     let mut made: HashMap<u64, Vec<String>> = HashMap::new();
@@ -19026,6 +19141,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     }
     out.origins = made.iter().flat_map(|(f, names)| names.iter().map(|n| (n.clone(), *f))).collect();
     out.bulbs = views::read(design, &made, &out.features);
+    out.bulbs.extend(props.iter().map(|name| views::Bulb { name: name.clone(), shown: false }));
     // a path or a section in a sketch of its own is where the file has it; a whole path of a
     // sketch or of edges is followed, and its distances say nothing more
     let own_sketch = |f: &Feature, mark: &str| matches!(f, Feature::Sketch { name, .. } if name.contains(mark));
@@ -19089,7 +19205,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             Feature::Surface { sheet: Sheet::Revolve { second: other, .. }, .. } if second => *other = value,
             Feature::Surface { sheet: Sheet::Revolve { angle, .. }, .. } => *angle = value,
             Feature::Stitch { tolerance, .. } => *tolerance = value,
-            Feature::Grown { distance, .. } => *distance = value,
+            Feature::Grown { distance, .. } | Feature::Extend { distance, .. } => *distance = value,
             _ => {}
         }
     }
@@ -19271,7 +19387,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         *factors = by.into_iter().map(|p| if written.contains(p.name.as_str()) { p.name.clone() } else { value_of(p).0 }).collect();
     }
     for (k, sizes, against) in plane_values {
-        let Feature::Plane { how: How::Offset { distance: size, .. } | How::Angle { angle: size, .. }, .. } = &mut out.features[k] else { continue };
+        let Feature::Plane { how: How::Offset { distance: size, .. } | How::Angle { angle: size, .. } | How::Made(Made::Path { share: size, .. }), .. } = &mut out.features[k] else { continue };
         let whole = sizes.iter().map(|p| if written.contains(p.name.as_str()) { p.name.clone() } else { value_of(p).0 }).collect::<Vec<_>>().join(" + ");
         *size = if against { format!("-({whole})") } else { whole };
     }
@@ -19405,8 +19521,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     lose("sketch-conics", conics, "a conic is drawn as the same curve, a spline with weights, and no longer follows its corner and its rho");
     lose("sketch-ellipse-pieces", elliptic, "a piece of an ellipse is drawn as the same curve, a spline: SolidCraft's sketch has no ellipse with ends");
     let planes_written = out.features.iter().filter(|f| matches!(f, Feature::Plane { .. })).count();
-    let axes_written = out.features.iter().filter(|f| matches!(f, Feature::Axis { .. })).count();
-    let points_written = out.features.iter().filter(|f| matches!(f, Feature::Point { .. })).count();
+    let axes_written = out.features.iter().filter(|f| matches!(f, Feature::Axis { name, .. } if !props.contains(name))).count();
+    let points_written = out.features.iter().filter(|f| matches!(f, Feature::Point { name, .. } if !props.contains(name))).count();
     for (n, (group, code)) in NEUTRAL.iter().enumerate() {
         let left = neutral[n].saturating_sub(match *group {
             planes::WORK_PLANE => planes_written,
@@ -21567,7 +21683,15 @@ mod tests {
     #[test]
     fn a_face_is_replaced_by_a_plane() {
         let replace = features_of("replaceface").pop().unwrap();
-        assert_eq!((&replace["type"], &replace["target"]["plane"]["origin"]), (&json!("replace_face"), &json!([0.0, 0.0, 27.0])));
+        // the plane itself, which it follows
+        assert_eq!((&replace["type"], &replace["target"]["type"]), (&json!("replace_face"), &json!("construction")));
+    }
+
+    #[test]
+    fn a_surface_is_made_longer() {
+        let extend = features_of("extend").pop().unwrap();
+        assert_eq!((&extend["type"], &extend["distance"], &extend["stays_surface"]), (&json!("surface_extend"), &json!("d3"), &json!(true)));
+        assert_eq!(extend["edges"].as_array().map(Vec::len), Some(1));
     }
 
     #[test]

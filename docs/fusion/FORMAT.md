@@ -1231,6 +1231,9 @@ Seen in plain designs made for it (`plshift.f3d`, `plang.f3d`, `plmid.f3d`, `too
 - **The plane object `8D424E29`**, behind `IntrinsicMetaTypeuint64`: a u64; u32 the kind; 2 f64, a
   corner; a byte; 9 f64, origin, x and y (cm); 2 f64, the other corner; the name `0_N`; a
   reference back to the WorkPlane.
+- **The place along a path** counts from the start of the edge as its copy holds it, a share of its length.
+- **The sketches on a plane along a path** have their origin at that place, not where the next item says
+  (`plpath.f3d`: x and y are SolidCraft's there, turned by half a turn).
 - **The sketches on one plane share a frame**, which is not the plane object's: the origin is the
   component's, laid into the plane along its normal n; y is the world's y laid into it (−z on a
   plane that looks along y, +z against it); x = y × n. After a change of the plane it is laid in anew:
@@ -1247,7 +1250,7 @@ Seen in plain designs made for it (`plshift.f3d`, `plang.f3d`, `plmid.f3d`, `too
   | 0 | the axis of a round face | `5662F619`, the face |
   | 1 | a point, normal to a face | the face and the point |
   | 2 | two planes, where they meet | two of `5A1BF548` or `5662F619` |
-  | 3 | two points | two of `5662F619`, vertices |
+  | 3 | two points, from the first to the second | two of `5662F619`, vertices |
   | 4 | an edge, its direction with the edge's length | `5662F619`, the edge |
 - **WorkPoint `5F40832C`**: the same two bytes, a byte 1, a u32, how it was made, a u32 0; its point object
   `0E18EEF2` (behind `uint64` and 8 bytes the place, 3 f64, cm); the placement `69EE2FA7`; the selections it was
@@ -6661,7 +6664,18 @@ body record made; u32 0, u32 1 and ref the holder of the faces (`5662F619` selec
 GUID; the parts; the name. That the second byte says whether smoothly joined faces come along is
 a guess: it is 1 in our samples, made with and without.
 
-#### SurfaceRuled, SurfaceExtend, SurfaceTrim (not read)
+#### SurfaceExtend, SurfaceTrim
+
+Both change a surface body in place (`extend.f3d`, `trim.f3d` of `tests/fixtures/fusion/features/`).
+
+- **SurfaceExtend** `D2BCAE08`: after the header the two bytes and the properties; u32 0, u32 1 and
+  ref the item of the distance (`extendDistance`); eight bytes 0; u32 0, u32 1 and ref the holder of the edges. Where
+  the tangent and the perpendicular kind stand is not known: other bytes than these are refused.
+- **SurfaceTrim** `FF1741AE`: the same lead; u32 1 and ref the cells `DA2BF3FE`; ref the holder of the tool; eight
+  bytes 0; u32 0, u32 1 and ref the holder of the bodies cut. Which cells go is not read: **the piece kept is
+  told by the body in the step behind it** (MAPPING.md "A feature that stands as its result").
+
+#### SurfaceRuled (not read)
 
 - **SurfaceRuled** `BB4EDD5D`: ref the item of the angle (`ruledAngle`), ref that of the distance
   (`ruledDistance`), u32 **kind** (0 normal, 1 tangent), u32 1 and ref the holder of the edges;
@@ -6669,8 +6683,6 @@ a guess: it is 1 in our samples, made with and without.
   front top edge of a 40 × 30 × 20 mm box (y = 0, z = 20), 10 mm: normal lies at z = 20, y −10 to 0;
   tangent at y = 0, z 20 to 30; normal with 30° ends at y −8.66, z 25. So the angle counts from
   the front face's normal; **which of the edge's two faces it is, no byte found says**.
-- **SurfaceExtend** `D2BCAE08` changes its body in place: the item `extendDistance` and a holder of
-  edges. **SurfaceTrim** `FF1741AE` keeps its cells in `DA2BF3FE`: not worked out.
 
 #### Rib
 

@@ -1742,6 +1742,11 @@ fn decide_as_read(candidate: import::Candidate, host: &mut Option<&mut dyn Host>
         out.refuse(false, "solids-not-checked", "", "SolidCraft did not measure the stored solids: there is nothing to check the history against".into(), false);
         return out;
     };
+    if let Some(name) = h.reshaped_surface().filter(|_| unread > 0) {
+        let why = format!("a feature changes the surface body of {name}, and not every body of the file is read: nothing would tell whether SolidCraft builds that body as the file has it");
+        out.refuse(false, "surface-reshaped", "", why, false);
+        return out;
+    }
     // sketches and construction alone: there is no body to compare, and none may come of them
     if want.is_empty() && out.sheets.is_empty() && (unread > 0 || h.count() == 0) {
         out.refuse(false, "no-solid", "", "the component stores no solid body: there is nothing to check the history against".into(), false);
@@ -1936,7 +1941,7 @@ fn history_within(histories: Vec<import::Candidate>, solids: &Value, mut host: O
         if candidate.bodies == 0 && candidate.sheets.is_empty() && !candidate.left_out {
             // sketches and construction alone come in when they build nothing
             if candidate.history.as_ref().is_ok_and(|h| h.count() > 0) && candidate.unread == 0 {
-                let decided = decide_as_read(candidate.clone(), &mut host, false);
+                let decided = decide(candidate.clone(), &mut host, false);
                 if decided.history.is_some() {
                     all.push(decided);
                     continue;

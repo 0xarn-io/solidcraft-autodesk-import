@@ -226,6 +226,11 @@ struct Named<'a> {
 }
 
 impl Named<'_> {
+    /// Whether it does not end in `p`, a point on it.
+    fn runs_through(&self, p: [f64; 3]) -> bool {
+        apart(self.at[0], self.at[2]) <= SAME_EDGE || [self.at[0], self.at[2]].iter().all(|end| apart(*end, p) > SAME_EDGE)
+    }
+
     /// Whether the point `p` is on it: on the line or the arc its three points and its length
     /// say it is, or else in its middle.
     fn holds(&self, p: [f64; 3]) -> bool {
@@ -272,8 +277,11 @@ impl Named<'_> {
 pub(super) fn edge_names(picked: &[[f64; 3]], body: Option<&str>, edges: &Value) -> Option<Vec<String>> {
     let edges: Vec<Named> = named_edges(edges).into_iter().filter(|n| body.is_none_or(|b| n.body == b)).collect();
     let of = |p: &[f64; 3]| {
-        let mut found = edges.iter().filter(|n| n.holds(*p));
-        let one = found.next().filter(|_| found.next().is_none())?;
+        // where one runs on through the point others end at, as a circle does at its cylinder's
+        // seam, that one is meant
+        let found: Vec<&Named> = edges.iter().filter(|n| n.holds(*p)).collect();
+        let on: Vec<&Named> = found.iter().copied().filter(|n| found.len() > 1 && n.runs_through(*p)).collect();
+        let [one] = (if on.is_empty() { &found } else { &on })[..] else { return None };
         (!one.name.is_empty() && edges.iter().filter(|n| n.name == one.name).count() == 1).then(|| one.name.to_string())
     };
     picked.iter().map(of).collect()

@@ -2,6 +2,7 @@
 //! (docs/fusion/MAPPING.md "Axes").
 
 use super::planes::{along, custom, normal, origin, Base};
+use super::picks::{Known, Pick};
 use super::*;
 
 /// The class of a construction axis, and of the line it holds, as that of an origin axis.
@@ -26,6 +27,10 @@ pub enum Rod {
     Line { sketch: String, curve: String },
     /// Two planes that meet in it: a construction axis only.
     Planes(Box<[Base; 2]>),
+    /// Square to a plane or face, through a point: a construction axis only.
+    Normal(Box<Base>, Pick),
+    /// From one point to another: a construction axis only.
+    Points(Box<[Pick; 2]>),
     /// Something that is not read or has no like in SolidCraft: it stands where the file has it.
     Fixed,
 }
@@ -42,7 +47,7 @@ pub struct Axle {
 
 /// The way SolidCraft turns about an edge, a face or a sketch line of the direction `d`: its
 /// longest part is more than 0. `None`: which part that is hangs on rounding.
-fn upward(d: [f64; 3]) -> Option<[f64; 3]> {
+pub(super) fn upward(d: [f64; 3]) -> Option<[f64; 3]> {
     let mut parts = d.map(|c| (c.abs(), c.signum()));
     parts.sort_by(|a, b| b.0.total_cmp(&a.0));
     let clear = parts[0].0 - parts[1].0 > 1e-6 || parts[0].1 == parts[1].1 && parts[0].0 - parts[2].0 > 1e-6;
@@ -120,7 +125,7 @@ impl History {
                 let at = self.features[..place].iter().position(|f| matches!(f, Feature::Sketch { name, .. } if name == sketch))?;
                 Some((json!({ "type": "sketch_curve", "sketch": first + at as u64, "curve": curve }), upward(line[1])?))
             }
-            Rod::Planes(_) | Rod::Fixed => None,
+            Rod::Planes(_) | Rod::Normal(..) | Rod::Points(_) | Rod::Fixed => None,
         }
     }
 
@@ -138,6 +143,8 @@ impl History {
                 };
                 Some(json!({ "type": "two_planes", "a": side(0), "b": side(1) }))
             }
+            Some((Rod::Normal(base, through), _)) => (|| Some(json!({ "type": "normal_to_face", "face": self.plane_told((place, 0), base, first, component)?, "point": self.pick_told((place, 0), through, first)? })))(),
+            Some((Rod::Points(both), _)) => (|| Some(json!({ "type": "two_points", "a": self.pick_told((place, 0), &both[0], first)?, "b": self.pick_told((place, 1), &both[1], first)? })))(),
             Some((Rod::Face(_), _)) => self.told(place, first).map(|(face, _)| json!({ "type": "through_face", "face": face })),
             Some((Rod::Edge | Rod::Line { .. }, _)) => self.told(place, first).map(|(edge, _)| json!({ "type": "edge", "edge": edge })),
             _ => None,
@@ -180,7 +187,12 @@ impl History {
     /// Whether the feature at `place` turns about, or is, a line that stays where the file has it
     /// although what it was taken from may move.
     pub(super) fn axis_stays(&self, place: usize) -> bool {
-        self.rod(place).is_some_and(|(rod, _)| !matches!(rod, Rod::Planes(_)) && self.told(place, 0).is_none())
+        self.rod(place).is_some_and(|(rod, _)| match rod {
+            Rod::Planes(_) => false,
+            Rod::Normal(base, through) => self.plane_told((place, 0), base, 0, 0).is_none() || self.pick_told((place, 0), through, 0).is_none(),
+            Rod::Points(both) => (0..2).any(|k| self.pick_told((place, k), &both[k], 0).is_none()),
+            _ => self.told(place, 0).is_none(),
+        })
     }
 }
 
@@ -284,7 +296,7 @@ impl Axes {
     }
 
     /// The construction axis `f` and what it follows; `None`: where it lies is not read.
-    pub fn read(&self, design: &Design, shared: &Shared, component: u64, f: u64, planes: &planes::Planes, drawn: Drawn) -> Option<(Line, Option<Rod>)> {
+    pub fn read(&self, design: &Design, shared: &Shared, component: u64, f: u64, planes: &planes::Planes, known: &Known) -> Option<(Line, Option<Rod>)> {
         let line = axis_object(design, *design.refs_of(f, AXIS_LINE).first()?)?;
         let mut picks: Vec<u64> = Vec::new();
         for r in design.refs(f) {
@@ -293,8 +305,8 @@ impl Axes {
             }
         }
         let rod = match picks[..] {
-            [one] => self.rod(design, shared, one, drawn),
-            [a, b] => planes.each(design, shared, component, [a, b]).and_then(|mut both| {
+            [one] => self.rod(design, shared, one, known.drawn),
+            [a, b] => self.pointed(design, shared, component, [a, b], &line, planes, known).or_else(|| planes.each(design, shared, component, [a, b]).and_then(|mut both| {
                 let way = cross(normal(&both[0].plane), normal(&both[1].plane));
                 let length = dot(way, way).sqrt();
                 let holds = |b: &Base| on_plane(&b.plane, &line);
@@ -305,10 +317,27 @@ impl Axes {
                     both.reverse();
                 }
                 Some(Rod::Planes(Box::new(both)))
-            }).or(Some(Rod::Fixed)),
+            })).or(Some(Rod::Fixed)),
             _ => Some(Rod::Fixed),
         };
         Some((line, rod.map(|r| if matches!(r, Rod::Rim(..) | Rod::Axis(_)) { Rod::Fixed } else { r })))
+    }
+}
+
+impl Axes {
+    /// The construction axis `line` made from a face or plane and a point, or from two points.
+    fn pointed(&self, design: &Design, shared: &Shared, component: u64, [a, b]: [u64; 2], line: &Line, planes: &planes::Planes, known: &Known) -> Option<Rod> {
+        let point = |s: u64| picks::point(design, s, known).filter(|p| on(line, p.1));
+        if let (Some(from), Some(to)) = (point(a), point(b)) {
+            let way = dot(along(to.1, -1.0, from.1), line[1]);
+            return (way.abs() > 1e-6).then(|| Rod::Points(Box::new(if way > 0.0 { [from.0, to.0] } else { [to.0, from.0] })));
+        }
+        [(a, b), (b, a)].into_iter().find_map(|(face, end)| {
+            let (through, _) = point(end)?;
+            let [base] = planes.each(design, shared, component, [face])?;
+            // SolidCraft's axis runs the way the face looks
+            (dot(normal(&base.plane), line[1]) > 1.0 - 1e-9).then(|| Rod::Normal(Box::new(base), through))
+        })
     }
 }
 

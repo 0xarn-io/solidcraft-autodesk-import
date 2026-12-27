@@ -33,6 +33,7 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/dimensions/onface.f3d`, `untied.f3d` | a sketch on a face with projected edges; points at one place that nothing ties |
 | `fusion/dimensions/pjface.f3d`, `pjvert.f3d`, `pjsk.f3d` | a circle placed from a face's projected outline; from a projected corner; from the projected lines of another sketch |
 | `fusion/dimensions/plshift.f3d`, `plang.f3d`, `plmid.f3d` | sketches on a construction plane: beside a face; at an angle about an edge; half way between two faces |
+| `fusion/dimensions/plpts.f3d`, `pledges.f3d`, `plpath.f3d`, `xnorm.f3d` | sketches on a plane through three corners, through two edges, across an edge at a quarter; a pattern about an axis square to a face at a corner |
 | `fusion/dimensions/tooffs.f3d`, `startface.f3d`, `miroff.f3d` | an extrude past a construction plane; one from a face; a mirror about a plane beside a face |
 | `fusion/dimensions/blends.f3d` | a fillet of two sets; a chamfer of two distances without its tangent chain, on an edge that runs into a rounded corner |
 | `fusion/dimensions/xsym.f3d`, `xtwo.f3d`, `rvsym.f3d` | a symmetric pattern about a bore; one about a construction axis where two planes meet; a revolve to both sides |
@@ -64,11 +65,11 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/features/pathpattern.f3d`, `pathstart.f3d` | a peg repeated along a line and an arc, turned along them; one that starts within its path |
 | `fusion/features/offsetsurface.f3d` | the top of a box offset as a surface, then thickened |
 | `fusion/features/replaceface.f3d` | the top of a box replaced by a construction plane above it |
-| `fusion/features/web.f3d`, `webflip.f3d` | a web of 5 mm depth across an open box; one without a depth on the other side of its sketch |
+| `fusion/features/web.f3d` | a web of 5 mm depth across an open box |
 | `fusion/features/sweeptaper.f3d` | a rectangle swept along a line with a taper |
 | `fusion/features/sweepgroove.f3d` | a groove cut round a closed path in a plate |
 | `fusion/features/sweeprail.f3d`, `sweepparallel.f3d` | a rectangle swept along a line and stretched toward a guide rail; a circle held parallel to itself |
-| `fusion/features/surfaceonly.f3d`, `extend.f3d` | a swept surface and no solid; an extruded surface made longer by an Extend |
+| `fusion/features/surfaceonly.f3d`, `extend.f3d`, `trim.f3d` | a swept surface and no solid; an extruded surface made longer by an Extend; one cut at another by a Trim |
 | `fusion/features/sweepsurface.f3d` | an arc swept as a surface, then thickened |
 | `fusion/features/pipepart.f3d`, `pipesquare.f3d`, `pipetriangle.f3d` | a pipe over 0.8 of its path; a square tube round a corner; a triangular bar |
 | `fusion/features/boundaryfill.f3d`, `boundaryfillremoved.f3d` | two cells of a block and a cylinder parted by a plane, filled; one cell of two blocks that go with it |

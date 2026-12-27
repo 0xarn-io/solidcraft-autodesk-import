@@ -32,7 +32,7 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   back to the point with a warning; `null` instead gives a wrong model without a word. `edge_refs`
   changed nothing in what was tried (0.73.0).
 - `face_names` does for faces what `edge_names` does for edges: shell, draft, offset_face, transform_face,
-  split_face, thread, hole, emboss and an extrude's ends. An extrude's has one entry for each end told by a point, in
+  split_face, thread, hole, emboss, surface_offset, replace_face and an extrude's ends. An extrude's has one entry for each end told by a point, in
   the order `to`, `to2`, `from`, and none for an end with a `_ref`; an entry too many shifts the rest without a word. `to2`
   needs `distance2` beside it (0.74.0).
 - A sketch's plane `{"type": "face", plane, at, name}` follows the face; a wrong name fails. A face inside another plane
@@ -42,6 +42,17 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   An extrude's `to_ref` on such a face does not follow; `to` with `face_names` does (0.74.0).
 - `midplane` takes no anchor on its faces. An `at_angle` about its normal follows it, a half turn about a line
   in the plane does not: `{"type": "flipped", "base"}` does that, anywhere a plane stands (0.74.0).
+- **SolidCraft's axes on planes made from points and lines** (0.74.0). `three_points`: the origin at `a`, x towards `b`,
+  normal (b − a) × (c − a). `two_edges`: x along `a`, normal a × b, for parallel ones a × (from a to b). `along_path`: the
+  normal along the path; an edge counts from its own start, an arc counter-clockwise. `along_path` and `square_to_line`: x level
+  (z × n), but the world's x laid in where |n_z| > 0.9. An `at_angle` with a `line` turns by the right hand about an axis
+  feature's own direction, about an edge the way its longest part is above 0, whatever `axis_dir` says.
+  `{"type": "flipped", "about_y": true}` flips about y; two flips are a half turn in the plane.
+- **The free edges of a surface body** are named by number (`F5:side:c1~2`), counted by where they lie, so a change of size can swap
+  two of them: an Extend then grows the other edge, a Patch fails. The same with a design made by hand (0.74.0).
+- `emboss` wants `face_names` and projects its profile along the sketch's normal. `split_body` refuses a plane with the whole
+  body on one side. A pattern takes `count2` 1 and `spacing2` 0. Copies of a joined feature that miss the body are
+  loose pieces of the one body, not bodies (0.74.0).
 - `sketch.solve` after `sketch.edit {sketch}` gives a sketch's open degrees of freedom (`dof`).
 - `sketch.project {axis}` gives a stub from −100 to 100 mm; it does not close a profile region.
 - A second projection of the same edge in one sketch is refused; make it once and reuse the id.

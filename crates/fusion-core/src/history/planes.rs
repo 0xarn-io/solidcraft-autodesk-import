@@ -1,6 +1,8 @@
 //! Construction planes and what hangs on them, on a face or on an origin plane
 //! (docs/fusion/MAPPING.md "Construction planes").
 
+use super::axes::Axes;
+use super::picks::Made;
 use super::*;
 
 /// A plane: a point of it (mm) and two directions in it.
@@ -54,6 +56,8 @@ pub enum How {
     },
     /// Half way between two faces that look away from each other.
     Middle(Box<[Base; 2]>),
+    /// By points and lines.
+    Made(Made),
 }
 
 /// A face a plane stands on, as SolidCraft has it.
@@ -104,7 +108,7 @@ pub(super) fn usual(at: [f64; 3], n: [f64; 3]) -> Frame {
 }
 
 /// The turn about `axis` that takes the direction `from` to `to`, both square to it.
-fn turn_between(from: [f64; 3], to: [f64; 3], axis: [f64; 3]) -> f64 {
+pub(super) fn turn_between(from: [f64; 3], to: [f64; 3], axis: [f64; 3]) -> f64 {
     dot(cross(from, to), axis).atan2(dot(from, to))
 }
 
@@ -179,6 +183,11 @@ pub(super) fn origin(p: &Frame) -> Option<&'static str> {
     all.into_iter().find(|(_, u, v)| close(p[0], [0.0; 3]) && close(p[1], *u) && close(p[2], *v)).map(|a| a.0)
 }
 
+/// A plane that follows nothing: an origin plane by its name, any other where it is.
+pub(super) fn standing(p: &Frame) -> Value {
+    origin(p).map_or_else(|| json!({ "type": "custom", "plane": { "origin": p[0], "x_dir": p[1], "y_dir": p[2] } }), |name| json!({ "type": "origin", "name": name }))
+}
+
 impl History {
     /// What the feature at `place` hangs on, each a place of its own in [`History::stands`].
     pub(super) fn hung(&self, place: usize) -> Vec<Base> {
@@ -193,6 +202,7 @@ impl History {
             Feature::Point { .. } => self.planes_met(place),
             Feature::Axis { name, .. } => match self.rods.get(name) {
                 Some(Rod::Planes(both)) => both.to_vec(),
+                Some(Rod::Normal(base, _)) => vec![(**base).clone()],
                 _ => Vec::new(),
             },
             Feature::Extrude { name, .. } => self.reaches.get(name).into_iter().flatten().flatten().map(|r| r.base.clone()).collect(),
@@ -226,6 +236,12 @@ impl History {
                     Feature::Plane { name: n, plane, .. } if n == name => Some((at, plane)),
                     _ => None,
                 })?;
+                if let (Feature::Plane { how: How::Made(made), .. }, false) = (&self.features[at], loose) {
+                    // one that follows what it was made from has SolidCraft's own origin and axes
+                    if self.made_written(at, own, made, first).is_some() {
+                        return self.framed(at, first).filter(|_| close(base.plane[0], own[0]) && close(base.plane[1], own[1]) && close(base.plane[2], own[2]));
+                    }
+                }
                 let plane = json!({ "type": "construction", "feature": first + at as u64 });
                 let same = match loose {
                     true => dot(along(base.plane[0], -1.0, own[0]), normal(own)).abs() <= SAME && dot(normal(own), normal(&base.plane)).abs() > 1.0 - 1e-9,
@@ -245,6 +261,7 @@ impl History {
         });
         match how {
             How::Fixed => custom(plane),
+            How::Made(made) => self.made_written(place, plane, made, first).unwrap_or_else(|| custom(plane)),
             How::Offset { base, distance } => json!({ "type": "offset", "base": stood(base), "distance": distance }),
             How::Angle { base, axis, angle, .. } => {
                 let mut turned = json!({ "type": "at_angle", "angle": angle, "axis_dir": axis[1].map(num), "axis_origin": axis[0].map(num), "base": stood(base) });
@@ -340,6 +357,7 @@ impl History {
                 Feature::Plane { how, .. } => !self.plane_follows(k, how),
                 Feature::Extrude { more: Sides { onto: Some(_), .. }, .. } => !self.faces.contains_key(&k),
                 Feature::Hole { .. } => self.seat_stays(k),
+                Feature::Sketch { .. } => self.hung(k).iter().any(|b| matches!(b.on, Some(Hang::Plane(_))) && self.followed(b, (k, 0), false, 0, 0).is_none()),
                 Feature::Point { .. } => self.spot_stays(k),
                 Feature::Move { .. } => self.move_stays(k) || self.axis_stays(k),
                 _ => self.axis_stays(k),
@@ -364,7 +382,7 @@ impl History {
     /// The same history with every plane, axis and end where the file has it.
     pub fn with_planes_fixed(&self) -> History {
         let mut out = self.clone();
-        (out.reaches, out.hangs, out.stands, out.axles, out.grips, out.steers, out.holds) = Default::default();
+        (out.reaches, out.hangs, out.stands, out.axles, out.grips, out.steers, out.holds, out.tips) = Default::default();
         out.rods.values_mut().for_each(|r| *r = Rod::Fixed);
         out.seats.values_mut().for_each(|s| *s = Seat::Fixed);
         out.spots.values_mut().for_each(|s| *s = Spot::Fixed);
@@ -381,6 +399,7 @@ impl History {
         match how {
             How::Fixed => false,
             How::Middle(_) => self.stands.contains_key(&(place, 0)) && self.stands.contains_key(&(place, 1)),
+            How::Made(made) => matches!(&self.features[place], Feature::Plane { plane, .. } if self.made_written(place, plane, made, 0).is_some()),
             _ => true,
         }
     }
@@ -517,6 +536,8 @@ pub(super) struct Read<'a> {
     /// The parameters its one expression is of, and whether it counts the other way.
     pub sizes: Vec<&'a Parameter>,
     pub against: bool,
+    /// Whether a sketch or another construction plane lies on it.
+    pub used: bool,
 }
 
 impl Planes {
@@ -558,7 +579,7 @@ impl Planes {
     }
 
     /// The construction plane `f`; `None`: where it lies is not read.
-    pub fn read<'a>(&self, design: &Design, shared: &Shared, component: u64, f: u64, by_item: &HashMap<u64, &'a Parameter>) -> Option<Read<'a>> {
+    pub fn read<'a>(&self, design: &Design, shared: &Shared, component: u64, f: u64, by_item: &HashMap<u64, &'a Parameter>, by: (&Axes, &picks::Known)) -> Option<Read<'a>> {
         let object = *design.refs_of(f, ORIGIN_PLANE).first()?;
         let (kind, own) = plane_object(design, object)?;
         // with the axes of the first sketch drawn on it, which the others have too
@@ -572,7 +593,9 @@ impl Planes {
             .find(holds)
             .unwrap_or_else(|| usual(own[0], normal(&own)));
         let plane = plane.map(|v| v.map(num));
-        let fixed = Read { plane, how: How::Fixed, sizes: Vec::new(), against: false };
+        let on = |s: u64| design.group(s) == PLANE_SELECTION && plane_named(design, s) == Some(object);
+        let used = design.of(SKETCH_FEATURE).into_iter().filter_map(|s| first_seat(design, s)).any(on) || design.of(WORK_PLANE).into_iter().filter(|p| *p != f).any(|p| design.refs_of(p, PLANE_SELECTION).into_iter().any(on));
+        let fixed = Read { plane, how: How::Fixed, sizes: Vec::new(), against: false, used };
         let n = normal(&plane);
         let mut picks: Vec<u64> = Vec::new();
         let mut items: Vec<&Parameter> = Vec::new();
@@ -599,14 +622,14 @@ impl Planes {
                 let against = if told.abs() < 1e-9 { dot(*m, n) < 0.0 } else { told * whole < 0.0 };
                 let right = (told.abs() - whole.abs()).abs() < 1e-6 && dot(*m, n).abs() > 1.0 - 1e-9;
                 let base = Base { plane: shifted(&plane, -whole).map(|v| v.map(num)), on: on.clone() };
-                right.then(|| Read { plane, how: How::Offset { base, distance: String::new() }, sizes: std::iter::once(size).chain(extra).collect(), against })
+                right.then(|| Read { plane, how: How::Offset { base, distance: String::new() }, sizes: std::iter::once(size).chain(extra).collect(), against, used })
             }),
             (2, [(at, m, on)]) if extra.is_none() => item("RotateAngle").and_then(|size| {
                 // which way round the plane that is turned looks shows in the angle
                 let ways = [*m, m.map(|c| -c)].into_iter().filter_map(|m| meeting(m, *at, n, plane[0]));
                 let (axis, turn) = ways.into_iter().find(|(_, turn)| (turn - size.value.abs()).abs() < 1e-6)?;
                 let base = Base { plane: spun(&plane, &axis, -turn).map(|v| v.map(num)), on: on.clone() };
-                Some(Read { plane, how: How::Angle { base, axis, angle: String::new(), edge: picks.iter().filter(|s| design.group(**s) == FACES_PROFILE).count() > usize::from(matches!(on, Some(Hang::Face(_)))) }, sizes: vec![size], against: size.value < 0.0 })
+                Some(Read { plane, how: How::Angle { base, axis, angle: String::new(), edge: picks.iter().filter(|s| design.group(**s) == FACES_PROFILE).count() > usize::from(matches!(on, Some(Hang::Face(_)))) }, sizes: vec![size], against: size.value < 0.0, used })
             }),
             (4, [(p, a, Some(Hang::Face(at))), (q, b, Some(Hang::Face(bt)))]) if extra.is_none() && dot(*a, *b) < -1.0 + 1e-9 => {
                 let half = (dot(*p, n) + dot(*q, n)) / 2.0;
@@ -616,7 +639,13 @@ impl Planes {
                 if dot(*a, n) < 0.0 {
                     both.reverse();
                 }
-                right.then(|| Read { plane, how: How::Middle(Box::new(both)), sizes: Vec::new(), against: false })
+                right.then(|| Read { plane, how: How::Middle(Box::new(both)), sizes: Vec::new(), against: false, used })
+            }
+            (5 | 6 | 8, _) if extra.is_none() => {
+                let share = item("PathDistance");
+                let made = picks::made(design, shared, kind, &own, &picks, share.map(|p| p.value), by)?;
+                let sizes = share.filter(|_| kind == 8).into_iter().collect();
+                Some(Read { plane, how: How::Made(made), sizes, against: false, used })
             }
             _ => None,
         };
