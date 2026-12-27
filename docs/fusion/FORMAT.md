@@ -3242,8 +3242,8 @@ and 158934 of design `7efdfef0…` of `the-circuit-graver-ii v42.f3z`.
   the lists of bodies):
   1. `00`; a byte F; when F = 1 a u32, the number of named values ("The named values" of
      an extrude).
-  2. **u32 the operation, as an extrude's: 4 a new body (55), 2 cut (29), 1 join (14)**; 3
-     not seen.
+  2. **u32 the operation, as an extrude's: 4 a new body (55), 2 cut (29), 1 join (14)**, 3
+     intersect (our own sample).
   3. Three bytes a0 a1 a2; **class version 6 has a u32 K between a0 and a1**. `01 00 00`
      in 92.
      - a0 = 0 in 4: `the-circuit-graver-ii v42.f3z` 137193 and 137270 (the only two
@@ -3259,7 +3259,9 @@ and 158934 of design `7efdfef0…` of `the-circuit-graver-ii v42.f3z`.
        optional reference null: bytes that were never set, by the look.
   4. Three bytes b0 b1 b2: `01 01 01` in 94. **b0 = 0: a surface body** in the 3 whose
      profile is single sketch curves (`WonderWomanTiara.f3d` 2466,
-     `BiomecanichalLegProsthesisPrototype_Version2.f3d` 950 and 1031).
+     `BiomecanichalLegProsthesisPrototype_Version2.f3d` 950 and 1031). **With a guide rail b1 and
+     b2 say how the profile grows with it**: `01 01` in every direction, `01 00` only toward the
+     rail (stretch), `00 00` not at all (three samples of ours that differ in it alone).
   5. 3 f64, a unit vector: **the normal of the plane of the profile's sketch** (the same
      in 64 of the 67 compared; the opposite in `ba_drive_units.f3d` 253531 and 253688;
      neither where a0 = 0 in `the-circuit-graver-ii v42.f3z`).
@@ -3279,11 +3281,10 @@ and 158934 of design `7efdfef0…` of `the-circuit-graver-ii v42.f3z`.
         12705, 3.5°). No taper but 0 is in the corpus.
   7. **u32 the kind: 2 (84) the profile square to the path; 3 (9) with a guide rail; 5 (1)
      with a guide surface;** 1 (4). 3 and 5 stand exactly where the rail and the surface
-     are set; 2 is proved by the solids (below). 1: design `78e8bf9f…` and `cdacaee4…` of
+     are set; 2 is proved by the solids (below), and **1 is the profile parallel to itself**
+     (`sweepparallel.f3d` of `tests/fixtures/fusion/features/`). In the corpus 1: design `78e8bf9f…` and `cdacaee4…` of
      `EnderWire-Open-Initial.f3z` 19344 (a cut) and the two surfaces of
-     `BiomecanichalLegProsthesisPrototype_Version2.f3d`. What 1 says is not proved: no
-     component with one has a history that is read to its end (the lead at the end of this
-     section calls it "parallel to itself").
+     `BiomecanichalLegProsthesisPrototype_Version2.f3d`.
   8. u32 count (1 in all) and **the holders `2CA5A1CD` of the profile**: regions of a
      sketch (`4BD53E5A`, as an extrude's) in 83, faces of a body (`5662F619`) in 12 (the six
      of `ArmBot v1.f3d`, `5360 Mag Connector (3-pin, Right Angle, Pads).f3d`, five of
@@ -3399,8 +3400,11 @@ and 158934 of design `7efdfef0…` of `the-circuit-graver-ii v42.f3z`.
   (0.1 mm inside, its component's solids are not carried over) and `5906 Proto Doubler
   PiCowBell.f3d` 5785 (0.23 mm inside).
 
-  Not proved: both 1 on a closed path or from outside the path, a
-  closed path, a profile that stands at no end and not in the middle, two shares that
+  **At an end of an open path there is one side only**: a new sweep or pipe over a half has 0.5
+  and 0 or 0.5 twice, and both run half the path from the profile (`pipepart.f3d`). **A closed
+  path** is run whole with both 1 or with 0 and 1 (`sweepgroove.f3d`, a ring; a pipe).
+
+  Not proved: both 1 from outside the path, a profile that stands at no end and not in the middle, two shares that
   differ (the middle and equal shares do not tell "of the part on its side" from "of half
   the path", nor which way is along), a whole path of edges. Not settled: which way along
   the path "along" is. A lead: the two lone edges of the `.smbh` could give the path as
@@ -3518,7 +3522,7 @@ triangular) section along sketch curves, without a profile sketch. The record fr
    `5A1BF548` of sketch curves), and behind it:
 6. **u32 the kind of the section**: 0 round, 1 square (all pipes of the component `body
    chassie v5` of `entire assembly v5.f3z`, whose stored solid has 432 planes and no other
-   face); 2, by the menu the triangle, was not seen. A u32 0.
+   face); 2 a triangle. A u32 0.
 7. The lists of bodies, as an extrude's.
 
 - **SectionSize is the outer diameter, SectionThickness the wall.** A bar has a thickness item
@@ -3540,8 +3544,14 @@ triangular) section along sketch curves, without a profile sketch. The record fr
   a circle of radius 7 mm about the spline's end, its normal the spline's direction there.
   `private-b.f3d`, the same design with other sizes: its history built with the pipe as a bar
   gives the stored solid to 0.006 %, with the wall its SectionThickness names 8751 mm³ less.
-- **Open**: the flags `00 01`; how a square section is turned about its path; a closed path
-  (`3102 Mini Joystick.f3d`, the springs of `github/liangy10__APP2/`), a part of a path.
+- **The other sections** lie square to the path at its start, one axis along the normal n of the
+  path's sketch: a square of the side SectionSize; an equilateral triangle of the *height*
+  SectionSize, half of it on each side of the path, its tip on n's side. The bore of a tube is
+  inside by the thickness on every side (13 samples of ours, on three planes, with corners, arcs
+  either way and bores; `pipesquare.f3d`, `pipetriangle.f3d`).
+- A closed path (`3102 Mini Joystick.f3d`, the springs of `github/liangy10__APP2/`) and a part of
+  one: as a sweep's.
+- **Open**: the flags `00 01`.
 
 #### Loft
 
@@ -6657,8 +6667,9 @@ picked faces by an angle about the lines they meet a plane in. Read in the files
   `Draft` (5, class version 2: `Turbine.f3d`, 737; `3-8 Sample File.f3d`), unit deg. The
   first is 1° to 70° or negative (−1°, −15°, −30°, −45°, −75°; 8 records); the second is
   `0.0 deg` wherever sides is 1. In the two records with sides 3 (`Voron_Design_Cube_v7.f3d`,
-  4140 and 4536) both are 20.5°: presumably the draft to both sides of the plane, the
-  second angle the other side's (not proved on solids; 2 was not seen).
+  4140 and 4536) both are 20.5°. **Sides 3 is symmetric**: each half of the faces is turned by
+  the first angle away from the plane; **2 is two angles**, the first for the half on the side of
+  the plane's normal, the second for the other (two samples of ours, `drafttwo.f3d`).
 - **The plane's holder** lists one selection: a planar face `5662F619` in 62, whose recipe
   is a `face_recipe_data` of one entry as a Mirror's plane ("Mirror", "The plane"), or a
   plane `5A1BF548` with its frame `CC54ECAD` and name object `90055C05` in 9 (a

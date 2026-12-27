@@ -56,4 +56,9 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/features/replaceface.f3d` | the top of a box replaced by a construction plane above it |
 | `fusion/features/web.f3d` | a web of 5 mm depth across an open box |
 | `fusion/features/sweeptaper.f3d` | a rectangle swept along a line with a taper |
+| `fusion/features/sweepgroove.f3d` | a groove cut round a closed path in a plate |
+| `fusion/features/sweeprail.f3d`, `sweepparallel.f3d` | a rectangle swept along a line and stretched toward a guide rail; a circle held parallel to itself |
+| `fusion/features/sweepsurface.f3d` | an arc swept as a surface, then thickened |
+| `fusion/features/pipepart.f3d`, `pipesquare.f3d`, `pipetriangle.f3d` | a pipe over 0.8 of its path; a square tube round a corner; a triangular bar |
+| `fusion/features/drafttwo.f3d` | two faces drafted by 5° and 8° on the two sides of a plane |
 | `fusion/Plant Platform.f3d` | an extrude of two bodies, a join that makes them one, a cut, a chamfer, a circular pattern and a Combine of its copies |

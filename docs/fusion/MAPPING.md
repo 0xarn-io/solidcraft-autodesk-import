@@ -914,16 +914,17 @@ component stays its solids):
   Each is moved by the holder's transform. The profile is asked as an extrude's; a face as
   the profile is `profile-faces` with `a revolve's`.
 - Every sweep (FORMAT.md "Sweep") has the header that is read (`sweep-header` with its
-  class version), the operation new body or join (`sweep-operation`; with `cut` for a cut,
-  which no stored solid has shown yet) and carries a region of one sketch the whole way
+  class version), an operation that is known (`sweep-operation`) and carries a region of one sketch
   along curves of one sketch, or a part of the way along one edge of a body. Only what a
   stored solid has proved is taken (FORMAT.md "Sweep", "Checked by the solids"). Asked in
   this order:
-  - No guide: `sweep-guide` with `guide surface` or `guide rail` (the holder set, or the
-    kind 5 or 3); the kind is 2, the profile square to the path (`sweep-kind` with
-    `parallel to itself` for 1, not proved, else with the number).
-  - A solid with the flags every proved sweep has: b = `01 01 01` (`sweep-surface` for
-    `00 01 01`, `sweep-flags` with the bytes for another) and a = `01 00 00`
+  - A **guide rail** of one sketch is `rails`, with `rail_fit` `stretch` when it widens the profile
+    only toward it; `sweep-guide` with `guide surface`, with `guide rail` when the profile does not
+    grow with it, or with `guide rail beside edges`. The kind 1 is `orientation` `parallel`, 2 the
+    default (`sweep-kind` with another number).
+  - The flags b = `01 01 01`, or `01 01 00` with a rail (`sweep-flags` with the bytes for
+    another). **A surface** (`00 01 01`) of whole sketch curves or of a region's one loop is
+    `surface_sweep`, as an extrude's (`sweep-surface`). And a = `01 00 00`
     (`sweep-orientation` for `00 00 00`, which the bytes do not explain; `sweep-flags`
     else). K is not asked.
   - A taper, which SolidCraft's sweep has not: along one line square to the profile the sweep is
@@ -955,11 +956,13 @@ component stays its solids):
     (`at several heights of its sketch`, `curve not in its sketch's plane`), each the one
     curve with that number (`curve named twice`, `sketch not as written`).
   - It runs the whole path (`history::whole_path`): of AgainstDistance and
-    AlongDistance one is 1 and the other 0, on an open path that has an end in the plane
-    of the profile's sketch, or both are 1 on an open path whose ends that plane lies
-    between. `sweep-extent` with `distances not read`, `both ways` (both
-    1 otherwise), `a part of the path` (every other pair of values), `a closed path` or `one way
-    from a profile that is at no end of the path`: none of them proved.
+    AlongDistance one is 1 and the other 0, on a closed path or on an open one that has an end in
+    the plane of the profile's sketch, or both are 1 on a closed path or an open one whose ends
+    that plane lies between. **A part of an open path** of lines and arcs from its one end in that plane
+    (`history::one_share`, `part_of_path`) is drawn as a sketch of its own beside the path's, since
+    SolidCraft runs whole curves. `sweep-extent` with `distances not read`, `both ways` (both
+    1 otherwise), `a part of a path that is not lines and arcs`, `a part of the path` (every other
+    pair of values) or `one way from a profile that is at no end of the path`: none proved.
 
   A sweep is not taken by a mirror or a pattern of features (`mirror-feature`,
   `circular-feature` with `Sweep`). A sketch of another component, its profile's or its
@@ -970,8 +973,8 @@ component stays its solids):
   (`flange-place`), whole edges (`flange-edge` with `a width of its own` or the reason a fillet's
   edge has), one open profile or closed ones of one sketch (`flange-profile`, `profile-sketch`).
 - Every Pipe (FORMAT.md "Pipe") has the record that is read (`pipe-header` with its class
-  version), the operation new body, join or cut (`pipe-operation`), a round section
-  (`pipe-section` with `square` or the kind), its size and, of a tube, its wall as parameters
+  version), the operation new body, join or cut (`pipe-operation`), a section that is
+  known (`pipe-section` with the kind), its size and, of a tube, its wall as parameters
   that make one (`pipe-size`), and a path as a sweep's (`pipe-path` with the sweep's reasons)
   that it runs whole, from one end or from its start both ways (`pipe-extent` with the sweep's
   reasons).
@@ -1392,7 +1395,8 @@ component stays its solids):
   acts on as for an extrude. Its distances, taper and twist are not written: loss
   `sweep-fixed` (degraded), counted by sweeps; their parameters are part of that loss, not
   of `parameters-of-sketches`.
-- **Pipe** → `solid.pipe` as SolidCraft saves it: `path_sketch` and `path` as a sweep's,
+- **Pipe** of a square or triangular section → its section, drawn at the path's start in a sketch of
+  its own, and a `sweep` of it: its sizes are no parameters then. A round **Pipe** → `solid.pipe` as SolidCraft saves it: `path_sketch` and `path` as a sweep's,
   `diameter` the parameter SectionSize, `wall` the parameter SectionThickness for a tube and
   nothing for a bar, the operation and the bodies as a sweep's. Loss `pipe-fixed` (degraded),
   counted by pipes: its distances along the path, and the thickness a bar keeps for nothing.
@@ -2329,10 +2333,13 @@ component stays its solids):
     the plane share m, a wall that leans has its own. The points of all of them are taken
     before the feature; a face a draft before it moved off its point is caught by the
     comparison only.
+  - **Symmetric or by two angles**: the faces are parted at the plane first (a `split_face`
+    `NAME (sides)`), then each half has a `draft` of its own, the half against the plane's normal
+    as `NAME (2)` with the opposite sign. A half's point is the face's own, moved along the pull
+    to just beside the plane when it is on the other side.
   - Refused, the component its exact solids (`draft`): `record not read` (the record, a
-    setting of the sides other than 1 or 3, an angle's parameter of another role or unit, 0
-    or 90° and more), `two angles` (sides 3: what the second angle turns is not proved on a
-    solid), `plane not read` (no selection, several, or of another class), `plane: ...`
+    setting of the sides other than 1 to 3, an angle's parameter of another role or unit, 0
+    or 90° and more), `plane not read` (no selection, several, or of another class), `plane: ...`
     with the reason of a Mirror's plane or `face stored with either side outward`, `face
     not read` (no list of selections; a selection of the older form without a recipe), the
     reasons of a picked face and of its point (DeleteFace), `face along the plane` (no line
@@ -2359,7 +2366,7 @@ component stays its solids):
     `z_joint_upper_hall_effect.f3d` both Drafts give the bodies of the file's own steps
     and a fillet behind them is refused ("the fillet is larger than the faces beside its
     edges allow"). 8 are refused by a Draft: `face not read` 3 (`3-8 Sample File.f3d`,
-    `324 NEMA-17 Stepper Motor.f3d`), `two angles` 2 (`Voron_Design_Cube_v7.f3d`), a Draft
+    `324 NEMA-17 Stepper Motor.f3d`), symmetric 2 (`Voron_Design_Cube_v7.f3d`, read since, not measured again), a Draft
     in a Mirror 2 (`6114 USB Solar Charger Case.f3z`) and in a pattern 1 (`Tapered Impeller
     - Challenge.f3d`); 10 by other features alone. `End Cap` of
     `EnderWire-Open-Initial.f3z` is read too and meets the same refusal of a fillet (its

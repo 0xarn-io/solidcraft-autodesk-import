@@ -92,7 +92,7 @@ impl Piece {
         }
     }
 
-    fn length(&self) -> f64 {
+    pub fn length(&self) -> f64 {
         match *self {
             Piece::Line(a, b) => dist(a, b),
             Piece::Arc { r, sweep, .. } => r * sweep.abs(),
