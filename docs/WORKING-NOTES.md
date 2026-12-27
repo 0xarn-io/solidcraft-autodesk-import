@@ -627,7 +627,11 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   with `measure_from`; `circle` takes a round edge at any height.
 - **`inspect.measure` of a face at a point the body does not reach** ends a script ("no face of 'Body1' at the
   picked point"): the command line asks the rest again behind it (`replies_or_none`), as the plugin goes on.
-- Copies of a pattern that join nothing stay pieces of the one body; Fusion makes bodies of them.
+- Copies of a joined feature that join nothing stay pieces of the one body; Fusion makes bodies of them. A
+  pattern of a body (`bodies`) gives a body for each copy, named by `body_names`: of a circular one centred on the
+  source in the order −1, +1, −2, … steps.
+- **A sketch's `conic`** (`a`, `b`, `apex`: points, `rho`: a number) follows its points. `rho` takes no
+  parameter: a string is refused, `rho_expr`, `param` and `rho_param` are taken and ignored (0.74.0).
 
 ### Bodies
 

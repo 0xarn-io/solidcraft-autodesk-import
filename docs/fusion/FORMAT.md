@@ -2110,8 +2110,10 @@ to its parameter item (**null = a user parameter**, 4272); s16 **the expression*
   - **Conics** (`111A78C2`, class version 1, 24 in those files): a spline of degree 2 with
     weights. Behind the attributes: f64 rho; a reference to its parameter item `D91D429C`, or a
     null one (absent in streams 4 and in some of 5); `01 00`, u32 2, f64 1e-9 and the three
-    lists as a spline's (knots, weights, control points); two f64 (the parameter range), three
-    references to its points `C2CEDAE7`. Knots (0, 0, 0, k, k, k) and weights
+    lists as a spline's (knots, weights, control points); f64 1.1e-13, `01 01`, two f64 (the
+    parameter range), three references to its points `C2CEDAE7`: the corner, the end, a byte, the
+    start, a byte; the head of its second part with its own id (19 bytes), then the bytes of
+    "What holds a point or a curve besides", 0 for a free one (`conic.f3d` 272). Knots (0, 0, 0, k, k, k) and weights
     (1, rho / (1 - rho), 1): rho 0.75 gives 3, 0.5 gives 1. Two of
     `...2006-3309-2 v9.f3d` (1538, 1591) have 4 control points. Smallest sample: object
     1653 of `Geneva Wheel Mechanism v1.f3d`, named by the profile of Cam.
@@ -2221,7 +2223,10 @@ to its parameter item (**null = a user parameter**, 4272); s16 **the expression*
   held by four coincidences of their ends with it; horizontal and vertical name an axis line.
 - **Curves with a shape of Fusion's own.** A spline through points `D82E012F` is stored as
   Fusion's own curve of degree 5 (20 control points for 4 points): SolidCraft's through the same
-  points is another one (an area with it 8620.51 for 8648.87). A conic's rho is a parameter
+  points is another one (an area with it 8620.51 for 8648.87). Its knots are even, five in each
+  span between two points, and its control points no linear function of those points: with x =
+  0, 20, 40, 60 mm at even parameters theirs begin 0, 0.741, 2.227 for 0, 0.8, 2.4 of an even
+  run (`fitspline.f3d`). Open: what Fusion minimises. A conic's rho is a parameter
   without a unit.
 - **What holds a point or a curve besides.** The 8 bytes of a point `C2CEDAE7` (class version
   11): all 0 for a free one; byte 3 is 1 when the user fixed it, byte 6 when it is projected

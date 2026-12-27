@@ -765,6 +765,21 @@ fn curve_hold(design: &Design, curve: &Curve) -> Option<Hold> {
             design.reference(&mut c)?;
             design.reference(&mut c)?;
         }
+        (CONIC, _) if conic_rho(curve).is_some() && design.class_version(id) == 1 => {
+            spline(design, id, &mut c)?;
+            // a tolerance, two bytes, where it starts and ends, its corner and its ends with a
+            // byte behind each, then the head of its second part
+            c.take(26)?;
+            design.reference(&mut c)?;
+            for _ in 0..2 {
+                design.reference(&mut c)?;
+                c.take(1)?;
+            }
+            let head = c.take(19)?;
+            if head[7..15] != id.to_le_bytes() {
+                return None;
+            }
+        }
         _ => return None,
     }
     Some(match c.take(7)? {
@@ -2227,6 +2242,7 @@ mod tests {
             ("rectsym", "horizontal, vertical, horizontal, vertical, pattern_point, pattern_radius, pattern_point, pattern_radius, pattern_spacing = d8, distance_x = d1, distance_y = d2, diameter = d3, distance_x = d4, distance_y = d5"),
             ("circpart", "horizontal_points, pattern_point, pattern_radius, pattern_point, pattern_radius, pattern_point, pattern_radius, diameter = d1, diameter = d2, distance_x = d3"),
             ("patshape", "horizontal, vertical, horizontal, vertical, horizontal, vertical, pattern_point x15, pattern_spacing = d9, pattern_spacing = d10, distance_x = d1, distance_y = d2, distance_x = d3, distance_y = d4, distance_x = d5, distance_y = d6"),
+            ("conic", "horizontal, vertical x2, distance_x = d1, distance_y = d2, distance_y = d3"),
             ("cvspline", "horizontal, vertical x2, distance_x = d1, distance_y = d2, distance_y = d3, distance_x = d4, distance_y = d5, distance_x = d6, distance_y = d7"),
             ("untied", "horizontal, vertical, horizontal, vertical, horizontal, vertical, horizontal, distance_x = d1, distance_y = d2, diameter = d3, distance_x = d4, distance_y = d5, distance_x = d6, distance_x = d7, distance_y = d8, distance_x = d9, distance_y = d10"),
         ] {
@@ -2439,7 +2455,7 @@ mod tests {
     }
 
     fn drawn(piece: Piece) -> Curve {
-        Curve { object: 0, primary: None, secondary: None, piece, ellipse: None, elliptic: false, height: 0.0, construction: false }
+        Curve { object: 0, primary: None, secondary: None, piece, ellipse: None, elliptic: false, conic: false, height: 0.0, construction: false }
     }
 
     #[test]

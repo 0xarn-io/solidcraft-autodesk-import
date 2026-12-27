@@ -1443,7 +1443,10 @@ component stays its solids):
   (`within_arc`): the regions along the two leak. Sample: `pcb_din_clip_x3.f3d` Sketch6 (6e-4 mm;
   Extrude6 4966.16 mm³ with both for the file's 4412.20).
   A spline is written as stored: `spline` with `control`, its degree, knots and control
-  points; a conic as the same with its weights (loss `sketch-conics`, degraded). Curves at
+  points; a conic as SolidCraft's own `conic` (`a`, `b`, `apex`, `rho`), the same curve, whose ends
+  and corner follow the sketch and whose rho stays the file's number, as SolidCraft takes no
+  parameter for it (loss `conic-rho-fixed`, degraded); one of more than 3 control points as a
+  spline with its weights (loss `sketch-conics`, degraded). Curves at
   another height than the sketch's plane stand in a sketch of their own, on the plane moved
   by the height along its normal, one for each height (loss `sketch-heights`, degraded): an
   extrude takes the one that holds its profile's curves and so starts there; a revolve takes
@@ -2850,7 +2853,7 @@ concentric circles, whatever holds between things that are all fixed.
 **What is not read holds what it names.** The curves and points a relation not read hangs on
 are fixed, the rest of the sketch follows (loss `sketch-partly-fixed`, which names the kinds):
 
-- a spline through its points, a conic: SolidCraft's are other curves (FORMAT.md);
+- a spline through its points: SolidCraft's is another curve (FORMAT.md);
 - an edge taken from a body, a curve taken from another sketch, when it cannot be linked
   ("Projected curves" below).
 
@@ -2867,6 +2870,7 @@ A sketch of another stream, or one this cannot read at all, stays fixed whole (`
 | pattern | an entry of `patterns` with count, spacing or `count_extent`, angle and their expressions; `pattern_point`, `pattern_radius`, `pattern_spacing` |
 | control-point spline | `spline` with free control points |
 | ellipse | `ellipse` with its axis lines |
+| conic | `conic` with free ends and corner |
 | horizontal, vertical, aligned distance | `distance_x`, `distance_y`, `distance` |
 | distance to a line, or of two parallel lines | `point_line_distance`, from the start of the first line |
 | linear diameter | `linear_diameter` |
@@ -3001,11 +3005,10 @@ Fusion's boxes; three are of a point of three planes, one takes away the edge it
 What is not named so stays where the file has it: loss `planes-fixed`, as for a plane.
 
 Measured on 157 plain designs with faces, planes, axes, holes and moves, those of the sketches among them, command
-line and plugin alike: 1082 of 1172 changes of one parameter give Fusion's volume and centre, 21 more its volume. The others are
+line and plugin alike: 1117 of 1172 changes of one parameter give Fusion's volume and centre, 7 more its volume. The others are
 splines and other curves held as they are, sketches with open degrees of freedom, a Move of a body onto a point of its own,
-patterned copies that stand apart from their body (pieces of one body in SolidCraft, bodies in Fusion: such a design
-opens as its exact solids), a revolve about an axis that leaves its sketch's plane (SolidCraft
-refuses it). A pattern's direction stays a vector: SolidCraft takes no edge for it. A component without bodies takes the
+a conic's rho, a revolve about an axis that leaves its sketch's plane (SolidCraft
+refuses it; Fusion turns the profile as it lies about the true axis). A pattern's direction stays a vector: SolidCraft takes no edge for it. A component without bodies takes the
 same way (`decide`): its sketches follow their dimensions, and the solved points are the file's in all 38 sketches tried.
 
 **The check decides** (`selfcheck::decide`): the history with these sketches

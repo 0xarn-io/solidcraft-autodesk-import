@@ -65,6 +65,8 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/features/pathpattern.f3d`, `pathstart.f3d` | a peg repeated along a line and an arc, turned along them; one that starts within its path |
 | `fusion/features/offsetsurface.f3d` | the top of a box offset as a surface, then thickened |
 | `fusion/features/replaceface.f3d` | the top of a box replaced by a construction plane above it |
+| `fusion/features/apart.f3d` | a boss on a plate repeated three times about the plate's edge, the last copy beside the plate |
+| `fusion/dimensions/conic.f3d` | a sketch closed by a conic of rho 0.5 |
 | `fusion/features/web.f3d` | a web of 5 mm depth across an open box |
 | `fusion/features/sweeptaper.f3d` | a rectangle swept along a line with a taper |
 | `fusion/features/sweepgroove.f3d` | a groove cut round a closed path in a plate |

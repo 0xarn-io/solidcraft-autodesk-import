@@ -2395,6 +2395,7 @@ fn history_title(code: &str) -> (&'static str, &'static str, &'static str) {
         "sketch-curves-off-plane" => ("Sketch curves off the sketch's plane left out", "curve", "dropped"),
         "loft-rails-drawn" => ("Rails of lofts drawn in sketches of their own", "rail", "degraded"),
         "sketch-heights" => ("Sketch curves above or below the plane in a sketch of their own", "curve", "degraded"),
+        "conic-rho-fixed" => ("Conic with a fixed rho", "curve", "degraded"),
         "sketch-conics" => ("Conic drawn as a spline", "curve", "degraded"),
         "sketch-ellipse-pieces" => ("Piece of an ellipse drawn as a spline", "curve", "degraded"),
         "component-copies" => ("Pattern or mirror of components not imported", "feature", "degraded"),
