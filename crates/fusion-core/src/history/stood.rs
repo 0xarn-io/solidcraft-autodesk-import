@@ -24,7 +24,7 @@ pub struct Stored {
     pub text: Rc<str>,
     /// Of a surface body its open shells and faces.
     pub surfaces: [usize; 2],
-    /// Of a surface body points on its edges, mm, and the surface of each of its faces.
+    /// Points on its edges, mm, and of a surface body the surface of each of its faces.
     pub around: Vec<[f64; 3]>,
     pub on: Vec<Surface>,
 }
@@ -53,6 +53,60 @@ pub struct Standing<'a> {
     /// Which way gives the second body from the first.
     pub way: RefCell<&'a mut dyn FnMut(&Stored, &Stored) -> Way>,
     pub trails: OnceCell<Vec<Trail>>,
+}
+
+/// Where a copy stands: a turn or a reflection, and what is added to it (mm).
+pub(super) type Carried = ([[f64; 3]; 3], [f64; 3]);
+
+/// The copies of a joined feature, some of which miss its body.
+pub(super) struct Apart {
+    /// The record of the body the feature joined.
+    pub target: u64,
+    /// The record of the body each copy is; none: it joined the target.
+    pub bodies: Vec<Option<u64>>,
+}
+
+/// The turn by `angle` (rad) about the line through `at` along the unit vector `axis`.
+pub(super) fn turn_about(at: [f64; 3], axis: [f64; 3], angle: f64) -> Carried {
+    let (s, c) = angle.sin_cos();
+    let [x, y, z] = axis;
+    let skew = [[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]];
+    let turn = [0, 1, 2].map(|i| [0, 1, 2].map(|j| if i == j { c } else { 0.0 } + (1.0 - c) * axis[i] * axis[j] + s * skew[i][j]));
+    (turn, held_still(&turn, at))
+}
+
+/// The reflection in the plane through `at` with the unit normal `normal`.
+pub(super) fn mirrored_in(at: [f64; 3], normal: [f64; 3]) -> Carried {
+    let turn = [0, 1, 2].map(|i| [0, 1, 2].map(|j| if i == j { 1.0 } else { 0.0 } - 2.0 * normal[i] * normal[j]));
+    (turn, held_still(&turn, at))
+}
+
+/// What is added behind `turn` so that `at` stays where it is.
+fn held_still(turn: &[[f64; 3]; 3], at: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|i| at[i] - dot(turn[i], at))
+}
+
+fn middle(points: &[[f64; 3]]) -> Option<[f64; 3]> {
+    (!points.is_empty()).then(|| [0, 1, 2].map(|k| points.iter().map(|p| p[k]).sum::<f64>() / points.len() as f64))
+}
+
+fn apart_by(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let d = [0, 1, 2].map(|k| a[k] - b[k]);
+    dot(d, d).sqrt()
+}
+
+/// Which of the places the middle `from` is carried to each of `made` stands at, no two at one.
+fn seats_of(from: [f64; 3], copies: &[Carried], made: &[[f64; 3]]) -> Option<Vec<usize>> {
+    let at: Vec<[f64; 3]> = copies.iter().map(|(turn, by)| [0, 1, 2].map(|i| dot(turn[i], from) + by[i])).collect();
+    let mut out = Vec::new();
+    for body in made {
+        let (nearest, _) = at.iter().enumerate().map(|(k, p)| (k, apart_by(*p, *body))).min_by(|a, b| a.1.total_cmp(&b.1))?;
+        if out.contains(&nearest) {
+            return None;
+        }
+        out.push(nearest);
+    }
+    Some(out)
 }
 
 /// What a feature did: the bodies before it and after it, and the steps' records of them.
@@ -118,6 +172,38 @@ impl Standing<'_> {
         let off = |p: &[f64; 3]| tool.on.iter().map(|s| s.distance(*p)).try_fold(f64::MAX, |least, d| Some(least.min(d?)));
         let far = left.around.iter().filter_map(|p| Some((off(p)?, *p))).max_by(|a, b| a.0.total_cmp(&b.0));
         far.filter(|(d, _)| left.surfaces[0] == 1 && !tool.on.is_empty() && *d > 0.01).map(|(_, p)| p)
+    }
+
+    /// Which of the `copies` of the one joined feature `source` of `list` are the bodies `made` of
+    /// the pattern or Mirror `f`, by where the middles of their edges are: Fusion makes a body of
+    /// each copy that misses the body joined. `now` are the records of the bodies there are.
+    pub(super) fn apart(&self, design: &Design, list: &[u64], [source, f]: [u64; 2], made: &[u64], now: &[u64], copies: &[Carried]) -> Option<Apart> {
+        let grew = self.result(design, list, source).ok()??;
+        let mut changed = grew.after.iter().filter_map(|is| Some((grew.before.iter().find(|was| was.record == is.record)?, is))).filter(|(was, is)| was.text != is.text);
+        let (was, is) = changed.next()?;
+        if changed.next().is_some() {
+            return None;
+        }
+        let new: Vec<[f64; 3]> = is.around.iter().filter(|p| !was.around.iter().any(|q| apart_by(**p, *q) < 1e-6)).copied().collect();
+        let target = match now {
+            [one] => *one,
+            _ => self.trails()[grew.trail].record(design, is, now)?,
+        };
+        let done = self.result(design, list, f).ok()??;
+        let bodies: Vec<&Stored> = done.after.iter().filter(|a| !done.before.iter().any(|b| b.record == a.record)).collect();
+        if bodies.len() != made.len() || bodies.iter().any(|b| b.surfaces != [0; 2]) {
+            return None;
+        }
+        let middles = bodies.iter().map(|b| middle(&b.around)).collect::<Option<Vec<_>>>()?;
+        let mut out = vec![None; copies.len()];
+        for (body, seat) in bodies.iter().zip(seats_of(middle(&new)?, copies, &middles)?) {
+            let record = match made {
+                [one] => *one,
+                _ => self.trails()[done.trail].record(design, body, made)?,
+            };
+            out[seat] = Some(record);
+        }
+        Some(Apart { target, bodies: out })
     }
 
     /// The bodies before and after the feature `f` of `list`; none: no step is of it.
@@ -238,6 +324,23 @@ mod tests {
         let h = read_of("extend", &[(279, false)], &mut |_, _| panic!("not asked"));
         assert_eq!(kinds(&h), ["sketch", "surface_extrude", "remove", "import"]);
         assert_eq!(h.surfaces(), [1, 1]);
+    }
+
+    #[test]
+    fn a_copy_that_misses_the_body_is_a_body_of_its_own() {
+        let written = read_of("apart", &[], &mut |_, _| panic!("not asked")).written(1, 1);
+        let written: Vec<Value> = written.into_iter().filter(|f| f["type"] != "sketch").collect();
+        let kinds: Vec<_> = written.iter().skip(1).map(|f| f["type"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["extrude", "construction_axis", "extrude", "pattern", "combine", "remove"]);
+        let [boss, _, piece, pattern, joined, removed] = &written[1..] else { panic!() };
+        // the piece is the boss again, by the same sketch and the same values
+        assert_eq!((&piece["sketch"], &piece["extent"], &piece["operation"]), (&boss["sketch"], &boss["extent"], &json!("new_body")));
+        assert_eq!(pattern["bodies"], piece["body_names"]);
+        assert_eq!((&pattern["pattern"]["count"], &pattern["pattern"]["angle"]), (&json!("d10"), &json!("d11")));
+        // the first copy touches the plate, the second does not
+        let copies = pattern["body_names"].as_array().unwrap();
+        assert_eq!((copies.len(), &joined["tools"]), (2, &json!([copies[0]])));
+        assert_eq!((&joined["target"], &removed["bodies"]), (&written[0]["body_names"][0], &piece["body_names"]));
     }
 
     /// Which piece of a surface a Trim leaves only the stored step tells.

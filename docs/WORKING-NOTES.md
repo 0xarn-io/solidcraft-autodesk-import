@@ -51,8 +51,7 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
 - **The free edges of a surface body** are named by number (`F5:side:c1~2`), counted by where they lie, so a change of size can swap
   two of them: an Extend then grows the other edge, a Patch fails. The same with a design made by hand (0.74.0).
 - `emboss` wants `face_names` and projects its profile along the sketch's normal. `split_body` refuses a plane with the whole
-  body on one side. A pattern takes `count2` 1 and `spacing2` 0. Copies of a joined feature that miss the body are
-  loose pieces of the one body, not bodies (0.74.0).
+  body on one side. A pattern takes `count2` 1 and `spacing2` 0.
 - `sketch.solve` after `sketch.edit {sketch}` gives a sketch's open degrees of freedom (`dof`).
 - `sketch.project {axis}` gives a stub from −100 to 100 mm; it does not close a profile region.
 - A second projection of the same edge in one sketch is refused; make it once and reuse the id.

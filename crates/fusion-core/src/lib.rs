@@ -396,10 +396,8 @@ pub(crate) fn bodies_at(data: &[u8], blob: usize, steps: &[usize]) -> Result<Vec
             false => (autodesk_core::step::write(&solid, "Body"), [0; 2]),
         };
         // of a surface body what tells a cut one's pieces apart
-        let (around, on) = match open {
-            true => (solid.inner.concat(), solid.faces.iter().map(|f| solid.surfaces[f.surface].clone()).collect()),
-            false => Default::default(),
-        };
+        let around = solid.inner.concat();
+        let on = if open { solid.faces.iter().map(|f| solid.surfaces[f.surface].clone()).collect() } else { Vec::new() };
         Ok(history::stood::Stored { record, key, text: text.into(), surfaces, around, on })
     };
     steps.into_iter().map(|s| s.into_iter().map(one).collect()).collect()

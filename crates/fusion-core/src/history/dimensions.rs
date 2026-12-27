@@ -849,7 +849,7 @@ impl<'a> Drawing<'a> {
     /// The places of the tables where a curve names a point.
     fn slots(&self, curve: usize) -> Vec<Slot> {
         let one = &self.sketch["curves"][curve];
-        let keys = ["c", "m", "a", "b"].into_iter().filter(|k| one[*k].is_u64()).map(Slot::Key);
+        let keys = ["c", "m", "a", "b", "apex"].into_iter().filter(|k| one[*k].is_u64()).map(Slot::Key);
         keys.chain((0..one["pts"].as_array().map_or(0, Vec::len)).map(Slot::Of)).collect()
     }
 

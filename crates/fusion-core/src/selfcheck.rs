@@ -1446,7 +1446,15 @@ fn stood(candidate: &import::Candidate, kept: &Decided, host: &mut Option<&mut d
             if stands.len() == had {
                 if h.course.is_empty() && had == 0 {
                     // where each step of the file stands is read with it
-                    last = again.read(&stands, &mut |_, _| Way::default()).ok();
+                    let read = again.read(&stands, &mut |_, _| Way::default()).ok();
+                    // the steps may tell more than how to go on: which copies of a pattern are bodies
+                    if let Some(h) = read.as_ref().filter(|h| last.as_ref().is_none_or(|l| l.features != h.features)) {
+                        let out = decide_without_names(import::Candidate { history: Ok(h.clone()), ..candidate.clone() }, &mut Some(&mut **host), false);
+                        if out.about["outcome"] == "history" {
+                            return Ok(Some((h.clone(), out)));
+                        }
+                    }
+                    last = read;
                 }
                 let f = last.as_ref().and_then(|h| departs(h, again, *host)).ok_or_else(|| format!("{message} (which feature departs from the file is not told)"))?;
                 match stands.get_mut(&f) {
@@ -2345,6 +2353,7 @@ fn history_title(code: &str) -> (&'static str, &'static str, &'static str) {
         "chamfer-either-face" => ("Chamfer the same on either face", "feature", "degraded"),
         "chamfer-face-assumed" => ("Chamfer whose first face is not shown", "feature", "degraded"),
         "faces-cut-again" => ("Pattern or mirror of faces repeats a cut of the same hole", "pattern", "degraded"),
+        "copies-apart" => ("Copies that miss the body are bodies of their own", "pattern", "degraded"),
         "faces-repeated" => ("Pattern or mirror of faces repeats the features that made them", "pattern", "degraded"),
         "blend-by-edge" => ("Fillet or chamfer as one feature for each edge", "feature", "degraded"),
         "tangent-chain-default" => ("Tangent chain by default", "feature", "degraded"),

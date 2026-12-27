@@ -2118,6 +2118,15 @@ component stays its solids):
   one body` (SolidCraft makes one body of each cell), `centre not read`, `body not found`, a plane's reasons.
 - **ReplaceFace** → `replace_face`: each face by name and the target plane, followed where it is a
   construction plane. Refused (`replace-face`) onto anything but a plane, which SolidCraft does not take.
+- **Copies that miss the body** (`Standing::apart`): a joined Extrude, Revolve, Sweep, Pipe, Loft or
+  primitive repeated by a CircularPattern, RectangularPattern or Mirror makes a body of each copy that touches
+  nothing. SolidCraft keeps such a copy as a loose piece of the one body, so the pattern is written as four
+  features in one group: `NAME (piece)`, the feature again as a `new_body`; `NAME`, the pattern of that body;
+  `NAME (joined)`, a `combine` of the copies that touched with the body; `NAME (piece removed)`. The piece takes the
+  values of the feature, so it follows them. Which copies are bodies is read from the solids before and after the
+  pattern, by the middles of their edges; it does not change with the sizes (loss `copies-apart`, degraded). Not
+  for more than 200 copies, or a feature that changed more than one body. Seen on circular patterns; no sample has a
+  rectangular one or a Mirror.
 - **CircularPattern** of whole bodies or of features over any angle → `pattern` (FORMAT.md
   "CircularPattern"), in its place, as SolidCraft saves `solid.pattern.circular`: `bodies` the
   names of the bodies its selections name (as for a rectangular pattern) and `body_names`, body

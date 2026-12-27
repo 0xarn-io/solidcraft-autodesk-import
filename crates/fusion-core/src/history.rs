@@ -1165,6 +1165,25 @@ impl Feature {
         }
     }
 
+    /// The body it joins to another, as a feature `name` that makes the body `body` of it alone.
+    fn alone(&self, name: String, body: String) -> Option<Feature> {
+        let mut out = self.clone();
+        let (Feature::Extrude { name: own, operation, bodies, .. }
+        | Feature::Revolve { name: own, operation, bodies, .. }
+        | Feature::Sweep { name: own, operation, bodies, .. }
+        | Feature::Pipe { name: own, operation, bodies, .. }
+        | Feature::Loft { name: own, operation, bodies, .. }
+        | Feature::Primitive { name: own, operation, bodies, .. }) = &mut out
+        else {
+            return None;
+        };
+        if *operation != "join" {
+            return None;
+        }
+        (*own, *operation, *bodies) = (name, "new_body", vec![body]);
+        Some(out)
+    }
+
     /// Every name of a body it holds: those it gives and those it acts on.
     fn body_names(&mut self) -> Vec<&mut String> {
         match self {
@@ -1490,6 +1509,9 @@ pub enum AnotherWay {
 /// The most edges of a fillet or chamfer that is asked for as one feature for each: every one
 /// costs SolidCraft a feature, and a sample has a fillet of 132.
 const EACH_EDGES: usize = 8;
+
+/// The most copies of a pattern that are looked at for those that miss the body.
+const MOST_APART: usize = 200;
 
 /// The most orders of the pieces of its Splits a history is asked in: each is an opening of it.
 const PIECE_ORDERS: usize = 8;
@@ -14758,6 +14780,53 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         }};
     }
     // what the feature written last hangs on
+    // the joined features written again as bodies of their own, for the copies that miss the body,
+    // with the features they are, and the patterns and Mirrors that needed it
+    let mut again: Vec<(usize, usize)> = Vec::new();
+    let mut split_up: Vec<u64> = Vec::new();
+    // where copies of the one joined feature `$held` miss its body: its piece alone, the names of
+    // the copies, those that join and the body they join
+    macro_rules! apart {
+        ($f:expr, $place:expr, $label:expr, $held:expr, $features:expr, $made:expr, $copies:expr) => {
+            'apart: {
+                let (Some(stand), [source], [at], false) = (shared.stand, &$held[..], &$features[..], $made.is_empty()) else { break 'apart None };
+                let label: String = $label;
+                if out.features[*at].alone(String::new(), String::new()).is_none() {
+                    break 'apart None;
+                }
+                let there = |r: &u64| !gone.contains(r) && !taken.iter().any(|t: &Taken| t.used.contains(r));
+                let now: Vec<u64> = list[..$place].iter().filter_map(|m| records.get(m)).flatten().copied().filter(there).collect();
+                let Some(apart) = stand.apart(design, list, [*source, $f], &$made, &now, &$copies) else { break 'apart None };
+                let piece = unique(format!("{label} (piece)"));
+                let names: Vec<String> = apart.bodies.iter().enumerate().map(|(k, b)| b.map_or_else(|| format!("{label} (joined {})", k + 1), |r| format!("Body {r}"))).collect();
+                let tools: Vec<String> = names.iter().zip(&apart.bodies).filter(|(_, b)| b.is_none()).map(|(n, _)| n.clone()).collect();
+                let mut target = String::new();
+                if !tools.is_empty() {
+                    let known = Known { before: &list[..$place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
+                    let named = known.named(design, &[apart.target], &mut out.features).ok().and_then(|mut n| n.pop());
+                    let Some(named) = named else { break 'apart None };
+                    target = named;
+                }
+                let Some(alone) = out.features[*at].alone(piece.clone(), piece.clone()) else { break 'apart None };
+                again.push((out.features.len(), *at));
+                out.features.push(alone);
+                split_up.push($f);
+                patterned.extend($made.iter().copied());
+                Some((piece, names, tools, target, label))
+            }
+        };
+    }
+    // the copies of such a piece that join, behind the pattern, and the piece taken away
+    macro_rules! gathered {
+        ($apart:expr) => {
+            if let Some((piece, _, tools, target, label)) = $apart {
+                if !tools.is_empty() {
+                    out.features.push(Feature::Combine { name: unique(format!("{label} (joined)")), operation: "join", target, tools, keep: false });
+                }
+                out.features.push(Feature::Remove { name: unique(format!("{label} (piece removed)")), body: piece });
+            }
+        };
+    }
     macro_rules! hangs {
         ($on:expr) => {
             if let (Some(on), Some(name)) = ($on, out.features.last().and_then(Feature::hanging)) {
@@ -15298,8 +15367,18 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     made.push(format!("Body {}", m.made[0]));
                     mirrored.insert(m.made[0]);
                 }
-                out.features.push(Feature::Mirror { name: unique(named(d, "Mirror", place)), features, bodies: Vec::new(), made, plane, origin });
+                let mut bodies = Vec::new();
+                let normal = cross(plane[1], plane[2]);
+                let apart = match made.is_empty() {
+                    true => apart!(f, place, named(d, "Mirror", place), held, features, m.made, [stood::mirrored_in(plane[0], normal)]),
+                    false => None,
+                };
+                if let Some((piece, names, ..)) = &apart {
+                    (features, bodies, made) = (Vec::new(), vec![piece.clone()], names.clone());
+                }
+                out.features.push(Feature::Mirror { name: unique(named(d, "Mirror", place)), features, bodies, made, plane, origin });
                 hangs!(on);
+                gathered!(apart);
                 continue;
             }
             let whole = m.kind == 2 && classes.iter().all(|c| *c == BODY_SELECTION);
@@ -15363,6 +15442,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             let whole = p.kind == 2 && classes.iter().all(|c| *c == BODY_SELECTION);
             let mut features = Vec::new();
             let mut held = Vec::new();
+            let mut sources = Vec::new();
             // whether each copy of the features is one new body more
             let mut one_each = false;
             let of_faces = p.kind == 0 && classes.iter().all(|c| matches!(*c, FACES_PROFILE | PLANE_SELECTION));
@@ -15385,6 +15465,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 features = repeated.places(design, &repeats, &out.features).map_err(|(what, why)| refusal("pattern-feature", what, me(&why)))?;
                 one_each = !p.made.is_empty() && repeated.one_body_each(&repeats, &p.made, p.made.len(), &makers, &records);
                 features.extend(cut_bores(&cuts, f, &named(d, "R-Pattern", place), &mut unique, &mut out.features));
+                sources = repeats;
             } else if let Some(bodies) = p.objects.and_then(|o| held_bodies(design, o)).filter(|h| whole && !h.is_empty()) {
                 held = bodies;
             } else {
@@ -15516,20 +15597,35 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             let rooted = |object: u64| matches!(design.refs_of(object, PLANE_SELECTION)[..], [s] if axes::world(design, s).is_some());
             patterns += usize::from(![Some(p.directions.0), p.directions.1].into_iter().flatten().all(rooted));
             let mut later = Vec::new();
-            if features.iter().any(|at| resized.iter().any(|r| r.0 == *at)) {
-                let step = |k: usize, i: u32| {
-                    along.get(k).map_or([0.0; 3], |(a, _, distance, turned)| {
-                        let way = distance.value * MM * if *turned { -1.0 } else { 1.0 };
-                        let way = if a.extent { way / f64::from(counts[k].max(2) - 1) } else { way };
-                        let place = if a.symmetric { both_sides(i) } else { i64::from(i) };
-                        a.direction.map(|c| c * way * place as f64)
-                    })
-                };
-                let steps: Vec<([u32; 2], [f64; 3])> = (0..counts[0])
+            let step = |k: usize, i: u32| {
+                along.get(k).map_or([0.0; 3], |(a, _, distance, turned)| {
+                    let way = distance.value * MM * if *turned { -1.0 } else { 1.0 };
+                    let way = if a.extent { way / f64::from(counts[k].max(2) - 1) } else { way };
+                    let place = if a.symmetric { both_sides(i) } else { i64::from(i) };
+                    a.direction.map(|c| c * way * place as f64)
+                })
+            };
+            let steps = || -> Vec<([u32; 2], [f64; 3])> {
+                (0..counts[0])
                     .flat_map(|i| (0..counts[1]).map(move |j| [i, j]))
                     .filter(|at| *at != [0, 0] && !skip.contains(at))
                     .map(|at| (at, [0, 1, 2].map(|k| step(0, at[0])[k] + step(1, at[1])[k])))
-                    .collect();
+                    .collect()
+            };
+            let mut apart = None;
+            if made.is_empty() && !p.made.is_empty() && copies <= MOST_APART {
+                let steps = steps();
+                let whole = stood::turn_about([0.0; 3], [0.0, 0.0, 1.0], 0.0).0;
+                let moves: Vec<stood::Carried> = steps.iter().map(|(_, by)| (whole, *by)).collect();
+                apart = apart!(f, place, named(d, "R-Pattern", place), sources, features, p.made, moves);
+                if let Some((piece, names, ..)) = &apart {
+                    (features, bodies) = (Vec::new(), vec![piece.clone()]);
+                    let all = (0..counts[0]).flat_map(|i| (0..counts[1]).map(move |j| [i, j])).skip(1);
+                    made = all.map(|at| steps.iter().position(|s| s.0 == at).map_or(String::new(), |k| names[k].clone())).collect();
+                }
+            }
+            if features.iter().any(|at| resized.iter().any(|r| r.0 == *at)) {
+                let steps = steps();
                 let faces: Vec<&StoredFace> = shared.stored.get_or_init(|| (shared.faces)()).iter().collect();
                 (features, later) = split_sizes(features, &out.features, &resized, &faces, &steps);
             }
@@ -15554,6 +15650,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 skip.sort_unstable();
                 write(format!("{name} (size)"), features, Vec::new(), Vec::new(), skip);
             }
+            gathered!(apart);
             continue;
         }
         if design.group(f) == CIRCULAR {
@@ -15584,6 +15681,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             let classes: BTreeSet<&str> = p.objects.and_then(|o| listed(design, o)).unwrap_or_default().iter().map(|s| design.group(*s)).collect();
             let mut features = Vec::new();
             let mut bodies = Vec::new();
+            let mut sources = Vec::new();
             // whether each copy of the features is one new body more
             let mut one_each = false;
             match p.kind {
@@ -15609,6 +15707,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     features = repeated.places(design, &held, &out.features).map_err(|(what, why)| refusal("circular-feature", what, me(&why)))?;
                     one_each = repeated.one_body_each(&held, &p.made, copies, &makers, &records);
                     features.extend(cut_bores(&cuts, f, &named(d, "C-Pattern", place), &mut unique, &mut out.features));
+                    sources = held;
                 }
                 2 if classes.iter().all(|c| *c == BODY_SELECTION) => {
                     let Some(held) = p.objects.and_then(|o| held_bodies(design, o)).filter(|h| !h.is_empty()) else {
@@ -15639,6 +15738,21 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 }
                 patterned.extend(p.made.iter().copied());
             }
+            let mut apart = None;
+            if made.is_empty() && !p.made.is_empty() && copies <= MOST_APART {
+                let turn = angle.value;
+                let full = (turn.abs() - std::f64::consts::TAU).abs() < 1e-9;
+                let step = turn / f64::from(if full { n } else { n - 1 });
+                // the copies on both sides start against the angle
+                let nth = |key: u32| if p.symmetric { -both_sides(key - 1) } else { i64::from(key - 1) };
+                let keys: Vec<u32> = (2..=n).filter(|key| !skip.contains(key)).collect();
+                let moves: Vec<stood::Carried> = keys.iter().map(|key| stood::turn_about(origin.map(|x| x * MM), direction, step * nth(*key) as f64)).collect();
+                apart = apart!(f, place, named(d, "C-Pattern", place), sources, features, p.made, moves);
+                if let Some((piece, names, ..)) = &apart {
+                    (features, bodies) = (Vec::new(), vec![piece.clone()]);
+                    made = (2..=n).map(|key| keys.iter().position(|k| *k == key).map_or(String::new(), |k| names[k].clone())).collect();
+                }
+            }
             circular_values.push((out.features.len(), count, angle));
             let name = unique(named(d, "C-Pattern", place));
             let seat = design.refs(p.axis).into_iter().find(|r| [FACES_PROFILE, PLANE_SELECTION].contains(&design.group(*r)));
@@ -15659,6 +15773,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 skip,
                 centred: p.symmetric,
             });
+            gathered!(apart);
             continue;
         }
         if [SKETCH_FEATURE, SKETCH].contains(&design.group(f)) {
@@ -19133,7 +19248,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     }
     out.groups = folders::read(design, &made);
     out.course = shared.stand.map(|s| s.course(design, list)).unwrap_or_default();
-    for f in out.stood.keys() {
+    for f in out.stood.keys().chain(&split_up) {
         if let Some(features) = made.get(f).filter(|m| m.len() > 1) {
             let name = named(design.bytes(*f), "Feature", 0);
             out.groups.push(folders::Grouped { object: *f, name, features: features.clone() });
@@ -19448,6 +19563,21 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             split_sides += 1;
         }
     }
+    // the pieces alone have the values of the features they are, and what those start from and reach
+    let apart = split_up.len();
+    for (k, source) in again {
+        let (name, bodies) = (out.features[k].name().to_string(), out.features[k].body_names().first().map(|b| b.to_string()));
+        let of = out.features[source].name().to_string();
+        if let Some(piece) = bodies.and_then(|b| out.features[source].alone(name.clone(), b)) {
+            out.features[k] = piece;
+        }
+        if let Some(reach) = out.reaches.get(&of).cloned() {
+            out.reaches.insert(name.clone(), reach);
+        }
+        if let Some(rod) = out.rods.get(&of).cloned() {
+            out.rods.insert(name, rod);
+        }
+    }
     let sketches = out.sketches();
     let own = all.iter().filter(|p| p.item.is_some_and(|i| shared.item_components.get(&i) == Some(&component))).count();
     let unread_parameters = if rest.is_some() { shared.unread_parameters } else { 0 };
@@ -19494,6 +19624,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     lose("sheet-k-factor", without_k, "the sheet metal rule a flange follows has no K factor in the file: SolidCraft's own, 0.44, stands for it, which counts for the flat pattern only");
     lose("split-fixed", splits, "a Split or a SplitFace by planes, faces or straight sketch lines cuts along planes as the file has them: it no longer follows the plane, the face or the line");
     lose("split-sides-assumed", split_sides, "which piece of a Split keeps the body's name, or the order of its new pieces, follows the rule seen in other files: nothing in this one shows it");
+    lose("copies-apart", apart, "a pattern or a Mirror of a joined feature some of whose copies miss the body repeats the feature's piece as a body of its own, and the copies that touched the body in the file are joined to it: which ones those are does not change with the sizes");
     lose("faces-repeated", faces_repeated, "a pattern or a Mirror of faces repeats the features that made the faces: it no longer names the faces themselves");
     lose("faces-cut-again", holes_cut, "a pattern or a Mirror repeats the faces of a hole that no feature made, as in an imported body: a cut of the hole's shape is added at it, which removes nothing there, and that cut is repeated");
     lose("pattern-of-one", of_one.len(), &format!("a pattern of one instance makes no copy and is left out ({})", of_one.join(", ")));
