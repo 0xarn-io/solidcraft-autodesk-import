@@ -241,7 +241,7 @@ check of the history.
 `fusion_core::history::views` (FORMAT.md "Light bulbs"), on every route: what Fusion hides is in the
 design and hidden there (`visibility`), counted as `info` (`hidden`).
 
-- Bodies by SolidCraft's name for them, found as for their appearance; one not found is shown
+- Bodies by SolidCraft's name for them in each placement, found as for their appearance; one not found is shown
   and named (`hidden-shown`). SolidCraft has no bulb for a folder: a hidden folder hides what is in it.
 - Placements by their path. Only the opened design's own: what a design in it hides of its placements
   is not looked at.

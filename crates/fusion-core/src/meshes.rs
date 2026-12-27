@@ -50,7 +50,7 @@ pub fn apply(document: &mut Value, nets: Nets) -> Value {
         let called = std::iter::once(mesh.name.clone()).chain((2..).map(|n| format!("{} ({n})", mesh.name))).find(|n| !taken.contains(n));
         mesh.name = called.unwrap_or_default();
         taken.insert(mesh.name.clone());
-        hidden.extend((!mesh.visible).then(|| mesh.name.clone()));
+        hidden.extend((!mesh.visible).then(|| (component, mesh.name.clone())));
         names.push(json!({ "name": mesh.name, "triangles": count }));
         out.push(json!({
             "type": "mesh_import", "id": next, "name": mesh.name, "component": component, "body_names": [mesh.name],
@@ -67,7 +67,9 @@ pub fn apply(document: &mut Value, nets: Nets) -> Value {
             document["next_id"] = json!(next);
         }
     }
-    crate::history::views::add(document, "hidden_bodies", json!(hidden));
+    for (component, name) in hidden {
+        crate::history::views::hide(document, component, &[&name]);
+    }
     json!({ "written": names, "left": left })
 }
 

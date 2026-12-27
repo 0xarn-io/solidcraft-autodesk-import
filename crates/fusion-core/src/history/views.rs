@@ -201,6 +201,32 @@ pub(crate) fn write<'a>(document: &mut Value, each: impl IntoIterator<Item = (&'
     }
 }
 
+/// What SolidCraft puts behind the name of a body of `component` in each placement of it in
+/// `document`: nothing in the first one listed, whose parents are the first ones too, and the way
+/// down in the others.
+fn placements(document: &Value, component: u64) -> Vec<String> {
+    let occurrences: Vec<(u64, u64, &str)> = document["occurrences"].as_array().into_iter().flatten().filter_map(|o| Some((o["component"].as_u64()?, o["parent"].as_u64()?, o["name"].as_str()?))).collect();
+    // each way down from the design, as the places of its occurrences in the list
+    fn ways(all: &[(u64, u64, &str)], component: u64, depth: usize) -> Vec<Vec<usize>> {
+        let mut out = Vec::new();
+        for (k, o) in all.iter().enumerate().filter(|(_, o)| o.0 == component && depth < 64) {
+            let above = if o.1 == 0 { vec![Vec::new()] } else { ways(all, o.1, depth + 1) };
+            out.extend(above.into_iter().map(|w| w.into_iter().chain([k]).collect()));
+        }
+        out
+    }
+    let all = ways(&occurrences, component, 0);
+    let first = all.iter().min_by(|a, b| a.iter().rev().cmp(b.iter().rev())).cloned();
+    all.iter().map(|w| if Some(w) == first.as_ref() { String::new() } else { format!(" ({})", w.iter().map(|k| occurrences[*k].2).collect::<Vec<_>>().join("/")) }).collect()
+}
+
+/// Hides the bodies `named` of `component` in every placement: SolidCraft hides them one by one.
+pub(crate) fn hide(document: &mut Value, component: u64, named: &[&str]) {
+    let all = placements(document, component);
+    let bodies: Vec<String> = named.iter().flat_map(|n| all.iter().map(move |p| format!("{n}{p}"))).collect();
+    add(document, "hidden_bodies", json!(bodies));
+}
+
 /// Adds `list` to the list `key` of what `document` hides or shows.
 pub(crate) fn add(document: &mut Value, key: &str, list: Value) {
     let Value::Array(mut list) = list else { return };
@@ -238,6 +264,11 @@ mod tests {
         let path: Vec<Value> = written.json["visibility"]["hidden_occurrences"][0].as_array().unwrap().iter().skip(1).map(named).collect();
         assert_eq!(path, ["Uno:1", "Dos:1"]);
         assert_eq!(hidden(b"no archive"), Default::default());
+        // a body is hidden by its name in each placement; the plain one is of the first in the list
+        let o = |component: u64, parent: u64, name: &str| json!({"component": component, "parent": parent, "name": name});
+        let mut d = json!({"occurrences": [o(5, 0, "T:1"), o(7, 6, "D:1"), o(6, 5, "U:2"), o(7, 5, "D:9"), o(6, 5, "U:1")]});
+        hide(&mut d, 7, &["B"]);
+        assert_eq!(d["visibility"]["hidden_bodies"], json!(["B", "B (T:1/U:1/D:1)", "B (T:1/D:9)"]));
     }
 
     #[test]

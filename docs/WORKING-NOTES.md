@@ -1862,6 +1862,10 @@ have at most 4 files, 90 % at most 18, a few more than 500 (largest 1485); none 
   positions, triangles}]}` opens with its numbers inline, both flat lists, mm (a list of triples
   is refused); saved, they move into a blob (`mesh_blob`). `inspect.measure` gives an open one
   volume 0 and `closed: false`.
+- **Hidden bodies** (0.73.0) are `visibility.hidden_bodies`, by name and placement: `Body2` hides it in
+  the first placement alone, `Body2 (Top:1/Part:2)` in that one. The plain name is the placement
+  whose occurrence is first in `occurrences`, in the first placement of its parent (an appearance
+  under the plain name is for all). `solidcraft-cli snapshot --labels bodies` shows what is hidden.
 - **Hidden occurrences** (0.54.1) are `visibility.hidden_occurrences`: a list of paths, each
   the occurrence ids from the design down (the top occurrence first); a path hides that
   placement with all below it. `browser.visibility {visible: false, paths: [[ids]]}` makes

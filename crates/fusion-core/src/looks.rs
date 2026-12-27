@@ -667,9 +667,10 @@ pub fn apply(document: &mut Value, wardrobe: &Wardrobe, listed: Option<Vec<Value
     let named = names(wardrobe, &listed);
     let found = |k: usize| named[k].iter().flatten().map(|n| n.0);
     // the bodies that are not shown
-    let unseen: Vec<&str> = hidden.iter().flat_map(|k| found(*k)).collect();
+    for &k in &hidden {
+        crate::history::views::hide(document, wardrobe.bodies[k].component, &found(k).collect::<Vec<_>>());
+    }
     report["hidden_missed"] = json!(hidden.iter().filter(|k| found(**k).next().is_none()).count());
-    crate::history::views::add(document, "hidden_bodies", json!(unseen));
     // the materials
     let mut materials: Vec<(String, Option<f64>, usize)> = Vec::new();
     let mut taken: BTreeMap<String, (Material, bool)> = BTreeMap::new();
