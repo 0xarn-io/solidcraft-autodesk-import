@@ -19,8 +19,10 @@ use crate::history::joints::Joints;
 use crate::history::{History, Refusal};
 use crate::joints::{Assembly, Placed as Joined};
 use crate::structure::{self, Placed, Structure};
+use crate::history::meshes::{self, Meshes};
 use crate::history::pictures::{self, Pictures};
 use crate::looks::{self, Clothes, Dress, Wardrobe};
+use crate::meshes::Nets;
 use crate::pictures::Album;
 use crate::{check, Error};
 
@@ -62,7 +64,6 @@ const REMOVED: &[&str] = &[
 ];
 const DEGRADED: &[&str] = &[
     JOINED,
-    "body-mesh",
     "joints",
     "sheet-metal-rules",
     "occurrence-several-components",
@@ -434,6 +435,8 @@ pub struct Read {
     pub placed: BTreeMap<usize, Vec<(Vec<u64>, looks::Worn)>>,
     /// Per design its canvases and decals.
     pub pictures: BTreeMap<usize, Pictures>,
+    /// Per design its mesh bodies.
+    pub meshes: BTreeMap<usize, Meshes>,
 }
 
 /// A component whose design's history was read or refused, for `selfcheck::history`.
@@ -585,6 +588,7 @@ fn read_designs(
     // what the bodies and placements wear
     let mut clothes: BTreeMap<usize, Clothes> = of_design.keys().map(|&d| (d, looks::of_design(&designs[d].1))).collect();
     out.pictures = of_design.keys().map(|&d| (d, pictures::read(&designs[d].1))).filter(|p| p.1 != Pictures::default()).collect();
+    out.meshes = of_design.keys().map(|&d| (d, meshes::read(&designs[d].1))).filter(|m| m.1 != Meshes::default()).collect();
     // a design nothing is placed from is not read
     for (d, design) in designs.iter_mut().enumerate() {
         if !of_design.contains_key(&d) {
@@ -859,7 +863,7 @@ impl Read {
 
     /// The design document and the report. The STEP texts move into the document.
     pub fn write(self) -> Imported {
-        let Read { root, plan, bodies, refused, mut short, history, placed: overrides, pictures: hung } = self;
+        let Read { root, plan, bodies, refused, mut short, history, placed: overrides, pictures: hung, meshes } = self;
         let mut stored: Vec<Option<Vec<Value>>> = vec![Some(Vec::new()); plan.components.len()];
         let mut kept = vec![0usize; plan.components.len()];
         // per component, its bodies joined into another: the place among its solids, and
@@ -1072,6 +1076,18 @@ impl Read {
             }
         }
         album.left = hung.values().flat_map(|p| &p.left).map(|(name, why)| (name.clone(), why.to_string())).collect();
+        let mut nets = Nets::default();
+        for (design, theirs) in meshes {
+            // the component in the design that is written, or none: nothing places it
+            let of = |component: Option<u64>| plan.components.iter().enumerate().find(|(_, x)| x.design == design && (x.id.is_none() || x.id == component)).and_then(|(c, _)| id(c));
+            for mesh in theirs.read {
+                match of(mesh.component) {
+                    Some(id) => nets.meshes.push((id, mesh)),
+                    None => nets.left.push((mesh.name, "nothing places its component".into())),
+                }
+            }
+            nets.left.extend(theirs.left.into_iter().map(|(_, name, why)| (name, why.to_string())));
+        }
         let histories = history
             .into_iter()
             .filter_map(|(c, history)| {
@@ -1100,6 +1116,7 @@ impl Read {
             wardrobe,
             assembly,
             album,
+            nets,
         }
     }
 }
@@ -1133,6 +1150,8 @@ pub struct Imported {
     pub assembly: Assembly,
     /// Its canvases and decals, for [`crate::pictures::apply`].
     pub album: Album,
+    /// Its mesh bodies, for [`crate::meshes::apply`].
+    pub nets: Nets,
 }
 
 /// The joints, motion links and grounds of the placed designs with the ids their occurrences

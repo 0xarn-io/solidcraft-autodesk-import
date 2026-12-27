@@ -1858,6 +1858,10 @@ have at most 4 files, 90 % at most 18, a few more than 500 (largest 1485); none 
   `X (2)`, `X (3)`, `X)` → `X)(2)`).
 - **Hidden** construction items are the document's `visibility.hidden_origin` (by name,
   design-wide; the object may hold that key alone).
+- **Mesh bodies** (0.73.0): a feature `{type: mesh_import, file, body_names, meshes: [{name,
+  positions, triangles}]}` opens with its numbers inline, both flat lists, mm (a list of triples
+  is refused); saved, they move into a blob (`mesh_blob`). `inspect.measure` gives an open one
+  volume 0 and `closed: false`.
 - **Hidden occurrences** (0.54.1) are `visibility.hidden_occurrences`: a list of paths, each
   the occurrence ids from the design down (the top occurrence first); a path hides that
   placement with all below it. `browser.visibility {visible: false, paths: [[ids]]}` makes

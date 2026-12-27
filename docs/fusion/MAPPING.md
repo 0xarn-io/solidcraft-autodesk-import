@@ -113,7 +113,7 @@ SolidCraft opens the design.
   whose body record says it is gone is left out of the component it was taken from,
   though that component's blob lists and stores it, counted as `info` (`body-moved`).
   The new component stores its own copy, which is placed by its occurrence.
-- **A body a RemoveBody removed is not in the design** (FORMAT.md "RemoveBody"): a body that
+- **A body a RemoveBody removed or a Tessellate made a mesh of is not in the design** (FORMAT.md "RemoveBody", "Mesh bodies"): a body that
   a RemoveBody of the feature list or of the timeline alone (a cut and paste makes one there:
   the pasted body is the design's) names and whose body record says it is gone is left out
   though its blob lists and stores it, counted as `info` (`body-removed-by-feature`). Where
@@ -165,7 +165,7 @@ incomplete, `info` and `degraded` do not):
 | `component-not-placed`, `body-not-placed`, `occurrence-not-reached` | components that hold bodies and that no placed occurrence reaches, their bodies and the occurrences inside them, unless the timeline removed them (`component-removed`, `body-removed`, `occurrence-removed-with-component`: info); `component-without-body-not-placed`: info |
 | `root-occurrence-moved` | degraded: a root occurrence with a transform of its own, not applied |
 | `body-not-read`, `blob-unread`, `body-not-in-blob`, `blob-missing` | solid bodies the reader does not carry over (its reasons: the report's `totals.bodies_refused`), listed bodies a blob does not hold, a blob that is missing |
-| `body-mesh` | degraded: the mesh bodies a component lists (FORMAT.md "Mesh bodies"); the design is its solids |
+| `body-mesh` | dropped: a mesh body that is not read or does not fit ("Mesh bodies"), by name with the reason; `mesh` (info) names those in the design |
 | `body-no-solid` | info: surfaces, wires, empty bodies ("Checking a design"), less the surface bodies a checked history holds (`totals.surfaces_placed`) |
 | `body-not-confirmed` | SolidCraft does not read the body's STEP as written (`totals.bodies_not_confirmed`) |
 | `body-joined-kept` | degraded: a body in the design that the timeline joined into another one, each named with its component as SolidCraft names it (the report's `bodies_joined`): it may be surplus ("Bodies of a join or cut") |
@@ -219,6 +219,22 @@ conflict in SolidCraft, and nothing moves). The item `joint` says so.
   (`autodesk_core::joints::proof`, `Host::settle`). The joints with parameters are proved once more
   with them; when that fails they keep the numbers (`joint-fixed`).
 - Left out by name: `joint-not-imported` (with the reason), `joint-link`.
+
+## Mesh bodies
+
+`fusion_core::meshes`, `history::meshes` (FORMAT.md "Mesh bodies"), on every route, behind the
+check of the history.
+
+- **Each mesh body a component lists is a `mesh_import` feature** at the end of the timeline, in
+  that component, with the file's name for it, its triangles in their order, and its points where
+  the file places them, rounded to 1e-6 mm (the file has them in single precision). A mirroring place turns
+  the triangles round. The points stand in the design as numbers (`positions`, `triangles`).
+- The features that change a mesh are not written (`meshes`): the mesh is as they left it.
+- **A Tessellate takes its solid away** as a RemoveBody does ("RemoveBody"), in the history too.
+- Left out by name (`body-mesh`): one whose place or triangles are not read, one in a component
+  nothing places, and those past 96 MB of numbers together (SolidCraft opens no design past 256 MB).
+- SolidCraft measures each as Fusion has it: 264 triangles 3931.852 mm³, 134,680 triangles
+  33646.89 mm³, moved, scaled and in inches (own samples).
 
 ## Canvases and decals
 
@@ -670,8 +686,8 @@ component stays its solids):
   sheet metal (the design's loss `sheet-metal-rules`, not said again), position snapshots (loss `position-snapshots`),
   timeline groups that hold no imported feature (`timeline-groups`; the others are folders, "Timeline groups"), the work planes, axes and points that are not read (`work-geometry`; the others are
   features, "Construction planes", "Axes" and "Construction points"), joint origins
-  (`joint-origins`: a place for a joint, no body), what brings a mesh in or changes one
-  (`meshes`; the mesh bodies are the design's loss `body-mesh`; a Convert Mesh makes a solid
+  (`joint-origins`: a place for a joint, no body), what changes a mesh
+  (`meshes`, degraded: the mesh is as they left it; what brings one in loses nothing, "Mesh bodies"; a Convert Mesh makes a solid
   and is imported, below) and the Derive features ExternalDerived
   and DerivedContext (`derive-links`: their bodies are those of their derived base
   features, below). They are counted with the component

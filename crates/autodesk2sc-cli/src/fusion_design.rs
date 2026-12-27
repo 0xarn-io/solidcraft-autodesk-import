@@ -446,7 +446,7 @@ pub fn design(args: &Args) -> Result<u8, String> {
     }
     let confirm_s = started.elapsed().as_secs_f64();
     let main = read.plan.components.first().map(|c| c.design);
-    let import::Imported { mut json, mut report, histories, wardrobe, assembly, album, .. } = read.write();
+    let import::Imported { mut json, mut report, histories, wardrobe, assembly, album, nets, .. } = read.write();
     let input = format!("{name}.document.json");
     // the design as its history, when SolidCraft builds exactly the stored solids from it
     let mut host = CliHost {
@@ -465,6 +465,7 @@ pub fn design(args: &Args) -> Result<u8, String> {
     selfcheck::dress(&mut report, document.as_mut().unwrap_or(&mut json), &wardrobe, bodies, ask(&mut host, args.no_run), true);
     selfcheck::hang(&mut report, document.as_mut().unwrap_or(&mut json), &album, &wardrobe, ask(&mut host, args.no_run));
     report["joints"] = fusion_core::joints::apply(document.as_mut().unwrap_or(&mut json), &assembly, main, ask(&mut host, args.no_run));
+    report["meshes"] = fusion_core::meshes::apply(document.as_mut().unwrap_or(&mut json), nets);
     for feature in json["features"].as_array().into_iter().flatten() {
         if let (Some(file), Some(step)) = (feature["file"].as_str(), feature["step"].as_str()) {
             std::fs::write(args.outdir.join(file), step).map_err(|e| format!("{file}: {e}"))?;
@@ -517,7 +518,7 @@ pub fn design(args: &Args) -> Result<u8, String> {
             loss["message"].as_str().unwrap_or_default()
         );
     }
-    for (severity, title, subject, message, code) in fusion_core::looks::items(&report["appearances"]).into_iter().chain(fusion_core::joints::items(&report["joints"])).chain(fusion_core::pictures::items(&report["pictures"])) {
+    for (severity, title, subject, message, code) in fusion_core::looks::items(&report["appearances"]).into_iter().chain(fusion_core::joints::items(&report["joints"])).chain(fusion_core::pictures::items(&report["pictures"])).chain(fusion_core::meshes::items(&report["meshes"])) {
         if severity != "info" {
             println!("{severity} {code}: {title}, {subject} ({message})");
         }

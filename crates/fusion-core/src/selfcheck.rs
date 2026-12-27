@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use crate::history::{folders, rooted, sheet_rules, Around, Feature, History};
 use crate::import::{self, Read};
-use crate::{joints, looks, pictures, status_colors, Error};
+use crate::{joints, looks, meshes, pictures, status_colors, Error};
 
 /// SolidCraft as the check asks it (the plugin: the host's `evaluate`; the command line:
 /// `solidcraft-cli`).
@@ -457,7 +457,7 @@ pub fn import(data: Vec<u8>, name: &str, route: Route) -> Result<Given, Error> {
     if !progress(0.9, "Writing the design") {
         return Err(Error::Cancelled);
     }
-    let import::Imported { mut json, mut report, components, histories, wardrobe, assembly, album } = read.write();
+    let import::Imported { mut json, mut report, components, histories, wardrobe, assembly, album, nets } = read.write();
     report["check"] = match &checked.outcome {
         Outcome::Checked => json!({ "outcome": "bodies confirmed" }),
         Outcome::NothingToCheck => json!({ "outcome": "nothing to check" }),
@@ -489,6 +489,7 @@ pub fn import(data: Vec<u8>, name: &str, route: Route) -> Result<Given, Error> {
     };
     hang(&mut report, &mut json, &album, &wardrobe, again);
     report["joints"] = joints::apply(&mut json, &assembly, main, host);
+    report["meshes"] = meshes::apply(&mut json, nets);
     let mut told = told(&report, &checked);
     if colors {
         let looks = status_colors::looks(&components, checked.outcome == Outcome::Checked, &report["history"]);
@@ -2083,7 +2084,6 @@ fn title(code: &str) -> (&'static str, &'static str) {
         crate::structure::REMOVED_BODY => ("Body removed in the timeline", "body"),
         import::JOINED => ("Body joined into another, may be surplus", "body"),
         "body-no-solid" => ("Surfaces and wires left out", "body"),
-        "body-mesh" => ("Mesh bodies left out", "body"),
         import::NOT_CONFIRMED => ("Solid body SolidCraft does not read as written", "body"),
         "design-not-placed" => ("Design of the file that nothing places", "design"),
         "occurrence-not-rigid" => ("Mirrored or scaled occurrence", "occurrence"),
@@ -2159,7 +2159,7 @@ fn history_title(code: &str) -> (&'static str, &'static str, &'static str) {
         "sketch-conics" => ("Conic drawn as a spline", "curve", "degraded"),
         "sketch-ellipse-pieces" => ("Piece of an ellipse drawn as a spline", "curve", "degraded"),
         "component-copies" => ("Pattern or mirror of components not imported", "feature", "degraded"),
-        "meshes" => ("Mesh features not imported", "feature", "dropped"),
+        "meshes" => ("Mesh features not imported, the meshes stay as they left them", "feature", "degraded"),
         "forms" => ("Form as the solid it made", "form", "degraded"),
         "face-outlines" => ("Extrudes of a face as it was picked, drawn", "feature", "degraded"),
         "meshes-converted" => ("Convert Mesh as the solid it made", "feature", "degraded"),
@@ -2466,7 +2466,7 @@ pub fn told(report: &Value, checked: &Checked) -> Value {
             code,
         ));
     }
-    for (severity, title, subject, message, code) in looks::items(&report["appearances"]).into_iter().chain(joints::items(&report["joints"])).chain(pictures::items(&report["pictures"])) {
+    for (severity, title, subject, message, code) in looks::items(&report["appearances"]).into_iter().chain(joints::items(&report["joints"])).chain(pictures::items(&report["pictures"])).chain(meshes::items(&report["meshes"])) {
         items.push(item(severity, title, &subject, &message, code));
     }
     // what the timeline removed is not in the design and no loss: said once, apart

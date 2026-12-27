@@ -13,6 +13,8 @@ pub mod history;
 pub mod import;
 pub mod joints;
 pub mod looks;
+mod lzma;
+pub mod meshes;
 pub mod pictures;
 pub mod selfcheck;
 pub mod status_colors;

@@ -32,6 +32,7 @@ mod grown;
 mod rounds;
 mod shifts;
 pub mod joints;
+pub mod meshes;
 pub mod pictures;
 pub(crate) mod folders;
 pub use names::Around;
@@ -123,6 +124,8 @@ const ALIGN: &str = "359F7902";
 const SPLIT: &str = "65CA3206";
 const SPLIT_FACE: &str = "7C5886AE";
 const REMOVE_BODY: &str = "4A782808";
+/// A Tessellate: a mesh body in place of a solid (FORMAT.md "Mesh bodies").
+const TESSELLATE: &str = "86133A9B";
 const SHELL: &str = "E8063467";
 /// A Thicken: a surface body, or faces of one, made a solid (FORMAT.md "Thicken").
 const THICKEN: &str = "BCE0AD0E";
@@ -199,7 +202,7 @@ const MOVER: &str = "56225BC7";
 /// Timeline entries that leave the solids of the component they stand in as they are
 /// (FORMAT.md "Entries that make no geometry"): (class, the code of the loss that says
 /// what is not carried over of it; empty: nothing).
-const NEUTRAL: [(&str, &str); 36] = [
+const NEUTRAL: [(&str, &str); 44] = [
     ("54F9ACE8", ""),
     ("8EE00B00", "position-snapshots"),
     (GROUP, "timeline-groups"),
@@ -234,14 +237,22 @@ const NEUTRAL: [(&str, &str); 36] = [
     // ReparentDecal: takes a body's decals along to another component
     ("221EA5C3", ""),
     // what brings a mesh in and what changes one (FORMAT.md "Mesh bodies"); the mesh bodies
-    // themselves are the structure's to name. A Convert Mesh makes a solid: not here
-    ("99F6967E", "meshes"),
+    // themselves are [`meshes`]. A Convert Mesh makes a solid: not here
+    ("99F6967E", ""),
     ("548B7CBE", "meshes"),
     ("DDB7BC00", "meshes"),
     ("BE693D4C", "meshes"),
     ("68691143", "meshes"),
     ("CA2AE956", "meshes"),
     ("82824A10", "meshes"),
+    ("EE0E56E8", "meshes"),
+    ("E3EB3760", "meshes"),
+    ("828DDA62", "meshes"),
+    ("57A2E341", "meshes"),
+    ("4AB7A6BD", "meshes"),
+    ("6B6FDE2E", "meshes"),
+    ("1514CDB8", "meshes"),
+    ("F84CD988", "meshes"),
 ];
 /// The feature that makes an empty component and its occurrence; no feature list holds it.
 const CREATE_COMPONENT: &str = "78B9DEFC";
@@ -292,7 +303,7 @@ const SPLINE_EDGE: &str = "2319971D";
 /// spline's control polygon.
 const HELPER_LINES: [&str; 5] = ["AE42BAB6", "58751243", "16DEFC4D", "EA3B930A", "F279874A"];
 /// The feature kinds a refusal names (FORMAT.md "Kinds in the feature lists").
-const KINDS: [(&str, &str); 90] = [
+const KINDS: [(&str, &str); 99] = [
     (CONTOUR_FLANGE, "ContourFlange"),
     ("54F9ACE8", "component made or placed"),
     ("D7015B81", "BaseFeature"),
@@ -317,6 +328,7 @@ const KINDS: [(&str, &str); 90] = [
     ("1C037A07", "Hole"),
     ("56225BC7", "ComponentFromBodies"),
     ("4A782808", "RemoveBody"),
+    (TESSELLATE, "Tessellate"),
     (SPLIT, "Split"),
     (SPLIT_FACE, "SplitFace"),
     ("D1728651", "Mirror"),
@@ -333,6 +345,14 @@ const KINDS: [(&str, &str); 90] = [
     ("548B7CBE", "Scale of a mesh"),
     ("DDB7BC00", "Modify of a mesh"),
     ("BE693D4C", "MeshReduce"),
+    ("EE0E56E8", "MeshCombine"),
+    ("E3EB3760", "MeshPlaneCut"),
+    ("828DDA62", "Remesh"),
+    ("57A2E341", "MeshRemove"),
+    ("4AB7A6BD", "MeshReverseNormal"),
+    ("6B6FDE2E", "MeshSeparate"),
+    ("1514CDB8", "MeshShell"),
+    ("F84CD988", "MeshSmooth"),
     ("68691143", "MeshRepair"),
     ("CA2AE956", "GenerateFaceGroups"),
     ("82824A10", "CopyPasteMeshes"),
@@ -10449,6 +10469,17 @@ fn removed_body(design: &Design, f: u64) -> Option<u64> {
     held_body(design, holder)
 }
 
+/// The body records of the bodies that a RemoveBody or a Tessellate takes away; the file says of
+/// some that a Tessellate names that they are still there.
+fn taken_away(design: &Design, f: u64) -> Option<Vec<u64>> {
+    if design.group(f) == REMOVE_BODY {
+        return removed_body(design, f).map(|r| vec![r]);
+    }
+    let [holder] = design.refs_of(f, PROFILE)[..] else { return None };
+    let gone = |r: &u64| body_record(design, *r).is_none_or(|b| b.2);
+    Some(held_bodies(design, holder)?.into_iter().filter(gone).collect())
+}
+
 /// Whether `f` is a RemoveBody that took away a body of a base feature among `list`: the
 /// other bodies of the base feature are as they are stored.
 fn removes_base_body(design: &Design, list: &[u64], f: u64) -> bool {
@@ -13375,7 +13406,7 @@ fn change(design: &Design, f: u64) -> Change {
             let needs = bodies(&c.tools);
             Change { changed: bodies(&[c.target]), used: if c.keep { Vec::new() } else { needs.clone() }, needs, repeats: Vec::new() }
         }),
-        REMOVE_BODY => removed_body(design, f).map(|r| Change { changed: vec![r], used: vec![r], ..Change::default() }),
+        REMOVE_BODY | TESSELLATE => taken_away(design, f).map(|r| Change { changed: r.clone(), used: r, ..Change::default() }),
         MIRROR => mirror_record(design, f).and_then(|m| copies(m.kind, m.objects, m.join)),
         PATTERN => pattern_record(design, f).and_then(|p| copies(p.kind, p.objects?, false)),
         CIRCULAR => circular_record(design, f).and_then(|p| copies(p.kind, p.objects?, false)),
@@ -13916,10 +13947,10 @@ fn read_past(meta_stream: &[u8], bulk: &[u8], faces: &dyn Fn() -> Vec<StoredFace
 
 /// Whether features of the class `group` are read: a sketch, an extrude, a box, a cylinder, a sphere, a fillet, a chamfer,
 /// a hole, a Combine, a Move, a Scale, a Split, a Mirror, a rectangular or circular pattern, a thread, an
-/// OffsetFaces, a MoveFace, a Shell, a DeleteFace, a RemoveBody, a base feature, a Form, a Convert Mesh, or the drill holes of a board of
+/// OffsetFaces, a MoveFace, a Shell, a DeleteFace, a RemoveBody, a Tessellate, a base feature, a Form, a Convert Mesh, or the drill holes of a board of
 /// a PCB layout, a Patch, a ReverseNormal, an Unstitch, a Stitch, a Thicken, an Emboss, a Rib, or a Coil.
 fn is_read(group: &str) -> bool {
-    [SKETCH_FEATURE, SKETCH, EXTRUDE, REVOLVE, SWEEP, PIPE, CONTOUR_FLANGE, LOFT, PATCH, REVERSE_NORMAL, UNSTITCH, STITCH, BOX, CYLINDER, SPHERE, TORUS, COIL, FILLET, CHAMFER, HOLE, COMBINE, BASE_FEATURE, DERIVED, MOVE, MOVE_BODY, ALIGN, SCALE, MOVE_FACE, SPLIT, SPLIT_FACE, MIRROR, PATTERN, PATH_PATTERN, SURFACE_OFFSET, REPLACE_FACE, BOUNDARY_FILL, WEB, CIRCULAR, THREAD, OFFSET_FACES, REMOVE_BODY, SHELL, THICKEN, DELETE_FACE, REMOVE_FACES, DRAFT, EMBOSS, RIB, FORM, CONVERT_MESH, PCB_EXTRUDE, PCB_HOLE].contains(&group)
+    [SKETCH_FEATURE, SKETCH, EXTRUDE, REVOLVE, SWEEP, PIPE, CONTOUR_FLANGE, LOFT, PATCH, REVERSE_NORMAL, UNSTITCH, STITCH, BOX, CYLINDER, SPHERE, TORUS, COIL, FILLET, CHAMFER, HOLE, COMBINE, BASE_FEATURE, DERIVED, MOVE, MOVE_BODY, ALIGN, SCALE, MOVE_FACE, SPLIT, SPLIT_FACE, MIRROR, PATTERN, PATH_PATTERN, SURFACE_OFFSET, REPLACE_FACE, BOUNDARY_FILL, WEB, CIRCULAR, THREAD, OFFSET_FACES, REMOVE_BODY, TESSELLATE, SHELL, THICKEN, DELETE_FACE, REMOVE_FACES, DRAFT, EMBOSS, RIB, FORM, CONVERT_MESH, PCB_EXTRUDE, PCB_HOLE].contains(&group)
 }
 
 /// Whether the class `group` is a base feature's: a plain one or a derived one.
@@ -14317,7 +14348,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     // the body records each feature made, when a feature that names bodies has to find them
     let mut records: HashMap<u64, Vec<u64>> = HashMap::new();
     if brought.is_some_and(|b| !b.beside.is_empty())
-        || list.iter().any(|f| matches!(design.group(*f), COMBINE | CONTOUR_FLANGE | MOVE | MOVE_BODY | ALIGN | SCALE | SPLIT | MIRROR | PATTERN | CIRCULAR | REMOVE_BODY | SHELL | DELETE_FACE | REMOVE_FACES | SPLIT_FACE | MOVE_FACE | DRAFT | EMBOSS | THREAD | FILLET | CHAMFER | PATCH | REVERSE_NORMAL | UNSTITCH | STITCH | PATH_PATTERN | SURFACE_OFFSET | BOUNDARY_FILL))
+        || list.iter().any(|f| matches!(design.group(*f), COMBINE | CONTOUR_FLANGE | MOVE | MOVE_BODY | ALIGN | SCALE | SPLIT | MIRROR | PATTERN | CIRCULAR | REMOVE_BODY | TESSELLATE | SHELL | DELETE_FACE | REMOVE_FACES | SPLIT_FACE | MOVE_FACE | DRAFT | EMBOSS | THREAD | FILLET | CHAMFER | PATCH | REVERSE_NORMAL | UNSTITCH | STITCH | PATH_PATTERN | SURFACE_OFFSET | BOUNDARY_FILL))
         || list.iter().any(|f| design.group(*f) == SWEEP && sweep_header(design, *f).is_some_and(|h| h.solid[0] == 0))
         || list.iter().filter(|f| matches!(sweep(design, **f), Some((4, _)))).count() > 1
     {
@@ -14960,21 +14991,24 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             }
             continue;
         }
-        if design.group(f) == REMOVE_BODY {
-            let me = |what: &str| format!("the RemoveBody {} (object {f}) {what}", named(d, "RemoveBody", place));
-            let Some(record) = removed_body(design, f).filter(|_| design.class_version(f) == 0) else {
+        if [REMOVE_BODY, TESSELLATE].contains(&design.group(f)) {
+            let kind = if design.group(f) == REMOVE_BODY { "RemoveBody" } else { "Tessellate" };
+            let me = |what: &str| format!("the {kind} {} (object {f}) {what}", named(d, kind, place));
+            let Some(takes) = taken_away(design, f).filter(|_| kind == "Tessellate" || design.class_version(f) == 0) else {
                 return Err(refusal("remove-body", "body not found", me("names a body that is not found")));
             };
-            if !body_record(design, record).is_some_and(|b| b.2) {
-                return Err(refusal("remove-body", "body still there", me("names a body the file says is still there")));
+            for record in takes {
+                if !body_record(design, record).is_some_and(|b| b.2) {
+                    return Err(refusal("remove-body", "body still there", me("names a body the file says is still there")));
+                }
+                let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
+                let bodies = match pieces.get(&record) {
+                    Some(piece) if !gone.contains(&record) => vec![piece.clone()],
+                    _ => known.named(design, &[record], &mut out.features).map_err(|(what, why)| refusal("remove-body", &what, me(&why)))?,
+                };
+                gone.insert(record);
+                out.features.extend(bodies.into_iter().map(|body| Feature::Remove { name: unique(named(d, kind, place)), body }));
             }
-            let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
-            let bodies = match pieces.get(&record) {
-                Some(piece) if !gone.contains(&record) => vec![piece.clone()],
-                _ => known.named(design, &[record], &mut out.features).map_err(|(what, why)| refusal("remove-body", &what, me(&why)))?,
-            };
-            gone.insert(record);
-            out.features.extend(bodies.into_iter().map(|body| Feature::Remove { name: unique(named(d, "RemoveBody", place)), body }));
             continue;
         }
         if design.group(f) == MIRROR {
@@ -19190,7 +19224,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             "work-geometry" => "the timeline's construction planes, axes and points that are not read are not imported: a feature made with one has it where the file does",
             "joint-origins" => "the timeline's joint origins are not imported",
             "component-copies" => "the timeline's patterns and mirrors of components are not imported: each copy they made is placed where the file has it, and no longer follows them",
-            "meshes" => "the timeline's meshes and the features that change them are not imported: no feature that is read is made of one",
+            "meshes" => "the features that change the timeline's meshes are not imported: each mesh body is as they left it",
             "derive-links" => "the timeline's Derive features are not imported: the bodies they brought stay, without the link to the design they come from",
             _ => continue,
         };
@@ -19404,8 +19438,9 @@ pub(crate) fn removed(meta: &Meta, bulk: &[u8]) -> BTreeSet<u64> {
     let mut list: BTreeSet<u64> = feature_list(&design).unwrap_or_default().into_iter().collect();
     let states: BTreeSet<u64> = design.of(STATE).into_iter().collect();
     let items = design.of(TIMELINE).into_iter().flat_map(|t| structure::timeline_items(design.bytes(t), t, design.version).unwrap_or_default());
-    list.extend(items.filter(|f| design.group(*f) == REMOVE_BODY && !structure::suppressed(design.bytes(*f), &states, design.version)));
-    let records = list.iter().filter(|f| design.group(**f) == REMOVE_BODY).filter_map(|&f| removed_body(&design, f));
+    let takes = |f: &u64| [REMOVE_BODY, TESSELLATE].contains(&design.group(*f));
+    list.extend(items.filter(|f| takes(f) && !structure::suppressed(design.bytes(*f), &states, design.version)));
+    let records = list.iter().filter(|f| takes(f)).filter_map(|&f| taken_away(&design, f)).flatten();
     records.filter_map(|r| body_record(&design, r)).filter(|b| b.2).map(|b| b.0).collect()
 }
 

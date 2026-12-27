@@ -1022,7 +1022,9 @@ extrudes, fillets and chamfers).
   beside sketches and extrudes: built without it, each board is exactly its stored
   solid in SolidCraft.
 - **Mesh features**: base mesh feature `99F6967E`, Scale of a mesh `548B7CBE`, Modify
-  `DDB7BC00`, MeshReduce `BE693D4C`, MeshRepair `68691143`, GenerateFaceGroups `CA2AE956`
+  `DDB7BC00`, MeshReduce `BE693D4C`, MeshRepair `68691143`, MeshCombine `EE0E56E8`, MeshPlaneCut
+  `E3EB3760`, Remesh `828DDA62`, MeshRemove `57A2E341`, MeshReverseNormal `4AB7A6BD`, MeshSeparate
+  `6B6FDE2E`, MeshShell `1514CDB8`, MeshSmooth `F84CD988` (these eight by own samples), GenerateFaceGroups `CA2AE956`
   and CopyPasteMeshes `82824A10` ("Mesh bodies"): within two references of each (143
   objects in the files up to 80 MB, CopyPasteMeshes up to 25) stands a mesh body, and of 142
   no solid. The base mesh feature is confirmed on 2
@@ -7372,9 +7374,29 @@ designs hold `.paramesh` files, 122 of them, and 113 mesh bodies.
 - **The file of a mesh** `A1BAA3F6-4B67-4A0D-BACC-75F38A2230F3` (160 bytes): the s16 name
   `ParaMeshGeometry.<guid>.paramesh`, a member of `ParaMeshGeometry.BlobParts`; 114 objects
   for the 122 files.
-- **`.paramesh`**: `89 "UDPMESH" 0d 0a 1a 0a`, u32 2, zeros, u64 0xd4 at 48, then fields with
-  GUIDs and the text `fusion_uuid`; the rest looks compressed. Not decoded, so no mesh is
-  carried over.
+- **Where a mesh body stands** (own samples, new files): behind its header u16 0, u32 its number in
+  the component (`MeshBody2` when it has no name), 5 zero bytes, u8 1, u8 **light bulb**, u8 1, 8
+  zero bytes, then twice the same place: a byte 1 (the file's points are in cm as they are: a
+  tessellated body), or 0 and a 4×4 matrix of f64 by rows from the file's units to cm (a mesh in
+  mm has 0.1 on its diagonal, one in inches 2.54; a Move and a Scale are in it). Then f32 1, the
+  material's texts, the feature that made it (none in a design without history), `E5B3F49A`, the
+  body container, `A8338A26` (which leads to the file's object), u8 0, the box, the s16 name.
+- **`.paramesh`**: `89 "UDPMESH" 0d 0a 1a 0a`, u32 2, zeros up to 48, then blocks to the end: u64
+  size, u32 kind, the bytes. Kind 1: texts and GUIDs, not needed. Kind 3: a MessagePack table of
+  the blocks by name, `v` the points, `t` the triangles, `r0`, `r1`, … normals, face groups and what
+  else goes by corner or triangle, not needed. **Kind 4 is data**: u16 length and a MessagePack table
+  (`T` 3 f32, 1 i32; `D` 3 three numbers to a point; `d` 1 stored as differences; `U` unit
+  vectors in two numbers), u32 the size unpacked, a byte of LZMA properties (`5d`), a byte (`14`),
+  the LZMA stream without a header.
+- **The points** are x, y, z of each one after the other; in a large mesh (`I` true: at 809 kB, not at
+  122 kB) `S` gives the sizes of three parts, each a block of its own (u16, table, u32, LZMA) of all
+  x, all y, all z. **The triangles** are differences: each number is what the next one has more, the last
+  is itself, so they are read from the end. They run counter-clockwise from outside. Quads are
+  stored as triangles too. Both are number for number what Fusion's own interface gives (4 to
+  134,680 triangles).
+- **Tessellate** `86133A9B` makes a mesh body of a solid: a holder `2CA5A1CD` with a selection
+  `9716F783` of each body record, as a RemoveBody's; the record says the body is gone, and the blob
+  still stores it.
 
 - **Convert Mesh** `62B85DC3` (321 or 322 bytes, 6): header; flags; a reference to `D6FB6F05`;
   u32 FFFFFFFF; at the head's end u32 1 and a reference to the **body record `D26351F0` of the
