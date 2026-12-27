@@ -1327,6 +1327,15 @@ fn decide(candidate: import::Candidate, host: &mut Option<&mut dyn Host>, keep: 
             kept = second;
         }
     }
+    // the Thickens of which the file does not tell the side, to the other one
+    if kept.about["reason"] == "history-differs" {
+        for h in as_read.history.as_ref().map(History::sides_turned).unwrap_or_default() {
+            let second = decide_without_names(import::Candidate { history: Ok(h.clone()), ..as_read.clone() }, host, false);
+            if second.about["outcome"] == "history" {
+                return linked(import::Candidate { history: Ok(h), ..as_read }, second, host);
+            }
+        }
+    }
     linked(as_read, kept, host)
 }
 
@@ -1402,6 +1411,11 @@ fn decide_without_names(candidate: import::Candidate, host: &mut Option<&mut dyn
         }
     }
     out
+}
+
+/// Whether the history of `out` guesses at no side: one that does is not given unchecked.
+fn h_sides(out: &Decided) -> bool {
+    out.history.as_ref().is_none_or(|h| h.sides.is_empty())
 }
 
 /// The history `kept`, which gives the stored solids, with the curves its sketches project from
@@ -1546,8 +1560,9 @@ fn decide_as_read(candidate: import::Candidate, host: &mut Option<&mut dyn Host>
     let mut document = alone_document(&name, &h);
     let values = h.values.clone();
     out.history = Some(h);
+    let told = h_sides(&out);
     let Some(host) = host.as_mut() else {
-        out.refuse(false, "history-not-checked", "", "SolidCraft could not be asked whether the history gives the stored solids".into(), keep);
+        out.refuse(false, "history-not-checked", "", "SolidCraft could not be asked whether the history gives the stored solids".into(), keep && told);
         return out;
     };
     let mut ask = |document: &Value| host.look(&mut |out| serde_json::to_writer(out, document).map_err(std::io::Error::other));
@@ -3285,7 +3300,7 @@ mod tests {
         }
         let mut h = a_history();
         for name in ["Fillet1", "Fillet10"] {
-            h.features.push(Feature::Fillet { name: name.into(), edges: vec![[0.0; 3], [2.0, 0.0, 0.0]], radius: "1 mm".into(), body: None });
+            h.features.push(Feature::Fillet { name: name.into(), edges: vec![[0.0; 3], [2.0, 0.0, 0.0]], radius: "1 mm".into(), body: None, round: Default::default() });
         }
         h.unchained = ["Fillet10".to_string()].into();
         for plugin in [false, true] {
@@ -3494,7 +3509,7 @@ mod tests {
         }
         let mut h = a_history();
         for name in ["Fillet1", "Fillet2"] {
-            h.features.push(Feature::Fillet { name: name.into(), edges: vec![[1.0, 0.0, 0.0]], radius: "1 mm".into(), body: None });
+            h.features.push(Feature::Fillet { name: name.into(), edges: vec![[1.0, 0.0, 0.0]], radius: "1 mm".into(), body: None, round: Default::default() });
         }
         // one refused is asked for another way too before its name is given up; the one that gives
         // another solid is looked for

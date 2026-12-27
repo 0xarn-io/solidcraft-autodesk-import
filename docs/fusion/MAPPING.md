@@ -926,8 +926,8 @@ component stays its solids):
     `00 01 01`, `sweep-flags` with the bytes for another) and a = `01 00 00`
     (`sweep-orientation` for `00 00 00`, which the bytes do not explain; `sweep-flags`
     else). K is not asked.
-  - No taper and no twist: each item null or 0 (`sweep-taper`, `sweep-twist`; with `not
-    read` when the item is no such parameter).
+  - No taper: its item null or 0 (`sweep-taper`). A twist is SolidCraft's `twist`, the parameter
+    (`sweep-twist` with `not read` when the item is none).
   - The profile, as an extrude's regions, of one sketch that is written
     (`profile-sketch` with `sketch not named`, `single sketch curves`, `no profile`, `of
     several sketches` or what the sketch lacks), or one face of a body, taken as an extrude
@@ -972,26 +972,29 @@ component stays its solids):
   version), the operation new body, join or cut (`pipe-operation`), a round section
   (`pipe-section` with `square` or the kind), its size and, of a tube, its wall as parameters
   that make one (`pipe-size`), and a path as a sweep's (`pipe-path` with the sweep's reasons)
-  that it runs whole from one end (`pipe-extent` with the sweep's reasons).
+  that it runs whole, from one end or from its start both ways (`pipe-extent` with the sweep's
+  reasons).
 - Every Loft that is not a surface a Thicken thickens (below) has the record that is read (`loft-header` with its class
   version), the operation new body, join or cut (`loft-operation`, with `intersect` for
   that one: no stored solid has shown one through sketches) and makes a solid
-  (`loft-surface`). It is two sections of sketch regions or of faces and nothing else. SolidCraft's
-  loft has rails, a tip, end conditions and mapped points too (WORKING-NOTES.md "solid.loft"),
-  but where the file could be compared its body is another (below), and only between two
-  sections are its faces Fusion's (FORMAT.md "Loft", "Checked by the solids"):
+  (`loft-surface`). Its sections are sketch regions, faces, or a sketch point at an end; it may
+  have rails. The check decides: between two sections SolidCraft's faces are Fusion's, through
+  more or along a rail often not (below; FORMAT.md "Loft", "Checked by the solids"):
   - Each section is planar faces of a body, found as an extrude's profile of faces is
     (`loft-section` with `a face` and what is missing), or regions of a sketch
-    (`loft-section` with `a point`, `single sketch curves`, `kind N`, or `not read` for a section whose object is not read; `N
+    (`loft-section` with `single sketch curves`, `kind N`, or `not read` for a section whose object is not read; `N
     sections` for fewer than two), each of a sketch of its own (`two of one sketch`) that
     is written, picked as a sweep's profile is (`profile-sketch` with the sweep's reasons,
     and `a loft's, of a component that stood elsewhere`; `profile-regions` and the other
     reasons of a profile).
   - Of a region with a hole the outline is taken, with a point in each region within it: Fusion
     runs the loft through the outline and fills the hole, SolidCraft would loft the hole too.
-  - No rails (`loft-rails`). On `2-15 Sample File.f3d` (three sections, one rail) SolidCraft
-    is 31 % of the volume off with `rail_fit` `scale`, 18.5 % with `stretch`, 1.4 % without
-    the rail, and refuses it as a centre line.
+  - A point is a section of its own: `{sketch, profiles: {type: all}, point}`, the point of its
+    sketch where that is written with it, else one drawn there (`NAME (point)`).
+  - Rails of sketch curves → `rails` (`loft-rails` with what is not read). Along one rail Fusion
+    moves the section with it and SolidCraft scales or stretches it, so such a body differs and
+    stays the exact solid: on `2-15 Sample File.f3d` (three sections, one rail) 31 % of the volume
+    with `rail_fit` `scale`, 18.5 % with `stretch`, 1.4 % without the rail.
   - Nothing asked of its first or its last section (`loft-condition` with `direction`: an
     angle and a weight, `tangent`: a weight at a section that is a face, or `not read`).
     On `FanBlades.f3d` SolidCraft's nearest, `continuity` `g1` at both ends, is +0.08 % of the
@@ -1000,10 +1003,9 @@ component stays its solids):
   - The flags and numbers every such loft has: the four bytes in front of the operation
     1, the byte in front of the count of mapped points 1, the first number of each end 0
     (`loft-flags` with them; what the fourth byte and that number say is open).
-  - No more than two sections (`loft-through` with `N sections`, the last asked of the
-    record): through
-    three SolidCraft's one smooth face is not Fusion's surface, by 1.2 % and 1.7 % of the
-    volume on the two measured. Rails drawn by the importer would bring it near: on
+  - Through three sections of one shape and place SolidCraft's body is Fusion's (`loft3.f3d`);
+    of two others measured its one smooth face is off by 1.2 % and 1.7 % of the volume, and they
+    stay their exact solids. Rails drawn by the importer would bring it near: on
     `2-14 Sample File v1.f3d` 4 are 0.73 % off, 8 0.32 %, 12 0.10 % and 16, the most
     SolidCraft takes, 0.013 % (within the tolerance), each a parabola in a sketch of its own.
     Not done: the parameter of the middle section is known only from the stored solid itself
@@ -1017,8 +1019,7 @@ component stays its solids):
   not SolidCraft's: `z_chain_guide.f3d` Loft1 (a square with round corners to a circle, a
   cut) takes 4.27 mm³ of 693 less there, so its component stays the exact solid.
 
-  Leads: a point as a section is SolidCraft's apex (`{sketch, profiles: {type: all}, point}` in
-  a document). Tried on the two bevel gears of `MOD_JOINT.f3z`, whose rails to the point are
+  A point as a section, tried on the two bevel gears of `MOD_JOINT.f3z`, whose rails to the point are
   straight and add nothing: a tooth gap is 8 % smaller than in the file, and the pattern of 32
   of them (65 faces each, where the file has 4) was not built after five minutes. The one
   other, `TinyEngineerHalloween.f3d`, has no stored body to compare. A join of a loft that took a
@@ -1073,9 +1074,11 @@ component stays its solids):
   - The Thicken's sign counts along the stored normal, SolidCraft's along its own surface's:
     a curve's direction × the sketch's normal, whichever way it is extruded, an arc always
     counter-clockwise, of a run the first curve listed. The stored copy of the picked face
-    says whether the two agree at a point; if not, the sign is turned (`thicken-side` with
-    `face not kept`). A loft's front is not told, so one side of it is refused (`thicken-side`
-    with `of a loft`). To both sides it is one `symmetric` Thicken of `2 * NAME`.
+    says whether the two agree at a point; if not, the sign is turned. Where that copy is not
+    kept, or SolidCraft's front is not known (a loft, a patch, a sewn surface), the check tells
+    the side: the history is asked with the file's sign and then with such Thickens turned
+    (`History::sides_turned`, up to four of them), and is not given unchecked. To both sides it
+    is one `symmetric` Thicken of `2 * NAME`.
   - `Turbine.f3d` has its history by it, within the tolerance (`tolerance_mm` 0.0093).
     `Design 16 v1.f3d` is read whole and stays its exact solid (`history-rebuild`): SolidCraft
     does not build its fillet of 35 mm on the four corners of a band 70 mm wide, a full round
@@ -1110,15 +1113,17 @@ component stays its solids):
     revolve's sketch first; `tolerance` its parameter. **SolidCraft's sewn surface faces as the
     first of its bodies does** (measured: of two halves, one turned over, the thickened solid
     lies on the side the first one says), the file's as that half. SolidCraft may merge the
-    faces, so the check asks one face of it at least. Refused (`stitch`): another operation than
+    faces, so the check asks one face of it at least. Surfaces that close make a solid, the body's
+    kind says so (FORMAT.md "Combine"). Refused (`stitch`): another operation than
     a new body, bodies that are no surfaces read before it, bodies it names and does not use up.
   - **A Thicken of such a surface has the other sign**: SolidCraft's surface of a revolve faces
     the other way than the file's (13 designs, the curve on either side of the axis and drawn
-    either way). Of a sewn surface that is no revolve's the side is not told: `thicken-side`
-    with `of a sewn surface`, but to both sides.
-  - **Patch** on one whole circle of a body's edges → `patch`: `body`, `edges` a point of the
-    circle, `profiles` `all`. Refused (`patch`): any record but the one seen, a boundary that is
-    not one whole circle. A Split by it is a Split by a flat sheet ("Split"): at its plane, so a
+    either way).
+  - **An extrude of a region that makes a surface** is a `surface_extrude` of the region's curves,
+    one loop of whole curves (`extrude-surface` with `a region of parts of curves`).
+  - **Patch** on one whole circle or on several of a body's edges → `patch`: `body`, `edges` a point
+    of each, `profiles` `all`; on sketch curves: `sketch` and `profiles` `{type: curves, loops}`.
+    Refused (`patch`): any record but the ones seen, one edge that is not a whole circle. A Split by it is a Split by a flat sheet ("Split"): at its plane, so a
     body the plane meets elsewhere too comes out in more pieces and fails the check.
   - Confirmed by SolidCraft on designs of our own: the chain of a revolve, two ReverseNormals,
     an Unstitch, a Stitch and a Thicken (within the tolerance, 0.0097 mm), and a tube split by a
@@ -1273,9 +1278,9 @@ component stays its solids):
   `extrude-taper`), `from an object: face not parallel to the profile` and `to an
   object: face not parallel to the profile` where a sketch's say `to the sketch`.
 - Every fillet has the header that is read, and each of its edge sets is of one radius
-  above 0 with a tangency weight of 1, a full round between flat faces with parallel edges or of the flat
+  above 0 with a tangency weight of 1, a chord's length, a radius that changes along one edge, a full round between flat faces with parallel edges or of the flat
   end between two cylinders of one axis, or a rule fillet (`fillet-header`; `fillet-kind` with `variable
-  radius`, `chord length`, `no radius`, `tangency weight`, `other parameters`, `full round, faces
+  radius: not one edge`, `variable radius: sizes not read`, `chord length`, `no radius`, `tangency weight`, `other parameters`, `full round, faces
   not found` or `full round of other faces`), of a
   layout that is read (`fillet-set`) (F is 0 or 1, else the layout is not read), with edges, picked faces or both where the layout has them
   (`fillet-selection` with `no edges` or `another object`), each edge a selection with a copy
@@ -1758,7 +1763,7 @@ component stays its solids):
   history without an extrude too, as one that starts from a base feature. Not built: a join
   whose bodies do not all touch, of which Fusion makes a body each and SolidCraft one body of
   separate pieces, with a warning (`BASE GEAR BOX v1` and `v2` of `ROBOTIC ARM.f3z`).
-  Refused: a header that is not read and the operation 2 (`combine-kind`);
+  Refused: a header that is not read (`combine-kind`);
   a target no earlier feature of the component made, a tool
   whose transform is no rotation with a translation, a GUID or a list in front without such a
   tool found (`combine-component`); a tool without a copy or whose copy is not read, a target that does not
@@ -2176,10 +2181,9 @@ component stays its solids):
   - Refused, the component its exact solids (`shell`): `record not read` (or a thickness that
     is no positive length), `face not read`, `body not found`, the reasons of a named body
     (RemoveBody) and of a point on a face (OffsetFaces, but planes, whole bands and patches
-    only: `face neither plane nor cylinder`, `cylinder of another outline`), and `walls on both sides`:
-    SolidCraft's `direction: both` puts half the thickness on each side (measured on a box:
-    1 mm gives 0.5 mm out), so unequal walls have no form. Equal ones would be `both` with twice
-    the thickness; the one Shell that has them (`Halo Controller v137.f3d` 6361) stands behind
+    only: `face neither plane nor cylinder`, `cylinder of another outline`), and `walls on both sides`
+    of two thicknesses: SolidCraft's `direction: both` puts half the thickness on each side, so
+    equal ones are `both` with twice the parameter and unequal ones have no form; the one Shell that has them (`Halo Controller v137.f3d` 6361) stands behind
     other features, so it is not written unchecked.
   - What SolidCraft does not build as Fusion: a Shell takes away a wall of an earlier one that
     is as thick as its own, where Fusion keeps it (`square_triple_2mm_ v2.f3d`,
@@ -2910,8 +2914,8 @@ for a feature, so each set stays a feature of its own, a fillet's in the order "
 chamfer's as they stand. The check against the stored solids
 decides every one of these, as ever.
 
-Still refused by name: a tangency weight other than 1, variable radius, chord length, a set
-or a fillet that names no size (`no radius`, `fillet-header`), a full round of other faces, a
+Still refused by name: a tangency weight other than 1, a G2 round, a radius that changes along
+several edges, a set or a fillet that names no size (`no radius`, `fillet-header`), a full round of other faces, a
 chamfer whose header has 2 or 3 where the others have 1 (`chamfer-header`), a pick that keeps
 no edge (`edge not stored`).
 What SolidCraft 0.68.0 can take of them (own blocks and stadiums; how each is written:
@@ -2920,9 +2924,8 @@ What SolidCraft 0.68.0 can take of them (own blocks and stadiums; how each is wr
 - **A tangency weight: nothing.** No style of its fillet has another section than the circle's
   (or its ellipse), so the conic of FORMAT.md "Fillet" cannot be asked for. The most common of
   these forms: 14 components of 9 files, 9 held back by it alone.
-- **A chord length** is SolidCraft's `chord`, the same measure; both samples have a tangency
-  weight beside it, so neither can be built.
-- **A variable radius** is `variable`, or `spline` with radii and knots. On a closed loop the
+- **G2**: SolidCraft's `curvature` takes another section (23896.99 mm³ where Fusion has 23919.24).
+- **A variable radius** of more than one edge: `variable`, or `spline` with radii and knots. On a closed loop the
   constant edges come first as a fillet of their own with `tangent_chain: false`, then each
   varying edge alone. The law between two `MidParams` is not known, and the one component it alone
   holds back (`Flip Chip` of `Motorcycle Suspension Linkage.f3d`, three copies of the file) has a

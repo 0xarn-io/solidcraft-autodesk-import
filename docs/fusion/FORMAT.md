@@ -3608,7 +3608,7 @@ picked for it. Samples walked: `Design 15 v1.f3d` 1294 and `Design 16 v1.f3d` 53
   |---|---|---|
   | 2 | 105 | `4BD53E5A`: regions of one sketch, as an extrude's profile |
   | 3 | 64 | `5662F619` with the lead `00 00 00`: a face of a body |
-  | 4 | 3 | `5A1BF548` with a pick `D95DBAC0`: a sketch point |
+  | 4 | 3 | `5A1BF548` with a pick `D95DBAC0`: a sketch point (its end condition is 4, nothing asked, in a pyramid of our own, which SolidCraft builds exactly) |
   | 6 | 4 | `5A1BF548` with a pick `E2CEFD18`: one sketch curve (all in `Design 16 v1.f3d`) |
 
   0, 1 and 5 were not seen. **The points and entries are the points mapped by hand**: none
@@ -3986,6 +3986,14 @@ sets.
   **Two ends alone, on a straight edge: linear in the length.** The face stored for 13330 is a
   cone (half angle asin 0.0749659) that touches as a radius from 3.65 to 1 mm does. One sample, in a
   component with other blockers: no solid confirms it.
+  **The set as a whole, version 10** (five designs of our own on a box of 40 × 30 × 20 mm: a chord, a
+  radius from 2 to 5 mm with and without one of 4 mm at 0.4, a weight, a G2 round): the lead bytes
+  are **[3] a chord, [4] one radius all along, [6] G2, [7] the tangent chain**; the item `ChordLen`
+  or null; the holder of the edges; 7 zeros; three lists (u32 n, n references): the items
+  `MidParams`, an empty one, the radii `StartRadius`, `EndRadius`, `MidRadius`…; the holder of faces
+  or null; 3 zeros; the item `Radius` or null; 8 bytes; the item `TangencyWeight`; 4 zeros. The
+  chord's length is from end to end. Between the ends of one edge the radius runs smoothly through
+  those between; SolidCraft builds all three sizes exactly.
   **With `MidParams`** (16340, `Flip Chip`, stored in three copies of the file): the edge is a closed loop
   of two lines (18.415 mm) and two half circles (15.028 mm along a cylinder of 18.177 mm
   radius), the parameters are shares of the loop's length (0, .113133, .226268, .5, .613134,
@@ -5406,8 +5414,9 @@ or null, a u64 number); then lists (u32 count, references) up to an s16 GUID; th
   `DcFeatureOperationIdFlag`, s8 type `IntrinsicMetaTypeuint64`, u64: the number the
   Combine's pair list gives); u32 count and the references, one **selection `9716F783`**,
   which refers to one **body record**. Body record: `00 00`; its GUID (s16, s8 in older
-  streams); two bytes; a reference to the body `D3937028`; a reference to the feature that
-  made it; s8 `259`; ...; its owner `C3423E04`. So a body is named by the record of the
+  streams); two bytes; a reference to the body `D3937028` (it holds the s16 `0_` and its own id,
+  and behind it **u32 2 for a solid, 4 for a surface**: 62 bodies of 47 designs of our own); a
+  reference to the feature that made it; s8 `259`; ...; its owner `C3423E04`. So a body is named by the record of the
   feature that made it, not by the blob. Of the selections, 99 tools are of class
   `5A1BF548` and 94 tools and 17 targets name no body record (10 name two): bodies Fusion
   no longer finds, or of a linked design.
@@ -5427,8 +5436,8 @@ or null, a u64 number); then lists (u32 count, references) up to an s16 GUID; th
     holder` of `macro keyboard v2.f3z` (a tool of a linked design).
   - `base cover spring loader` of `macro keyboard v2.f3z`: Combine 2931 cuts with the same
     tool at the same place as 2869 before it, so it removes nothing, without a message.
-- **The operation**: 0 join 765, 1 cut 495, 2 four times (by elimination intersect; not
-  proved: `out/fusion-extracted/d298efa5cb46fa5474c3/4.f3d`, `fc149a5a7d76ad524c1d/155.f3d`,
+- **The operation**: 0 join 765, 1 cut 495, 2 intersect four times (proved by two boxes of our
+  own, 4000 mm³ in common; in the corpus `out/fusion-extracted/d298efa5cb46fa5474c3/4.f3d`, `fc149a5a7d76ad524c1d/155.f3d`,
   `946b88961450785ccaed/7.f3d`, `TinyEngineer.f3d`). By (operation, keep tools, new
   component): (0,0,0) 713; (1,1,0) 326; (1,0,0) 167; (0,1,0) 39; (0,0,1) 11; (2,0,0) 3;
   (1,1,1) 2; (0,1,1) 2; (2,1,0) 1. Tools: one 923, two 130, three 46, four 44, five 25, up
@@ -6200,7 +6209,8 @@ then its name.
   half with z < 0 is the one whose sense the second ReverseNormal turns. The first angle
   goes to the side the sketch's normal points to (z from −32.8 to 19.5 mm at 35° and 75°).
 - **Stitch** `16722593` (class version 0, 449 bytes; s16 `CoserSuperficie`): **u32 4, the
-  operation by its place** (a new body); five zero bytes; u32 1 and a reference to an
+  operation by its place** (a new body); four zero bytes and one that is 1 where the surfaces
+  close to a solid (a tube's wall and two patches, 25132.74 mm³); u32 1 and a reference to an
   object `2E3AC990`; a u64 (315, the number the holders carry as `DcFeatureOperationIdFlag`);
   a reference to an object `1B3B4C67`; **u32 2 and the holders of the bodies**, each one
   body selection (the records 1087, then 1092); **the item of the tolerance**
@@ -6249,9 +6259,10 @@ counted.
   piece on the side against the circle's normal; the new record is the piece on the side
   the normal points to.** Proved by the solids: the history built so in SolidCraft gives
   the stored 71779.11 mm³ exactly.
+- **A boundary of sketch curves** (a circle of our own, thickened): the holder's selections are
+  `5A1BF548` of the curves, as a path's; the sixth of the seven bytes is 1.
 - **Open**: every field of the Patch between its operation and its record (continuity, the
-  boundary's kind); a boundary of several edges or of sketch curves; which side a Split by a
-  curved surface keeps.
+  boundary's kind); which side a Split by a curved surface keeps.
 
 #### Split
 

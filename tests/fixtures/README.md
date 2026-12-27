@@ -46,4 +46,9 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/joints/linked.f3d` | a revolute joint whose offset and angle follow user parameters, one more, a motion link between them |
 | `fusion/joints/kinds.f3d` | a joint to the root's own body, a slider, a suppressed ball, a rigid group, a grounded part |
 | `fusion/joints/nested.f3d` | a component placed twice with a joint inside; two joints of the root to parts in it |
+| `fusion/features/filvarm.f3d` | a fillet of 2 to 5 mm along one edge, 4 mm at 0.4 of it |
+| `fusion/features/loft3.f3d`, `loftpt.f3d` | a loft through three circles; one from a square to a point |
+| `fusion/features/sweeptwist.f3d` | a square swept along a line with a twist |
+| `fusion/features/combine.f3d` | two boxes combined to what they have in common |
+| `fusion/features/patch.f3d`, `stitch.f3d` | a circle's patch thickened; a circle extruded as a surface, two patches on its ends, sewn to a solid |
 | `fusion/Plant Platform.f3d` | an extrude of two bodies, a join that makes them one, a cut, a chamfer, a circular pattern and a Combine of its copies |

@@ -223,7 +223,8 @@ pub(super) fn circle(design: &Design, copy: u64) -> Option<([[f64; 3]; 2], f64)>
 
 /// The selections of construction points, for the sketch points they name.
 pub(super) fn selections(design: &Design) -> Vec<u64> {
-    design.of(WORK_POINT).into_iter().flat_map(|p| design.refs_of(p, PLANE_SELECTION)).collect()
+    let tips = design.of(LOFT_SECTION).into_iter().flat_map(|s| design.refs_of(s, PROFILE)).flat_map(|h| design.refs_of(h, PLANE_SELECTION));
+    design.of(WORK_POINT).into_iter().flat_map(|p| design.refs_of(p, PLANE_SELECTION)).chain(tips).collect()
 }
 
 #[cfg(test)]

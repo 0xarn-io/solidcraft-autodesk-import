@@ -28,12 +28,14 @@ mod planes;
 mod axes;
 mod holes;
 mod points;
+mod rounds;
 mod shifts;
 pub mod joints;
 pub use names::Around;
 pub(crate) use names::face_name;
 pub use axes::{Axle, Rod};
 pub use points::{Reed, Spot};
+pub use rounds::Round;
 pub use shifts::{Anchor, Hold};
 pub use holes::{Seat, Steer};
 pub use planes::{rooted, Base, Hang, How, Reach, Stand};
@@ -693,6 +695,8 @@ pub enum Feature {
         /// Whole edges of a body it runs along instead of a sketch's curves; the second place
         /// of `sketches` then says nothing.
         edges: Option<PathEdges>,
+        /// How far the profile turns about the path to its end, an expression.
+        twist: Option<String>,
         operation: &'static str,
         /// The names of the bodies it makes or acts on, when a later feature names one.
         bodies: Vec<String>,
@@ -705,6 +709,10 @@ pub enum Feature {
         /// Of each section one point inside each of its regions, sketch coordinates in mm;
         /// none when its sketch is faces ([`face_sketch`]).
         points: Vec<Vec<V2>>,
+        /// The sections, by their place, that are a point of their sketch, and its id there.
+        tips: Vec<(usize, String)>,
+        /// The curves it follows from its first section to its last.
+        rails: Vec<Curves>,
         operation: &'static str,
         /// As a sweep's.
         bodies: Vec<String>,
@@ -728,6 +736,8 @@ pub enum Feature {
         radius: String,
         /// The one body its edges are of, by the name its maker gives it, where it is told.
         body: Option<String>,
+        /// What the radius is, and those beside it.
+        round: Round,
     },
     /// A chamfer: of one distance on both faces of each edge, of two, or of a distance and
     /// an angle.
@@ -789,6 +799,8 @@ pub enum Feature {
         thickness: String,
         /// The walls stand outside the body's faces; else inside.
         outside: bool,
+        /// Half of them stands on either side of the faces.
+        both: bool,
         /// The faces that go on smoothly from the picked ones are opened too.
         chain: bool,
     },
@@ -884,10 +896,7 @@ pub enum Feature {
     /// A Patch on one whole circular edge of a body: a surface body of one flat face.
     Patch {
         name: String,
-        /// The body by the name its maker gives it.
-        body: String,
-        /// A point on the edge, the component's coordinates in mm.
-        edge: [f64; 3],
+        on: Rim,
         /// The name of the surface body.
         made: String,
     },
@@ -909,6 +918,8 @@ pub enum Feature {
         /// An expression.
         tolerance: String,
         made: String,
+        /// They close: what it makes is a solid body.
+        solid: bool,
     },
     /// A Thicken: a surface body given a thickness to one side, as a new body or joined to
     /// one. The surface body stays.
@@ -1054,7 +1065,8 @@ impl Feature {
             Feature::Remove { body, .. } | Feature::MoveFace { body, .. } | Feature::Coil { body, .. } | Feature::Tool { named: body, .. } => vec![body],
             Feature::Thicken { surface, body, .. } => vec![surface, body],
             Feature::Surface { body, .. } | Feature::ReverseNormal { body, .. } => vec![body],
-            Feature::Patch { body, made, .. } => vec![body, made],
+            Feature::Patch { on: Rim::Edges(body, _), made, .. } => vec![body, made],
+            Feature::Patch { made, .. } => vec![made],
             Feature::Unstitch { body, made, .. } => std::iter::once(body).chain(made).collect(),
             Feature::Stitch { bodies, made, .. } => bodies.iter_mut().chain(std::iter::once(made)).collect(),
             Feature::Split { body, pieces, .. } => std::iter::once(body).chain(pieces).collect(),
@@ -1170,6 +1182,14 @@ impl Sheet {
     }
 }
 
+/// The closed line a [`Feature::Patch`] fills.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Rim {
+    /// Edges of the body of that name, a point on each (mm, the component's coordinates).
+    Edges(String, Vec<[f64; 3]>),
+    Curves(Curves),
+}
+
 /// What a [`Feature::SplitFace`] divides by.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FaceCut {
@@ -1230,6 +1250,8 @@ pub struct History {
     /// when it was picked: for a history in which the body's face is another by now
     /// ([`History::with_picked_faces`]).
     pub outlined: Vec<Outlined>,
+    /// The Thickens to one side of which the file does not tell to which.
+    pub sides: BTreeSet<String>,
     /// The fillets and chamfers whose tangent chain the file marks with 0.
     pub unchained: BTreeSet<String>,
     /// How SolidCraft is asked for a fillet or chamfer it refuses as it is usually asked, by the
@@ -1699,6 +1721,23 @@ impl History {
         })
     }
 
+    /// The histories with some of the Thickens whose side the file does not tell to the other
+    /// one, first all of them; none for more than four.
+    pub fn sides_turned(&self) -> Vec<History> {
+        let names: Vec<&String> = self.sides.iter().filter(|_| self.sides.len() <= 4).collect();
+        let with = |set: usize| {
+            let mut out = self.clone();
+            for f in &mut out.features {
+                let Feature::Thicken { name, thickness, .. } = f else { continue };
+                if names.iter().position(|n| *n == name).is_some_and(|k| set >> k & 1 == 1) {
+                    *thickness = thickness.strip_prefix('-').map_or_else(|| format!("-{thickness}"), str::to_string);
+                }
+            }
+            out
+        };
+        (1..1usize << names.len()).rev().map(with).collect()
+    }
+
     /// The history with the edge sets of its fillets in the file's order, named in that order.
     /// `None`: they stand so.
     pub fn sets_as_filed(&self) -> Option<History> {
@@ -1892,7 +1931,7 @@ impl History {
             Feature::Patch { made, .. } if !removed(Some(made)) => [1, 1],
             Feature::Unstitch { made, .. } => [made.iter().filter(|m| !removed(Some(m))).count(); 2],
             // SolidCraft may make one face of several that lie on one surface
-            Feature::Stitch { made, .. } if !removed(Some(made)) => [1, 1],
+            Feature::Stitch { made, solid: false, .. } if !removed(Some(made)) => [1, 1],
             _ => [0; 2],
         };
         self.features.iter().map(of).fold([0; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
@@ -1920,7 +1959,11 @@ impl History {
                             *place -= 1;
                         }
                     }
+                    if let Feature::Loft { rails, .. } = f {
+                        rails.iter_mut().map(|r| &mut r.sketch).filter(|p| **p > at).for_each(|p| *p -= 1);
+                    }
                     let places = match f {
+                        Feature::Patch { on: Rim::Curves(curves), .. } => std::slice::from_mut(&mut curves.sketch),
                         Feature::Extrude { sketch, .. } | Feature::Revolve { sketch, .. } | Feature::Pipe { sketch, .. } | Feature::Rib { sketch, .. } | Feature::Sheet { sketch, .. } | Feature::Coil { sketch, .. } => std::slice::from_mut(sketch),
                         Feature::Sweep { sketches, .. } => sketches.as_mut_slice(),
                         Feature::Loft { sketches, .. } => sketches.as_mut_slice(),
@@ -2066,7 +2109,11 @@ impl History {
                     }
                     dimensions::pattern_expressions(sketch, &mut |text| swapped(text));
                 }
-                Feature::Fillet { radius, .. } => *radius = swapped(radius),
+                Feature::Fillet { radius, round, .. } => {
+                    *radius = swapped(radius);
+                    round.sizes().into_iter().for_each(|size| *size = swapped(size));
+                }
+                Feature::Sweep { twist: Some(twist), .. } => *twist = swapped(twist),
                 Feature::Chamfer { distance, second, .. } => {
                     *distance = swapped(distance);
                     if let Some((_, size)) = second {
@@ -2282,7 +2329,7 @@ impl History {
                     feature
                 }
                 // the whole path, the profile square to it: SolidCraft's defaults
-                Feature::Sweep { name, sketches, points, path, edges, operation, bodies } => {
+                Feature::Sweep { name, sketches, points, path, edges, twist, operation, bodies } => {
                     let mut feature = json!({
                         "type": "sweep", "id": id, "name": name, "sketch": first + sketches[0] as u64,
                         "profiles": self.regions(sketches[0], points),
@@ -2295,6 +2342,9 @@ impl History {
                         feature["path_body"] = json!(body);
                         feature["path_edges"] = json!(points);
                         feature["whole_curves"] = json!(true);
+                    }
+                    if let Some(twist) = twist {
+                        feature["twist"] = json!(twist);
                     }
                     if !bodies.is_empty() {
                         feature[if *operation == "new_body" { "body_names" } else { "participants" }] = json!(bodies);
@@ -2354,13 +2404,16 @@ impl History {
                     feature
                 }
                 // the sections in their order, nothing else (docs/fusion/MAPPING.md "History")
-                Feature::Loft { name, sketches, points, operation, bodies } => {
-                    let sections: Vec<Value> = sketches
-                        .iter()
-                        .zip(points)
-                        .map(|(sketch, points)| json!({ "sketch": first + *sketch as u64, "profiles": self.regions(*sketch, points) }))
-                        .collect();
+                Feature::Loft { name, sketches, points, tips, rails, operation, bodies } => {
+                    let section = |(k, (sketch, points)): (usize, (&usize, &Vec<V2>))| match tips.iter().find(|t| t.0 == k) {
+                        Some((_, point)) => json!({ "sketch": first + *sketch as u64, "profiles": { "type": "all" }, "point": point }),
+                        None => json!({ "sketch": first + *sketch as u64, "profiles": self.regions(*sketch, points) }),
+                    };
+                    let sections: Vec<Value> = sketches.iter().zip(points).enumerate().map(section).collect();
                     let mut feature = json!({ "type": "loft", "id": id, "name": name, "sections": sections, "operation": operation, "component": component });
+                    if !rails.is_empty() {
+                        feature["rails"] = rails.iter().map(|c| json!({ "sketch": first + c.sketch as u64, "curves": c.ids })).collect();
+                    }
                     if !bodies.is_empty() {
                         feature[if *operation == "new_body" { "body_names" } else { "participants" }] = json!(bodies);
                     }
@@ -2437,15 +2490,26 @@ impl History {
                     feature["component"] = json!(component);
                     feature
                 }
-                Feature::Patch { name, body, edge, made } => json!({
-                    "type": "patch", "id": id, "name": name, "body": body, "edges": [edge], "profiles": { "type": "all" },
-                    "body_names": [made], "component": component,
-                }),
+                Feature::Patch { name, on, made } => {
+                    let mut feature = json!({ "type": "patch", "id": id, "name": name, "body_names": [made], "component": component });
+                    match on {
+                        Rim::Edges(body, edges) => {
+                            feature["body"] = json!(body);
+                            feature["edges"] = json!(edges);
+                            feature["profiles"] = json!({ "type": "all" });
+                        }
+                        Rim::Curves(curves) => {
+                            feature["sketch"] = json!(first + curves.sketch as u64);
+                            feature["profiles"] = json!({ "type": "curves", "loops": [curves.ids] });
+                        }
+                    }
+                    feature
+                }
                 Feature::ReverseNormal { name, body } => json!({ "type": "reverse_normal", "id": id, "name": name, "body": body, "component": component }),
                 Feature::Unstitch { name, body, faces, made } => json!({
                     "type": "unstitch", "id": id, "name": name, "body": body, "faces": faces, "body_names": made, "component": component,
                 }),
-                Feature::Stitch { name, bodies, tolerance, made } => json!({
+                Feature::Stitch { name, bodies, tolerance, made, .. } => json!({
                     "type": "stitch", "id": id, "name": name, "bodies": bodies, "tolerance": tolerance, "body_names": [made], "component": component,
                 }),
                 Feature::Thicken { name, surface, operation, body, thickness, symmetric } => {
@@ -2578,10 +2642,13 @@ impl History {
                     feature
                 }
                 // the edges that go on smoothly from the named ones are rounded too (the default)
-                Feature::Fillet { name, edges, radius, body } => {
+                Feature::Fillet { name, edges, radius, body, round } => {
                     let mut feature = json!({
                         "type": "fillet", "id": id, "name": name, "edges": edges, "radius": radius, "component": component,
                     });
+                    if let Some(style) = round.style() {
+                        feature["style"] = style;
+                    }
                     if let Some(body) = body {
                         feature["body"] = json!(body);
                     }
@@ -2646,13 +2713,13 @@ impl History {
                     }
                     feature
                 }
-                Feature::Shell { name, body, faces, thickness, outside, chain } => {
+                Feature::Shell { name, body, faces, thickness, outside, both, chain } => {
                     let mut feature = json!({ "type": "shell", "id": id, "name": name, "faces": faces, "thickness": thickness, "component": component });
                     if let Some(body) = body {
                         feature["body"] = json!(body);
                     }
-                    if *outside {
-                        feature["direction"] = json!("outside");
+                    if *outside || *both {
+                        feature["direction"] = json!(if *both { "both" } else { "outside" });
                     }
                     if *chain {
                         feature["tangent_chain"] = json!(true);
@@ -4884,7 +4951,8 @@ fn loft_header(design: &Design, id: u64) -> Option<LoftHeader> {
     design.reference(&mut c)?;
     let n = c.count(11)?;
     let sections: Vec<u64> = (0..n).map(|_| design.reference(&mut c)?.id()).collect::<Option<_>>()?;
-    if c.u32()? != u32::MAX {
+    // 0 in a loft with rails made in the program of 2026
+    if ![0, u32::MAX].contains(&c.u32()?) {
         return None;
     }
     let first = end(&mut c)?;
@@ -4902,6 +4970,8 @@ struct LoftSection {
     holder: u64,
     /// What was picked: 2 regions of a sketch, 3 a face, 4 a point, 6 single sketch curves.
     kind: u32,
+    /// Of a point its place, mm in the component's coordinates.
+    tip: Option<[f64; 3]>,
 }
 
 /// The section `id` of the loft `loft`.
@@ -4912,6 +4982,7 @@ fn loft_section(design: &Design, id: u64, loft: u64) -> Option<LoftSection> {
         return None;
     }
     let points = c.count(24)?;
+    let mut lies = Cursor { d, p: c.p };
     c.take(points * 24)?;
     // class version 0 has no entries
     let entries = match design.class_version(id) {
@@ -4932,7 +5003,12 @@ fn loft_section(design: &Design, id: u64, loft: u64) -> Option<LoftSection> {
     }
     let holder = design.reference(&mut c)?.id().filter(|h| design.group(*h) == PROFILE)?;
     let kind = c.u32()?;
-    (c.p == d.len()).then_some(LoftSection { mapped: points.max(entries), holder, kind })
+    // a point says there where it lies
+    let tip = match (kind, points, entries) {
+        (4, 1, 0) => f64s::<3>(&mut lies).map(|at| at.map(|x| num(x * MM))),
+        _ => None,
+    };
+    (c.p == d.len()).then_some(LoftSection { mapped: if tip.is_some() { 0 } else { points.max(entries) }, holder, kind, tip })
 }
 
 /// The operation of a Loft that is its sections of sketch regions or faces and nothing else, the
@@ -4955,7 +5031,8 @@ fn plain_loft(header: &LoftHeader, sections: &[Option<LoftSection>]) -> Result<&
         match section.as_ref().map(|s| s.kind) {
             None => return no("loft-section", "not read", "has a section that is not read"),
             Some(2 | 3) => {}
-            Some(4) => return no("loft-section", "a point", "has a point as a section"),
+            Some(4) if section.as_ref().is_some_and(|s| s.tip.is_some()) => {}
+            Some(4) => return no("loft-section", "a point", "has a point as a section that is not read"),
             Some(6) => return no("loft-section", "single sketch curves", "has single sketch curves as a section, which bound no region"),
             Some(kind) => return no("loft-section", &format!("kind {kind}"), "has a section of a kind that is not read"),
         }
@@ -4964,12 +5041,12 @@ fn plain_loft(header: &LoftHeader, sections: &[Option<LoftSection>]) -> Result<&
         return no("loft-section", &format!("{} sections", sections.len()), "has a number of sections that is not read");
     }
     // nothing that shapes the body between its sections is written: none may be there
-    if !header.rails.is_empty() {
-        return no("loft-rails", "", "follows rails");
-    }
-    for (end, at) in header.ends.iter().zip(["first", "last"]) {
+    let ends = [sections.first(), sections.last()].map(|s| s.and_then(|s| s.as_ref()).is_some_and(|s| s.tip.is_some()));
+    for ((end, at), tip) in header.ends.iter().zip(["first", "last"]).zip(ends) {
         match (end.kind, end.items) {
             (0, [None, None]) => {}
+            // it closes in the point, sharp
+            (4, [None, None]) if tip => {}
             (3, [Some(_), Some(_)]) => return no("loft-condition", "direction", &format!("leaves its {at} section in a direction of its own")),
             (1, [None, Some(_)]) => return no("loft-condition", "tangent", &format!("leaves its {at} section tangent to the faces beside it")),
             _ => return no("loft-condition", "not read", &format!("has a condition at its {at} section that is not read")),
@@ -4979,14 +5056,10 @@ fn plain_loft(header: &LoftHeader, sections: &[Option<LoftSection>]) -> Result<&
         return no("loft-points", "", "has points of its sections mapped by hand");
     }
     // the fourth says nothing about the body (FORMAT.md "Loft")
-    if header.flags[..3] != [1; 3] || header.flags[3] > 1 || header.solid != 1 || header.ends.iter().any(|e| e.a != 0) {
+    if header.flags[..3] != [1; 3] || header.flags[3] > 1 || header.solid != 1 || header.ends.iter().any(|e| e.a != 0 && !(e.a == 6 && !header.rails.is_empty())) {
         let f = header.flags;
         let what = format!("{:02x} {:02x} {:02x} {:02x}, {:02x}, {} {}", f[0], f[1], f[2], f[3], header.solid, header.ends[0].a, header.ends[1].a);
         return no("loft-flags", &what, "has flags that are not read");
-    }
-    // between two sections SolidCraft's faces are Fusion's; its surface through more is another
-    if sections.len() > 2 {
-        return no("loft-through", &format!("{} sections", sections.len()), "runs through more than two sections, where SolidCraft's surface is not Fusion's");
     }
     Ok(operation)
 }
@@ -6810,7 +6883,9 @@ fn circle_copy(design: &Design, copy: u64) -> Option<([f64; 3], [f64; 3], [f64; 
 /// A Patch's operation, as an extrude's (docs/fusion/FORMAT.md "Patch").
 fn patch_operation(design: &Design, id: u64) -> Option<u32> {
     let mut c = surface_lead(design, id)?;
-    (c.take(7)? == [0; 7]).then(|| c.u32())?
+    // the sixth is 1 in some
+    let lead = c.take(7)?;
+    (lead[..5] == [0; 5] && lead[5] < 2 && lead[6] == 0).then(|| c.u32())?
 }
 
 /// The holders a ReverseNormal lists (docs/fusion/FORMAT.md "ReverseNormal").
@@ -6847,7 +6922,8 @@ struct StitchRecord {
 fn stitch_record(design: &Design, id: u64) -> Option<StitchRecord> {
     let mut c = surface_lead(design, id)?;
     let operation = c.u32()?;
-    if c.take(5)? != [0; 5] || c.u32()? != 1 {
+    // the fifth is 1 in one whose surfaces close
+    if c.take(4)? != [0; 4] || c.u8()? > 1 || c.u32()? != 1 {
         return None;
     }
     let first = design.reference(&mut c)?.id()?;
@@ -7104,6 +7180,25 @@ fn thickened(design: &Design, record: &ThickenRecord, thickness: bool, sheets: &
         (true, _) => "to both sides and joins it to a body",
     };
     no("thicken-surface", &format!("body made by {kind}"), &format!("thickens a surface body made by {kind} {how}: a history holds surface bodies of Forms, and of lofts and extrudes it writes as surfaces, only"))
+}
+
+/// Whether the body of the record `id` is a surface: the number behind the text `0_` and an
+/// id in its body object is 4, of a solid 2 (docs/fusion/FORMAT.md "Combine").
+fn open_body(design: &Design, id: u64) -> bool {
+    let kind = || {
+        let d = design.bytes(body_record(design, id)?.0);
+        let at = d.windows(4).position(|w| w == [b'0', 0, b'_', 0])?;
+        let mut c = Cursor { d, p: at.checked_sub(4)? };
+        c.s16()?.strip_prefix("0_").filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))?;
+        c.u32()
+    };
+    design.group(id) == BODY_RECORD && kind() == Some(4)
+}
+
+/// The one body the feature `f` made, when that is a surface.
+fn made_open(design: &Design, records: &HashMap<u64, Vec<u64>>, f: u64) -> Option<u64> {
+    let [body] = records.get(&f)?[..] else { return None };
+    open_body(design, body).then_some(body)
 }
 
 /// The record of the surface body the feature `f` made, when one of the features `later`
@@ -13977,6 +14072,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     let mut far_halves: BTreeSet<u64> = BTreeSet::new();
     // (the feature, whether its second size, the parameter)
     let mut surface_sizes: Vec<(usize, bool, &Parameter)> = Vec::new();
+    // the sizes of a fillet beside its radius, by their order in it, and a sweep's twist
+    let mut shape_sizes: Vec<(usize, usize, &Parameter)> = Vec::new();
     // the rails that stand in sketches of their own, and their curves
     let (mut own_rails, mut rails_drawn): (usize, BTreeSet<u64>) = (0, BTreeSet::new());
     // the bodies a Combine used up or a RemoveBody removed
@@ -14135,6 +14232,27 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             }
         };
     }
+    // the rails of a loft, as curves of written sketches
+    macro_rules! follow_rails {
+        ($header:expr, $own:expr, $me:expr) => {{
+            let mut rails: Vec<Curves> = Vec::with_capacity($header.rails.len());
+            for (k, &holder) in $header.rails.iter().enumerate() {
+                // a rail that is not in a plane parallel to its sketch's gets a sketch of its own
+                if let Ok(path) = sketch_path(design, shared, component, &sketches, &out.features, holder) {
+                    rails.push(Curves { sketch: path.place, ids: path.ids });
+                    continue;
+                }
+                let picks = path_picks(design, holder).map_err(|(what, why)| refusal("loft-rails", what, $me(why)))?;
+                let rail = rail(design, &picks).map_err(|(what, why)| refusal("loft-rails", what, $me(why)))?;
+                rails_drawn.extend(rail.curves.iter().map(|c| c.object));
+                let sketch = Feature::Sketch { name: unique(format!("{} (rail {})", $own, k + 1)), plane: Some(rail.plane.map(|v| v.map(num))), sketch: tables(&rail.curves) };
+                rails.push(Curves { sketch: out.features.len(), ids: curve_ids(&sketch) });
+                out.features.push(sketch);
+                own_rails += 1;
+            }
+            rails
+        }};
+    }
     // what the feature written last hangs on
     macro_rules! hangs {
         ($on:expr) => {
@@ -14256,7 +14374,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             let operation = match c.operation {
                 0 => "join",
                 1 => "cut",
-                _ => return Err(refusal("combine-kind", "intersect", me("has the operation 2, whose meaning is not proved"))),
+                _ => "intersect",
             };
             let body = |record: u64| format!("Body {record}");
             // a result in a new component: that component's first feature, whose blob keeps a
@@ -14450,8 +14568,19 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 return Err(refusal("scale", "factor not read", me("has a factor whose parameter is not read")));
             };
             // a point of a sketch may lie in another component, whose coordinates it then has
+            let mark = |object: u64, number: u64| {
+                let Feature::Sketch { name, .. } = &out.features[sketches.get(&object)?.place] else { return None };
+                let sized = &sized_sketches.iter().find(|s| s.0 == *name)?.2;
+                sized.marks.iter().any(|m| m.0 == number).then_some(())
+            };
+            // the origin, a construction point, or a point of a sketch of this component
+            let of_ours = || {
+                let selection = holes::selection(design, m.point)?;
+                points::point_named(design, selection).map(|_| ()).or_else(|| holes::point_pick(design, selection).and_then(|(s, n)| mark(s, n)))
+            };
             let point = match hole_point(design, m.point) {
                 Some((point, PICKED_POINT)) => point,
+                Some((point, _)) if of_ours().is_some() => point,
                 Some((_, kind)) => return Err(refusal("scale", &format!("point of the kind {kind}"), me("is made about a point of a kind that is not read"))),
                 None => return Err(refusal("scale", "point not read", me("has a point that is not read"))),
             };
@@ -15048,15 +15177,40 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     rounds += 1;
                     let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
                     let body = known.edged(&design, only, [Some(holder), None], &mut out.features);
-                    out.features.push(Feature::Fillet { name: unique(named(d, "Fillet", place)), edges, radius: format!("{} mm", num(radius)), body });
+                    out.features.push(Feature::Fillet { name: unique(named(d, "Fillet", place)), edges, radius: format!("{} mm", num(radius)), body, round: Round::Plain });
                     continue;
                 }
-                let (picked, faces, no_chain) = match (rule, &roles[..]) {
-                    (Some(holder), ["Radius" | "radius"]) => (Some(holder), None, false),
+                let shaped = rounds::shaped(design, set).filter(|_| rule.is_none());
+                let (picked, faces, no_chain) = match (rule, &roles[..], &shaped) {
+                    (Some(holder), ["Radius" | "radius"], _) => (Some(holder), None, false),
+                    (_, _, Some(s)) => (s.edges, s.faces, s.no_chain && s.chord.is_some()),
                     _ => edge_set(&design, set, &roles).map_err(|(code, what, why)| refusal(code, what, me(&why)))?,
                 };
                 rules += usize::from(rule.is_some());
-                let radius = own.iter().copied().find(|p| matches!(p.role.as_str(), "Radius" | "radius"));
+                let size = |item: &u64, role: &str| by_item.get(item).copied().filter(|p| p.role == role && p.value.is_finite());
+                let mut round = Round::Plain;
+                let mut others: Vec<&Parameter> = Vec::new();
+                let radius = match &shaped {
+                    None => own.iter().copied().find(|p| matches!(p.role.as_str(), "Radius" | "radius")),
+                    Some(s) => match s.chord {
+                        Some(chord) => {
+                            round = Round::Chord;
+                            size(&chord, "ChordLen")
+                        }
+                        None => {
+                            let unread = || refusal("fillet-kind", "variable radius: sizes not read", me("has a radius that changes along its edge by parameters that are not read"));
+                            let between: Option<Vec<(f64, String)>> = s.places.iter().map(|p| Some((size(p, "MidParams")?.value, String::new()))).collect();
+                            let radii: Option<Vec<&Parameter>> = s.radii.iter().zip(["StartRadius", "EndRadius"].into_iter().chain(std::iter::repeat("MidRadius"))).map(|(r, role)| size(r, role)).collect();
+                            let (between, radii) = between.zip(radii).ok_or_else(unread)?;
+                            let Some(start) = s.edges.filter(|_| s.faces.is_none()).and_then(|h| rounds::start_of(design, h)) else {
+                                return Err(refusal("fillet-kind", "variable radius: not one edge", me("has a radius that changes along several edges, or along one that is not read")));
+                            };
+                            others.extend(&radii[1..]);
+                            round = Round::Changing { start, end: String::new(), between };
+                            Some(radii[0])
+                        }
+                    },
+                };
                 let Some(radius) = radius.filter(|p| p.value * MM > 1e-7) else {
                     return Err(refusal("fillet-kind", "no radius", me("has no radius")));
                 };
@@ -15069,10 +15223,13 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     continue;
                 }
                 by_faces += usize::from(faces.is_some());
-                if !wanted.iter().any(|p| std::ptr::eq(*p, radius)) {
-                    wanted.push(radius);
+                for p in std::iter::once(radius).chain(others.iter().copied()) {
+                    if !wanted.iter().any(|w| std::ptr::eq(*w, p)) {
+                        wanted.push(p);
+                    }
                 }
                 distances.push((out.features.len(), radius));
+                shape_sizes.extend(others.into_iter().enumerate().map(|(k, p)| (out.features.len(), k, p)));
                 let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
                 let body = known.edged(&design, only, [picked, faces], &mut out.features);
                 let name = unique(named(d, "Fillet", place));
@@ -15081,7 +15238,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     out.unchained.insert(name.clone());
                 }
                 placed.push((name.clone(), filed.iter().position(|s| *s == set).unwrap_or_default()));
-                out.features.push(Feature::Fillet { name, edges, radius: String::new(), body });
+                out.features.push(Feature::Fillet { name, edges, radius: String::new(), body, round });
             }
             if !placed.is_sorted_by_key(|s| s.1) {
                 out.reordered.push(placed);
@@ -15259,11 +15416,15 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             let Some(shell) = shell_record(&design, f) else {
                 return Err(refusal("shell", "record not read", me("has a record that is not read")));
             };
+            let value = |item: u64| by_item.get(&item).map(|p| p.value);
             let (item, role, outside) = match (shell.inside, shell.outside) {
                 (Some(item), None) => (item, "innerThickness", false),
                 (None, Some(item)) => (item, "outerThickness", true),
-                _ => return Err(refusal("shell", "walls on both sides", me("has walls on both sides of its faces"))),
+                // SolidCraft puts half of one thickness on either side
+                (Some(item), Some(other)) if value(item).zip(value(other)).is_some_and(|(a, b)| (a - b).abs() < 1e-9) => (item, "innerThickness", false),
+                _ => return Err(refusal("shell", "walls on both sides", me("has walls of two thicknesses, one on either side of its faces"))),
             };
+            let both = shell.inside.is_some() && shell.outside.is_some();
             let Some(thickness) = by_item.get(&item).copied().filter(|p| p.role == role && p.value.is_finite() && p.value > 0.0 && LENGTHS.contains(&p.unit.as_str())) else {
                 return Err(refusal("shell", "record not read", me("has a thickness whose parameter is not read")));
             };
@@ -15302,7 +15463,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             }
             for (body, faces) in parts {
                 walls.push((out.features.len(), thickness, false));
-                out.features.push(Feature::Shell { name: unique(named(d, "Shell", place)), body, faces, thickness: String::new(), outside, chain: shell.chain });
+                out.features.push(Feature::Shell { name: unique(named(d, "Shell", place)), body, faces, thickness: String::new(), outside, both, chain: shell.chain });
             }
             continue;
         }
@@ -15317,25 +15478,38 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             let ([holder], [made]) = (&design.refs_of(f, PROFILE)[..], records.get(&f).map(Vec::as_slice).unwrap_or_default()) else {
                 return no("record not read", "has several boundaries or makes several bodies");
             };
-            let Some([selection]) = held(design, *holder).as_deref().map(|l| <[u64; 1]>::try_from(l).ok()).flatten() else {
-                return no("boundary of several edges", "has a boundary of several edges");
+            let picks = held(design, *holder).unwrap_or_default();
+            let on = if !picks.is_empty() && picks.iter().all(|s| design.group(*s) == PLANE_SELECTION) {
+                if transform(design, *holder).is_some_and(|t| !alike(&t, &IDENTITY)) {
+                    return no("boundary of a component that stood elsewhere", "has a boundary of a component that stood elsewhere");
+                }
+                let run = sketch_path(design, shared, component, &sketches, &out.features, *holder).map_err(|(what, why)| refusal("patch", what, me(&why)))?;
+                Rim::Curves(Curves { sketch: run.place, ids: run.ids })
+            } else {
+                let circle = match picks[..] {
+                    [selection] if design.group(selection) == FACES_PROFILE => match selection_copies(design, selection, false).as_deref() {
+                        Some([copy]) => circle_copy(design, *copy),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let edges = match circle {
+                    Some(circle) => vec![[0, 1, 2].map(|k| num(circle.0[k] + circle.3 * circle.2[k]))],
+                    None if picks.len() > 1 => edge_points(design, None, *holder).map_err(|(what, why)| refusal("patch", what, me(&why)))?,
+                    None => return no("boundary that is no whole circle", "has a boundary of one edge that is not one whole circle"),
+                };
+                let of: BTreeSet<u64> = picks.iter().flat_map(|s| design.refs_of(*s, BODY_RECORD)).collect();
+                let [of] = of.into_iter().collect::<Vec<u64>>()[..] else {
+                    return no("body not found", "has a boundary whose one body is not found");
+                };
+                let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
+                let body = known.named(design, &[of], &mut out.features).map_err(|(what, why)| refusal("patch", &what, me(&why)))?.swap_remove(0);
+                Rim::Edges(body, edges)
             };
-            let circle = match selection_copies(design, selection, false).as_deref() {
-                Some([copy]) if design.group(selection) == FACES_PROFILE => circle_copy(design, *copy),
-                _ => None,
-            };
-            let Some(circle) = circle else {
-                return no("boundary that is no whole circle", "has a boundary that is not one whole circle");
-            };
-            let [of] = design.refs_of(selection, BODY_RECORD)[..] else {
-                return no("body not found", "has a boundary whose body is not found");
-            };
-            let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
-            let body = known.named(design, &[of], &mut out.features).map_err(|(what, why)| refusal("patch", &what, me(&why)))?.swap_remove(0);
-            let on = [0, 1, 2].map(|k| num(circle.0[k] + circle.3 * circle.2[k]));
             surfaces.insert(*made);
             mirrored.insert(*made);
-            out.features.push(Feature::Patch { name: unique(named(d, "Patch", place)), body, edge: on, made: format!("Body {made}") });
+            sheets.push((f, None));
+            out.features.push(Feature::Patch { name: unique(named(d, "Patch", place)), on, made: format!("Body {made}") });
             continue;
         }
         if design.group(f) == REVERSE_NORMAL {
@@ -15425,18 +15599,21 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 surfaces.remove(r);
                 gone.insert(*r);
             }
-            surfaces.insert(made);
+            let solid = !open_body(design, made);
             mirrored.insert(made);
-            sheets.push((f, None));
-            if held.iter().all(|r| turned_over.contains(r)) {
-                turned_over.insert(made);
+            if !solid {
+                surfaces.insert(made);
+                sheets.push((f, None));
+                if held.iter().all(|r| turned_over.contains(r)) {
+                    turned_over.insert(made);
+                }
             }
             // SolidCraft's sewn surface faces as its first body does, the file's as the half
             // on the far side of the sketch
             let mut held = held;
             held.sort_by_key(|r| !far_halves.contains(r));
             surface_sizes.push((out.features.len(), false, tolerance));
-            out.features.push(Feature::Stitch { name: unique(named(d, "Stitch", place)), bodies: held.iter().map(|r| format!("Body {r}")).collect(), tolerance: String::new(), made: format!("Body {made}") });
+            out.features.push(Feature::Stitch { name: unique(named(d, "Stitch", place)), bodies: held.iter().map(|r| format!("Body {r}")).collect(), tolerance: String::new(), made: format!("Body {made}"), solid });
             continue;
         }
         if design.group(f) == THICKEN {
@@ -15449,25 +15626,23 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             let Some(thickness) = thickness else { continue };
             // SolidCraft's own surface has a front of its own, the file's sign counts along its
             let sheet = body_record(design, surface).and_then(|b| sheets.iter().find(|s| s.0 == b.1));
+            let mut untold = false;
             let turned = match sheet {
                 Some(_) if turned_over.contains(&surface) => !record.symmetric,
-                Some((maker, None)) if !record.symmetric && design.group(*maker) != LOFT => {
-                    return Err(refusal("thicken-side", "of a sewn surface", me("thickens a sewn surface to one side: which one is not told")));
+                // the solids tell it (History::sides_turned)
+                Some((_, None)) if !record.symmetric => {
+                    untold = true;
+                    false
                 }
-                Some((_, front)) if !record.symmetric => {
-                    let no = |what: &str, why: &str| refusal("thicken-side", what, me(why));
-                    let Some((at, normal)) = front else {
-                        return Err(no("of a loft", "thickens a loft's surface to one side: which one is not told"));
-                    };
+                Some((_, Some((at, normal)))) if !record.symmetric => {
                     let picks = record.holders.iter().filter_map(|h| held(design, *h)).flatten();
                     let numbers: Vec<u64> = picks.filter_map(|s| face_copies(design, s)).flatten().collect();
                     let stored = shared.stored.get_or_init(|| (shared.faces)());
                     let kept = shared.kept.get_or_init(|| kept_records(design));
                     let faces = numbered_faces(stored, kept, component, &numbers);
-                    let Some(outward) = facing(&faces.into_iter().flatten().collect::<Vec<_>>(), *at) else {
-                        return Err(no("face not kept", "thickens an extrude's surface to one side: the file keeps no copy of its face that tells which one"));
-                    };
-                    dot(outward, *normal) < 0.0
+                    let outward = facing(&faces.into_iter().flatten().collect::<Vec<_>>(), *at);
+                    untold = outward.is_none();
+                    outward.is_some_and(|outward| dot(outward, *normal) < 0.0)
                 }
                 _ => false,
             };
@@ -15501,7 +15676,11 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             for back in [false, true].into_iter().take(1 + usize::from(record.symmetric && !both)) {
                 walls.push((out.features.len(), thickness, back != turned));
                 let operation = if back { "join" } else { operation };
-                out.features.push(Feature::Thicken { name: unique(name.clone()), surface: surface.clone(), operation, body: body.clone(), thickness: String::new(), symmetric: both });
+                let name = unique(name.clone());
+                if untold {
+                    out.sides.insert(name.clone());
+                }
+                out.features.push(Feature::Thicken { name, surface: surface.clone(), operation, body: body.clone(), thickness: String::new(), symmetric: both });
             }
             continue;
         }
@@ -16641,13 +16820,18 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 None => Ok(None),
                 Some(item) => by_item.get(&item).copied().filter(|p| p.role == role && p.value.is_finite()).map(|p| Some(p.value)).ok_or(()),
             };
+            let mut twist = None;
             for (item, role, code, what) in [(header.others[2], "TaperAngle", "sweep-taper", "has a taper angle"), (header.others[3], "TwistAngle", "sweep-twist", "has a twist angle")] {
                 match value(item, role) {
                     Ok(None) => {}
                     Ok(Some(v)) if v.abs() <= 1e-9 => {}
+                    Ok(Some(_)) if code == "sweep-twist" => twist = item.and_then(|i| by_item.get(&i).copied()),
                     Ok(Some(_)) => return Err(refusal(code, "", me(what))),
                     Err(()) => return Err(refusal(code, "not read", me(&format!("{what} that is not read")))),
                 }
+            }
+            if let Some(p) = twist.filter(|p| !wanted.iter().any(|w| std::ptr::eq(*w, *p))) {
+                wanted.push(p);
             }
             let (Ok(Some(against)), Ok(Some(along))) = (value(header.against, "AgainstDistance"), value(header.along, "AlongDistance")) else {
                 return Err(refusal("sweep-extent", "distances not read", me("has distances along its path that are not read")));
@@ -16739,7 +16923,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
                 let body = known.named(design, &[of], &mut out.features).map_err(|(what, why)| no(&what, &why))?.swap_remove(0);
                 let bodies = known.acted(design, f, false, &mut out.features);
-                out.features.push(Feature::Sweep { name: unique(named(d, "Sweep", place)), sketches: [sketch.place; 2], points, path: Vec::new(), edges: Some(PathEdges { body, points: at }), operation, bodies });
+                shape_sizes.extend(twist.map(|p| (out.features.len(), 0, p)));
+                out.features.push(Feature::Sweep { name: unique(named(d, "Sweep", place)), sketches: [sketch.place; 2], points, path: Vec::new(), edges: Some(PathEdges { body, points: at }), twist: None, operation, bodies });
                 continue;
             }
             // its path: a part of one edge of a body, drawn as an arc in a sketch of its own
@@ -16757,7 +16942,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 }
                 let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
                 let bodies = known.acted(design, f, false, &mut out.features);
-                out.features.push(Feature::Sweep { name, sketches: [sketch.place, drawn], points, path: ids, edges: None, operation, bodies });
+                shape_sizes.extend(twist.map(|p| (out.features.len(), 0, p)));
+                out.features.push(Feature::Sweep { name, sketches: [sketch.place, drawn], points, path: ids, edges: None, twist: None, operation, bodies });
                 continue;
             }
             // its path: curves of one sketch, each named once
@@ -16770,12 +16956,14 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             }
             let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
             let bodies = known.acted(design, f, false, &mut out.features);
+            shape_sizes.extend(twist.map(|p| (out.features.len(), 0, p)));
             out.features.push(Feature::Sweep {
                 name: unique(named(d, "Sweep", place)),
                 sketches: [sketch.place, run.place],
                 points,
                 path: run.ids,
                 edges: None,
+                twist: None,
                 operation,
                 bodies,
             });
@@ -16815,7 +17003,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             }
             let run = sketch_path(design, shared, component, &sketches, &out.features, path).map_err(|(what, why)| refusal("pipe-path", what, me(&why)))?;
             // it starts at an end of its path
-            whole_path(against, along, run.ends.is_empty(), true, false).map_err(|what| refusal("pipe-extent", what, me("runs its path in a way that is not read")))?;
+            whole_path(against, along, run.ends.is_empty(), true, true).map_err(|what| refusal("pipe-extent", what, me("runs its path in a way that is not read")))?;
             // the two distances, and the thickness of a bar, which the file keeps for nothing
             sweep_parameters += header.items.iter().flatten().filter(|i| by_item.contains_key(i)).count() - if wall.is_some() { 2 } else { 1 };
             for p in std::iter::once(size).chain(wall) {
@@ -16959,7 +17147,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 return Err(refusal("loft-header", &format!("class version {}", design.class_version(f)), me("has a header that is not read")));
             };
             let sections: Vec<Option<LoftSection>> = header.sections.iter().map(|s| loft_section(design, *s, f)).collect();
-            if let Some(body) = sheet_of(design, f, &list[place..]).filter(|_| header.flags[2] == 0 || header.solid == 0) {
+            if let Some(body) = sheet_of(design, f, &list[place..]).or_else(|| made_open(design, &records, f)).filter(|_| header.flags[2] == 0 || header.solid == 0) {
                 sheet_loft(&header, &sections).map_err(|(code, what, why)| refusal(code, &what, me(&why)))?;
                 let placed = |holder: u64| transform(design, holder).is_none_or(|t| alike(&t, &IDENTITY));
                 let holders: Vec<u64> = sections.iter().flatten().map(|s| s.holder).collect();
@@ -16971,24 +17159,11 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 for holder in holders {
                     through.push(run(holder, &out.features).map_err(|(what, why)| refusal("loft-section", &format!("of a surface: {what}"), me(&format!("has a section that {why}"))))?);
                 }
-                let mut rails = Vec::with_capacity(header.rails.len());
                 let own = named(d, "Loft", place);
-                for (k, &holder) in header.rails.iter().enumerate() {
-                    // a rail that is not in a plane parallel to its sketch's gets a sketch of its own
-                    if let Ok(path) = run(holder, &out.features) {
-                        rails.push(path);
-                        continue;
-                    }
-                    let picks = path_picks(design, holder).map_err(|(what, why)| refusal("loft-rails", what, me(why)))?;
-                    let rail = rail(design, &picks).map_err(|(what, why)| refusal("loft-rails", what, me(why)))?;
-                    rails_drawn.extend(rail.curves.iter().map(|c| c.object));
-                    let sketch = Feature::Sketch { name: unique(format!("{own} (rail {})", k + 1)), plane: Some(rail.plane.map(|v| v.map(num))), sketch: tables(&rail.curves) };
-                    rails.push(Curves { sketch: out.features.len(), ids: curve_ids(&sketch) });
-                    out.features.push(sketch);
-                    own_rails += 1;
-                }
+                let rails = follow_rails!(header, own, me);
                 makers.insert(f, out.features.len());
                 sheets.push((f, None));
+                surfaces.insert(body);
                 out.features.push(Feature::Surface { name: unique(own), body: format!("Body {body}"), sheet: Sheet::Loft { sections: through, rails } });
                 continue;
             }
@@ -16996,9 +17171,32 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             let mut places: Vec<usize> = Vec::new();
             let mut points: Vec<Vec<V2>> = Vec::new();
             let mut seen: Vec<u64> = Vec::new();
-            let name = unique(named(d, "Loft", place));
-            for LoftSection { holder, kind, .. } in sections.iter().flatten() {
+            let mut tips: Vec<(usize, String)> = Vec::new();
+            let own = named(d, "Loft", place);
+            let name = unique(own.clone());
+            for (nth, LoftSection { holder, kind, tip, .. }) in sections.iter().flatten().enumerate() {
                 let holder = *holder;
+                if let Some(at) = tip {
+                    // the point of its sketch where that is written with it, else one drawn there
+                    let drawn = held(design, holder).filter(|l| l.len() == 1).and_then(|l| holes::point_pick(design, l[0])).and_then(|(object, number)| {
+                        let sketch = sketches.get(&object)?;
+                        let Feature::Sketch { name, .. } = &out.features[sketch.place] else { return None };
+                        let sized = &sized_sketches.iter().find(|s| s.0 == *name)?.2;
+                        sized.marks.iter().find(|m| m.0 == number).map(|(_, id, _)| (sketch.place, id.clone()))
+                    });
+                    let (sketch, id) = drawn.unwrap_or_else(|| {
+                        let mut sketch = tables(&[]);
+                        if let Some(points) = sketch["points"].as_array_mut() {
+                            points.push(json!({ "id": "p1", "pos": [0.0, 0.0], "fixed": true }));
+                        }
+                        out.features.push(Feature::Sketch { name: unique(format!("{name} (point)")), plane: Some([*at, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]), sketch });
+                        (out.features.len() - 1, "p1".to_string())
+                    });
+                    tips.push((nth, id));
+                    places.push(sketch);
+                    points.push(Vec::new());
+                    continue;
+                }
                 if *kind == 3 {
                     let no = |(what, why): (&str, &str)| refusal("loft-section", &format!("a face: {what}"), me(&format!("has a section that {why}")));
                     let (at, normal) = match design.refs_of(holder, FACES_PROFILE)[..] {
@@ -17056,12 +17254,16 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 places.push(sketch.place);
                 points.push(inside);
             }
+            if header.rails.iter().any(|h| transform(design, *h).is_some_and(|t| !alike(&t, &IDENTITY))) {
+                return Err(refusal("profile-sketch", "a loft's, of a component that stood elsewhere", me("has a rail of a component that stood elsewhere")));
+            }
+            let rails = follow_rails!(header, own, me);
             if operation == "new_body" {
                 makers.insert(f, out.features.len());
             }
             let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
             let bodies = known.acted(design, f, false, &mut out.features);
-            out.features.push(Feature::Loft { name, sketches: places, points, operation, bodies });
+            out.features.push(Feature::Loft { name, sketches: places, points, tips, rails, operation, bodies });
             continue;
         }
         let me = |what: &str| format!("the extrude {} (object {f}) {what}", named(d, "Extrude", place));
@@ -17469,12 +17671,14 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             lettered = Some((*key, points));
             texts_drawn += lettering.len();
         }
-        let Some(object) = wall.as_ref().map(|w| w.0).or(found.first().map(|x| x.0)).or(lettered.as_ref().map(|l| l.0)) else {
+        let sheet = sheet_of(design, f, &list[place..]).or_else(|| made_open(design, &records, f)).filter(|_| lettering.is_empty());
+        // a surface along a region's outline
+        let outline = sheet.is_some() && wall.is_none() && !found.is_empty();
+        let Some(object) = wall.as_ref().map(|w| w.0).or(found.first().map(|x| x.0)).or(lettered.as_ref().map(|l| l.0)).filter(|_| !outline) else {
             // what its holders name instead (FORMAT.md "Extrude", "Profiles that are no regions")
             let held = |group: &str| design.refs_of(f, PROFILE).iter().any(|h| !ends.contains(&Some(*h)) && !design.refs_of(*h, group).is_empty());
             // a surface: SolidCraft extrudes the curves as one
-            let body = sheet_of(design, f, &list[place..]).filter(|_| held(PLANE_SELECTION) && lettering.is_empty());
-            if let Some(body) = body {
+            if let Some(body) = sheet.filter(|_| outline || held(PLANE_SELECTION)) {
                 let no = |what: &str, why: &str| refusal("extrude-surface", what, me(&format!("makes a surface and {why}")));
                 let Some(distance) = distance.filter(|_| operation == "new_body" && header.start == 0 && !more.two) else {
                     return Err(no("not by a distance from its sketch", "does not run by a distance from its sketch"));
@@ -17482,7 +17686,14 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 if more.values.iter().any(|v| v.0 == "taper") {
                     return Err(no("with a taper angle", "has a taper angle"));
                 }
-                let (object, chains) = thin_curves(design, &holders, false).map_err(|(what, why)| no(what, why))?;
+                let (object, chains) = if outline {
+                    let regions: Vec<u64> = holders.iter().flat_map(|h| design.refs_of(*h, SELECTION)).collect();
+                    let whole = ("a region of parts of curves", "is of a region that is not one loop of whole sketch curves");
+                    region_curves(design, &regions).and_then(|(of, chains)| chains.filter(|c| c.len() == 1).map(|c| (of, c)).ok_or(whole))
+                } else {
+                    thin_curves(design, &holders, false)
+                }
+                .map_err(|(what, why)| no(what, why))?;
                 let Some(sketch) = sketches.get(&object) else {
                     let (what, why) = sketch_missing(design, shared, component, object);
                     return Err(refusal("profile-sketch", what, me(&format!("has a profile of the sketch {object}, which {why}"))));
@@ -17507,6 +17718,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 distances.push((out.features.len(), distance));
                 makers.insert(f, out.features.len());
                 sheets.push((f, Some(front)));
+                surfaces.insert(body);
                 out.features.push(Feature::Surface {
                     name: unique(named(d, "Extrude", place)),
                     body: format!("Body {body}"),
@@ -17849,7 +18061,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     remove_beside!(list.len());
     // of a surface body only number and faces are compared
     let sheet = |f: &Feature| match f {
-        Feature::Surface { name, body: made, .. } | Feature::Patch { name, made, .. } | Feature::Stitch { name, made, .. } if out.reshaped(made) => Some(name.clone()),
+        Feature::Surface { name, body: made, .. } | Feature::Patch { name, made, .. } | Feature::Stitch { name, made, solid: false, .. } if out.reshaped(made) => Some(name.clone()),
         Feature::Unstitch { name, made, .. } if made.iter().any(|m| out.reshaped(m)) => Some(name.clone()),
         _ => None,
     };
@@ -17858,7 +18070,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     }
     // reading on past a refusal: the feature stepped over may be the extrude
     let stepped = past.is_some_and(|p| !p.skip.is_empty() || !others.is_empty());
-    if !stepped && !out.features.iter().any(|f| matches!(f, Feature::Extrude { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Sheet { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Surface { .. } | Feature::Base { .. } | Feature::Tool { .. })) {
+    if !stepped && !out.features.iter().any(|f| matches!(f, Feature::Patch { .. } | Feature::Extrude { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Sheet { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Surface { .. } | Feature::Base { .. } | Feature::Tool { .. })) {
         return Err(refusal("no-extrude", "", "the timeline holds no extrude".into()));
     }
     // in front the user parameters its parameters name, and those these name
@@ -17926,7 +18138,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         }
     }
     for (k, p, back) in walls {
-        if let Feature::Thicken { thickness, symmetric: true, .. } = &mut out.features[k] {
+        if let Feature::Thicken { thickness, symmetric: true, .. } | Feature::Shell { thickness, both: true, .. } = &mut out.features[k] {
             *thickness = match written.contains(p.name.as_str()) {
                 true => format!("2 * {}", p.name),
                 false => format!("{} mm", num(2.0 * p.value * MM)),
@@ -17940,6 +18152,18 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 (false, false) => value_of(p).0,
                 (false, true) => format!("{} mm", num(-p.value * MM)),
             };
+        }
+    }
+    for (k, which, p) in shape_sizes {
+        let value = if written.contains(p.name.as_str()) { p.name.clone() } else { value_of(p).0 };
+        match &mut out.features[k] {
+            Feature::Fillet { round, .. } => {
+                if let Some(size) = round.sizes().into_iter().nth(which) {
+                    *size = value;
+                }
+            }
+            Feature::Sweep { twist, .. } => *twist = Some(value),
+            _ => {}
         }
     }
     for (k, second, p) in surface_sizes {
@@ -19173,7 +19397,7 @@ mod tests {
         let mut h = History {
             params: vec![json!({ "name": "d6", "expr": "14 mm", "unit": "mm" })],
             values: vec![("d6".into(), 14.0)],
-            features: vec![Feature::Fillet { name: "Fillet1".into(), edges: vec![[230.0, 115.0, 90.0], [0.0, 115.0, 0.0]], radius: "d6".into(), body: None }],
+            features: vec![Feature::Fillet { name: "Fillet1".into(), edges: vec![[230.0, 115.0, 90.0], [0.0, 115.0, 0.0]], radius: "d6".into(), body: None, round: Round::Plain }],
             losses: Vec::new(),
             ..History::default()
         };
@@ -20229,9 +20453,64 @@ mod tests {
         assert_eq!(sets, [(1, vec![(2, Some(0))])]);
     }
 
+    /// The features but the sketches of a design of `tests/fixtures/fusion/features`, as written.
+    fn features_of(file: &str) -> Vec<Value> {
+        let data = std::fs::read(format!("{}/../../tests/fixtures/fusion/features/{file}.f3d", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let h = crate::import::read(&data, file).unwrap().history.into_values().next().unwrap().unwrap();
+        h.written(1, 1).into_iter().filter(|f| f["type"] != "sketch").collect()
+    }
+
+    #[test]
+    fn a_fillet_whose_radius_changes_along_its_edge_has_its_radii() {
+        let fillet = features_of("filvarm").pop().unwrap();
+        assert_eq!((&fillet["type"], &fillet["radius"]), (&json!("fillet"), &json!("d4")));
+        assert_eq!(fillet["style"], json!({ "type": "variable", "radius2": "d5", "start": [40.0, 0.0, 20.0], "mid": [[0.4, "d6"]], "smooth": true }));
+    }
+
+    #[test]
+    fn a_loft_goes_through_all_its_sections_and_ends_in_a_point() {
+        let loft = features_of("loft3").pop().unwrap();
+        assert_eq!((&loft["type"], loft["sections"].as_array().unwrap().len()), (&json!("loft"), 3));
+        let loft = features_of("loftpt").pop().unwrap();
+        assert_eq!(loft["sections"][1], json!({ "sketch": 3, "profiles": { "type": "all" }, "point": "p1" }));
+    }
+
+    #[test]
+    fn a_sweep_turns_by_its_twist() {
+        let sweep = features_of("sweeptwist").pop().unwrap();
+        assert_eq!((&sweep["type"], &sweep["twist"]), (&json!("sweep"), &json!("d5")));
+    }
+
+    /// `patch.f3d`: a circle's patch thickened; `stitch.f3d`: a region extruded as a surface,
+    /// closed by two patches.
+    #[test]
+    fn patches_of_sketch_curves_are_thickened_and_sewn_to_a_solid() {
+        let patch = features_of("patch");
+        assert_eq!(patch[0]["profiles"], json!({ "type": "curves", "loops": [["c1"]] }));
+        assert_eq!((&patch[1]["type"], &patch[1]["bodies"], &patch[1]["thickness"]), (&json!("thicken"), &patch[0]["body_names"], &json!("d1")));
+        let stitch = features_of("stitch");
+        assert_eq!(stitch.iter().map(|f| f["type"].as_str().unwrap()).collect::<Vec<_>>(), ["surface_extrude", "patch", "patch", "stitch"]);
+        assert_eq!(stitch[1]["edges"], json!([[20.0, 0.0, 20.0]]));
+        assert_eq!(stitch[3]["bodies"], json!(["Body 266", "Body 296", "Body 326"]));
+    }
+
+    #[test]
+    fn a_thicken_whose_side_is_not_told_is_asked_for_to_the_other_one_too() {
+        let thicken = |name: &str, thickness: &str| Feature::Thicken { name: name.into(), surface: "Body 1".into(), operation: "new_body", body: "Body 2".into(), thickness: thickness.into(), symmetric: false };
+        let h = History { features: vec![thicken("Thicken1", "d1"), thicken("Thicken2", "-d2"), thicken("Thicken3", "d3")], sides: ["Thicken1".to_string(), "Thicken2".to_string()].into(), ..Default::default() };
+        let told = |h: &History| h.features.iter().map(|f| if let Feature::Thicken { thickness, .. } = f { thickness.clone() } else { String::new() }).collect::<Vec<_>>();
+        assert_eq!(h.sides_turned().iter().map(told).collect::<Vec<_>>(), [["-d1", "d2", "d3"], ["d1", "d2", "d3"], ["-d1", "-d2", "d3"]]);
+        assert!(History::default().sides_turned().is_empty());
+    }
+
+    #[test]
+    fn two_bodies_are_combined_to_what_they_have_in_common() {
+        assert_eq!(features_of("combine").pop().unwrap()["operation"], "intersect");
+    }
+
     #[test]
     fn a_blend_asked_for_another_way_is_repeated_with_all_its_pieces() {
-        let fillet = |name: &str, edges: usize| Feature::Fillet { name: name.into(), edges: (0..edges).map(|k| [k as f64, 0.0, 0.0]).collect(), radius: "d6".into(), body: None };
+        let fillet = |name: &str, edges: usize| Feature::Fillet { name: name.into(), edges: (0..edges).map(|k| [k as f64, 0.0, 0.0]).collect(), radius: "d6".into(), body: None, round: Round::Plain };
         let mirror = Feature::Mirror { name: "Mirror1".into(), features: vec![0, 1], bodies: vec![], made: vec![], plane: [[0.0; 3]; 3], origin: Some("YZ") };
         let loss = Loss { code: "tangent-chain-default", count: 2, message: String::new() };
         let h = History { features: vec![fillet("Fillet1", 3), fillet("Fillet2", 1), mirror], unchained: ["Fillet2".to_string()].into(), losses: vec![loss], ..Default::default() };
@@ -20270,7 +20549,7 @@ mod tests {
 
     #[test]
     fn the_sets_of_a_fillet_go_back_into_the_files_order() {
-        let fillet = |name: &str, radius: &str| Feature::Fillet { name: name.into(), edges: vec![], radius: radius.into(), body: None };
+        let fillet = |name: &str, radius: &str| Feature::Fillet { name: name.into(), edges: vec![], radius: radius.into(), body: None, round: Round::Plain };
         let sets = |names: [(&str, usize); 3]| names.map(|(n, k)| (n.to_string(), k)).to_vec();
         let h = History {
             features: vec![fillet("Fillet1", "d1"), fillet("Fillet2", "d4"), fillet("Fillet2 (2)", "d3"), fillet("Fillet2 (3)", "d2")],
@@ -22382,7 +22661,7 @@ mod tests {
     #[test]
     fn bodies_of_two_histories_have_names_of_their_own_and_one_alone_has_none() {
         let extrude = |bodies: &[&str]| Feature::Extrude { name: "Extrude1".into(), sketch: 0, points: vec![[1.0, 2.0]], distance: "5 mm".into(), positive: true, operation: "new_body", symmetric: None, all: false, offset: None, from: None, bodies: bodies.iter().map(|b| b.to_string()).collect(), face: false, more: Sides::default() };
-        let fillet = |body: &str| Feature::Fillet { name: "Fillet1".into(), edges: vec![[0.0; 3]], radius: "1 mm".into(), body: Some(body.into()) };
+        let fillet = |body: &str| Feature::Fillet { name: "Fillet1".into(), edges: vec![[0.0; 3]], radius: "1 mm".into(), body: Some(body.into()), round: Round::Plain };
         let chamfer = |body: &str| Feature::Chamfer { name: "Chamfer1".into(), edges: vec![[0.0; 3]], distance: "1 mm".into(), second: None, flip: false, body: Some(body.into()) };
         let history = |features| History { features, ..History::default() };
         let one = history(vec![extrude(&["Body 3"]), fillet("Body 3"), chamfer("Body 3")]);
@@ -22608,7 +22887,7 @@ mod tests {
         assert_eq!(h.surfaces(), [0, 0]);
         // a feature that changes it: nothing would tell how
         assert!(!h.reshapes(7));
-        h.features.push(Feature::Shell { name: "Shell1".into(), body: Some("Body 7".into()), faces: vec![], thickness: "1".into(), outside: false, chain: false });
+        h.features.push(Feature::Shell { name: "Shell1".into(), body: Some("Body 7".into()), faces: vec![], thickness: "1".into(), outside: false, both: false, chain: false });
         assert!(h.reshapes(7) && !h.reshapes(8));
     }
 
@@ -22670,7 +22949,7 @@ mod tests {
                 Feature::SplitFace { name: "Revolve1 (sides)".into(), body: Some(name(30)), faces: vec![[1.0, 2.0, 3.0]], by: FaceCut::Plane([[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]) },
                 Feature::ReverseNormal { name: "ReverseNormal1".into(), body: name(30) },
                 Feature::Unstitch { name: "Unstitch1".into(), body: name(30), faces: vec![[1.0, 2.0, 3.0], [1.0, 2.0, -3.0]], made: vec![name(31), name(32)] },
-                Feature::Stitch { name: "Stitch1".into(), bodies: vec![name(31), name(32)], tolerance: "d22".into(), made: name(33) },
+                Feature::Stitch { name: "Stitch1".into(), bodies: vec![name(31), name(32)], tolerance: "d22".into(), made: name(33), solid: false },
             ],
             ..History::default()
         }
@@ -22710,7 +22989,7 @@ mod tests {
         let divide = h.features[1].clone();
         h.features.push(divide);
         assert!(h.reshaped("Body 30") && !h.reshaped("Body 33"));
-        h.features.push(Feature::Shell { name: "Shell1".into(), body: Some("Body 33".into()), faces: vec![], thickness: "1".into(), outside: false, chain: false });
+        h.features.push(Feature::Shell { name: "Shell1".into(), body: Some("Body 33".into()), faces: vec![], thickness: "1".into(), outside: false, both: false, chain: false });
         assert!(h.reshaped("Body 33"));
         h.features.push(Feature::Remove { name: "Remove1".into(), body: "Body 33".into() });
         assert_eq!(h.surfaces(), [0, 0]);
@@ -22738,7 +23017,7 @@ mod tests {
         // a whole circle: its centre, its plane's normal, a direction to a point of it, mm
         assert_eq!(circle_copy(&design, 70), Some(([10.0, 20.0, 30.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], 12.0)));
         assert_eq!(circle_copy(&design, 10), None);
-        let h = History { features: vec![Feature::Patch { name: "Patch1".into(), body: "Body 30".into(), edge: [22.0, 20.0, 30.0], made: "Body 32".into() }], ..History::default() };
+        let h = History { features: vec![Feature::Patch { name: "Patch1".into(), on: Rim::Edges("Body 30".into(), vec![[22.0, 20.0, 30.0]]), made: "Body 32".into() }], ..History::default() };
         assert_eq!(h.surfaces(), [1, 1]);
         assert_eq!(
             h.written(4, 2)[0],
@@ -22777,7 +23056,7 @@ mod tests {
         let h = History {
             features: vec![Feature::Sweep {
                 name: "Sweep1".into(), sketches: [3, 3], points: vec![[1.0, 2.0]], path: Vec::new(),
-                edges: Some(PathEdges { body: "Body1".into(), points: vec![[4.0, 5.0, 6.0]] }), operation: "join", bodies: Vec::new(),
+                edges: Some(PathEdges { body: "Body1".into(), points: vec![[4.0, 5.0, 6.0]] }), twist: None, operation: "join", bodies: Vec::new(),
             }],
             ..History::default()
         };
@@ -22868,7 +23147,7 @@ mod tests {
     fn a_shell_is_written_with_its_faces_or_its_body() {
         let shell = |body: Option<&str>, faces: Vec<[f64; 3]>, outside, chain| {
             let h = History {
-                features: vec![Feature::Shell { name: "Shell1".into(), body: body.map(Into::into), faces, thickness: "d3".into(), outside, chain }],
+                features: vec![Feature::Shell { name: "Shell1".into(), body: body.map(Into::into), faces, thickness: "d3".into(), outside, both: false, chain }],
                 ..History::default()
             };
             h.written(7, 2)[0].clone()
@@ -26557,7 +26836,7 @@ mod tests {
     #[test]
     fn a_sweep_is_written_with_its_two_sketches_and_its_path() {
         let sweep = |operation, bodies: Vec<String>| Feature::Sweep {
-            name: "Sweep1".into(), sketches: [1, 0], points: vec![[1.0, 2.0]], path: vec!["l2".into(), "a1".into()], edges: None,
+            name: "Sweep1".into(), sketches: [1, 0], points: vec![[1.0, 2.0]], path: vec!["l2".into(), "a1".into()], edges: None, twist: None,
             operation, bodies,
         };
         let h = History { features: vec![sweep("new_body", vec!["Body 3".into()]), sweep("join", vec!["Body 3".into()]), sweep("join", vec![])], ..History::default() };
@@ -26700,10 +26979,10 @@ mod tests {
             let meta = structure::meta(&meta).unwrap();
             loft_section(&Design::new(&meta, &bulk).unwrap(), 21, of)
         };
-        assert_eq!(read(1, 0, 2, 10), Some(LoftSection { mapped: 0, holder: 31, kind: 2 }));
-        assert_eq!(read(1, 4, 3, 10), Some(LoftSection { mapped: 4, holder: 31, kind: 3 }));
+        assert_eq!(read(1, 0, 2, 10), Some(LoftSection { mapped: 0, holder: 31, kind: 2, tip: None }));
+        assert_eq!(read(1, 4, 3, 10), Some(LoftSection { mapped: 4, holder: 31, kind: 3, tip: None }));
         // class version 0 holds the points alone
-        assert_eq!(read(0, 2, 4, 10), Some(LoftSection { mapped: 2, holder: 31, kind: 4 }));
+        assert_eq!(read(0, 2, 4, 10), Some(LoftSection { mapped: 2, holder: 31, kind: 4, tip: None }));
         // another class version, a section of another loft
         assert_eq!(read(2, 0, 2, 10), None);
         assert_eq!(read(1, 0, 2, 11), None);
@@ -26725,8 +27004,8 @@ mod tests {
         assert_eq!(loft_form(9, &[1, 1, 1, 1], 4, plain, &[], 0, 4), no("loft-section", "a point"));
         assert_eq!(loft_form(9, &[1, 1, 1, 1], 4, plain, &[], 0, 6), no("loft-section", "single sketch curves"));
         assert_eq!(loft_form(9, &[1, 1, 1, 1], 4, plain, &[], 0, 5), no("loft-section", "kind 5"));
-        // rails, whatever else it has
-        assert_eq!(loft_form(9, &[1, 1, 1, 0], 4, (6, 0, [None, None]), &[31, 32], 0, 2), no("loft-rails", ""));
+        // with rails
+        assert_eq!(loft_form(9, &[1, 1, 1, 0], 4, (6, 0, [None, None]), &[31, 32], 0, 2), Ok("new_body"));
         // a direction or a tangent at an end, a condition of another kind
         assert_eq!(loft_form(9, &[1, 1, 1, 1], 4, (0, 3, [Some(40), Some(41)]), &[], 0, 2), no("loft-condition", "direction"));
         assert_eq!(loft_form(9, &[1, 1, 1, 1], 4, (0, 1, [None, Some(41)]), &[], 0, 2), no("loft-condition", "tangent"));
@@ -26739,15 +27018,14 @@ mod tests {
         assert_eq!(loft_form(9, &[1, 1, 1, 0], 4, plain, &[], 0, 2), Ok("new_body"));
         assert_eq!(loft_form(9, &[1, 1, 1, 2], 4, plain, &[], 0, 2), no("loft-flags", "01 01 01 02, 01, 0 0"));
         assert_eq!(loft_form(9, &[1, 1, 1, 1], 4, (6, 0, [None, None]), &[], 0, 2), no("loft-flags", "01 01 01 01, 01, 0 6"));
-        // more than two sections, and fewer
+        // more than two sections, and one
         let (meta, bulk) = loft_streams(9, &[1, 1, 1, 1], 4, plain, &[], 1, 0, 2);
         let meta = structure::meta(&meta).unwrap();
         let header = loft_header(&Design::new(&meta, &bulk).unwrap(), 10).unwrap();
-        let sections = |n: u64| (0..n).map(|k| Some(LoftSection { mapped: 0, holder: 31 + k, kind: 2 })).collect::<Vec<_>>();
+        let sections = |n: u64| (0..n).map(|k| Some(LoftSection { mapped: 0, holder: 31 + k, kind: 2, tip: None })).collect::<Vec<_>>();
         let form = |n: u64| plain_loft(&header, &sections(n)).map_err(|(code, what, _)| (code, what));
         assert_eq!(form(2), Ok("new_body"));
-        assert_eq!(form(3), no("loft-through", "3 sections"));
-        assert_eq!(form(4), no("loft-through", "4 sections"));
+        assert_eq!((form(3), form(4)), (Ok("new_body"), Ok("new_body")));
         assert_eq!(form(1), no("loft-section", "1 sections"));
     }
 
@@ -26758,7 +27036,7 @@ mod tests {
             let meta = structure::meta(&meta).unwrap();
             let mut header = loft_header(&Design::new(&meta, &bulk).unwrap(), 10).unwrap();
             header.solid = 0;
-            let sections: Vec<_> = kinds.iter().map(|k| Some(LoftSection { mapped: 0, holder: 31, kind: *k })).collect();
+            let sections: Vec<_> = kinds.iter().map(|k| Some(LoftSection { mapped: 0, holder: 31, kind: *k, tip: None })).collect();
             sheet_loft(&header, &sections).map_err(|(code, what, _)| (code, what))
         };
         let (plain, surface) = ((0, 0, [None, None]), [1, 1, 0, 1]);
@@ -26787,7 +27065,7 @@ mod tests {
     #[test]
     fn a_loft_is_written_with_its_sections_in_their_order() {
         let loft = |operation, bodies: Vec<String>| Feature::Loft {
-            name: "Loft1".into(), sketches: vec![2, 0, 1], points: vec![vec![[1.0, 2.0]], vec![[0.0, 0.0], [5.0, 0.5]], vec![[3.0, 4.0]]], operation, bodies,
+            name: "Loft1".into(), sketches: vec![2, 0, 1], points: vec![vec![[1.0, 2.0]], vec![[0.0, 0.0], [5.0, 0.5]], vec![[3.0, 4.0]]], tips: Vec::new(), rails: Vec::new(), operation, bodies,
         };
         let h = History { features: vec![loft("new_body", vec!["Body 3".into()]), loft("cut", vec!["Body 3".into()]), loft("join", vec![])], ..History::default() };
         let written = h.written(4, 2);
@@ -26809,7 +27087,7 @@ mod tests {
     fn a_face_is_a_section_of_a_loft_by_its_links() {
         let at = [[0.0, 0.0, 5.0], [9.0, 0.0, 5.0]];
         let face = Feature::Sketch { name: "Loft1 (face)".into(), plane: Some(face_plane(at[0], [0.0, 0.0, 1.0])), sketch: face_sketch(&at) };
-        let loft = Feature::Loft { name: "Loft1".into(), sketches: vec![1, 0], points: vec![vec![[1.0, 2.0]], vec![]], operation: "cut", bodies: vec![] };
+        let loft = Feature::Loft { name: "Loft1".into(), sketches: vec![1, 0], points: vec![vec![[1.0, 2.0]], vec![]], tips: vec![], rails: vec![], operation: "cut", bodies: vec![] };
         let h = History { features: vec![face, loft], ..History::default() };
         let sections = &h.written(4, 2)[1]["sections"];
         assert_eq!(sections[0]["profiles"], json!({ "type": "points", "points": [[1.0, 2.0]] }));
