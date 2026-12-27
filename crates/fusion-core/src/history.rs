@@ -14690,7 +14690,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 if !read.sizes.is_empty() {
                     plane_values.push((out.features.len(), read.sizes, read.against));
                 }
-                let props_wanted = (read.used && matches!(read.how, How::Made(Made::Points(_) | Made::Lines(_)))).then(|| picks::helpers(&name, &read.plane, &mut |n| unique(n))).flatten();
+                let props_wanted = (read.used && picks::slides(&read.how)).then(|| picks::helpers(&name, &read.plane, &mut |n| unique(n))).flatten();
                 out.features.push(Feature::Plane { name, plane: read.plane, how: read.how });
                 if let Some((axis, rod, point, spot)) = props_wanted {
                     out.rods.insert(axis.name().to_string(), rod);

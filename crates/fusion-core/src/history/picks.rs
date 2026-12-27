@@ -198,6 +198,18 @@ impl History {
     }
 }
 
+/// Whether the file's axes on a plane so made do not stay where they are on it when it changes.
+pub(super) fn slides(how: &How) -> bool {
+    match how {
+        How::Made(made) => !matches!(made, Made::Path { .. }),
+        How::Angle { axis, .. } => {
+            let off = cross(axis[0], axis[1]);
+            dot(off, off).sqrt() > 1e-6
+        }
+        _ => false,
+    }
+}
+
 /// The normal of the construction plane `name` through the component's origin and the point where
 /// it goes through the plane, as the features SolidCraft finds the file's axes on the plane by
 /// ([`History::framed`]), with what they follow; `None`: the file's axes do not start there.
@@ -358,6 +370,17 @@ mod tests {
         assert_eq!(feature(&written, "Boceto2")["plane"], json!({ "type": "square_to_line", "line": { "type": "axis", "feature": 8 }, "point": { "type": "construct_point", "feature": 9 } }));
         assert!(h.bulbs.iter().any(|b| b.name == "PlanoDeObra1 normal" && !b.shown) && h.bulbs.iter().any(|b| b.name == "PlanoDeObra1 origin" && !b.shown));
         assert!(!h.with_planes_fixed().follows_planes());
+    }
+
+    #[test]
+    fn a_sketch_slides_on_a_plane_that_turns_beside_the_origin() {
+        let written = plain("plang").written(5, 1);
+        assert_eq!(feature(&written, "PlanoDeObra1")["plane"]["type"], "at_angle");
+        assert_eq!(feature(&written, "Boceto2")["plane"]["type"], "square_to_line");
+        // about a line through the origin it stays where it is on the plane
+        let base = || Base { plane: [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], on: None };
+        let turned = |at: [f64; 3]| How::Angle { base: base(), axis: [at, [1.0, 0.0, 0.0]], angle: "d1".into(), edge: false };
+        assert!(slides(&turned([5.0, 0.0, 10.0])) && !slides(&turned([5.0, 0.0, 0.0])) && !slides(&How::Fixed));
     }
 
     #[test]

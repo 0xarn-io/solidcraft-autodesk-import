@@ -242,6 +242,12 @@ impl History {
                         return self.framed(at, first).filter(|_| close(base.plane[0], own[0]) && close(base.plane[1], own[1]) && close(base.plane[2], own[2]));
                     }
                 }
+                // one at an angle slides under its sketches where the line it turns about misses the origin
+                if matches!(&self.features[at], Feature::Plane { how: How::Angle { .. }, .. }) && !loose && close(base.plane[0], own[0]) && close(base.plane[1], own[1]) && close(base.plane[2], own[2]) {
+                    if let Some(framed) = self.framed(at, first) {
+                        return Some(framed);
+                    }
+                }
                 let plane = json!({ "type": "construction", "feature": first + at as u64 });
                 let same = match loose {
                     true => dot(along(base.plane[0], -1.0, own[0]), normal(own)).abs() <= SAME && dot(normal(own), normal(&base.plane)).abs() > 1.0 - 1e-9,

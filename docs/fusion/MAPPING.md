@@ -2936,7 +2936,8 @@ SolidCraft's looks the other way). What only needs the plane names it. A sketch 
 - Fusion lays the component's origin into the plane. Two features behind the plane do the same, `NAME normal` (an axis through
   the origin, `normal_to_face`) and `NAME origin` (where it meets the plane), hidden and written only where something needs
   them. The sketch stands on `square_to_line` of the two, turned about the axis by the angle between SolidCraft's x and the
-  file's. So the sketch slides on the plane as in Fusion when the plane tilts.
+  file's. So the sketch slides on the plane as in Fusion when the plane tilts. A plane at an angle about a line
+  that misses the origin has them too (`picks::slides`).
 - Along a path the origin is the path's place, as in Fusion: the plane itself, two flips for a half turn, else `at_angle`
   about the straight edge or line.
 
@@ -2991,12 +2992,11 @@ Fusion's boxes; three are of a point of three planes, one takes away the edge it
 What is not named so stays where the file has it: loss `planes-fixed`, as for a plane.
 
 Measured on 157 plain designs with faces, planes, axes, holes and moves, those of the sketches among them, command
-line and plugin alike: 1080 of 1172 changes of one parameter give Fusion's volume and centre, 23 more its volume. The others are
+line and plugin alike: 1082 of 1172 changes of one parameter give Fusion's volume and centre, 21 more its volume. The others are
 splines and other curves held as they are, sketches with open degrees of freedom, a Move of a body onto a point of its own,
 patterned copies that stand apart from their body (pieces of one body in SolidCraft, bodies in Fusion: such a design
 opens as its exact solids), a revolve about an axis that leaves its sketch's plane (SolidCraft
-refuses it), and a sketch on a plane at an angle, which slides in Fusion when the angle or the base changes and not here
-(FORMAT.md). A pattern's direction stays a vector: SolidCraft takes no edge for it. A component without bodies takes the
+refuses it). A pattern's direction stays a vector: SolidCraft takes no edge for it. A component without bodies takes the
 same way (`decide`): its sketches follow their dimensions, and the solved points are the file's in all 38 sketches tried.
 
 **The check decides** (`selfcheck::decide`): the history with these sketches
