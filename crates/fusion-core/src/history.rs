@@ -14404,6 +14404,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     let (mut moves_by_parameters, mut move_parameters, mut aligns) = (0, 0, 0);
     let (mut faces_one_by_one, mut chamfers_again, mut faces_not_moved) = (0, 0, 0);
     let mut sweep_parameters = 0;
+    // how many parameters of its distances along its path each sweep and pipe has
+    let mut path_parameters: Vec<(u64, usize)> = Vec::new();
     // (the pipe, its size, its wall, whether the feature after it cuts its bore)
     let mut ribs: Vec<(usize, &Parameter, Option<&Parameter>)> = Vec::new();
     let mut pipes: Vec<(usize, &Parameter, Option<&Parameter>, bool)> = Vec::new();
@@ -17335,7 +17337,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             let (Ok(Some(against)), Ok(Some(along))) = (value(header.against, "AgainstDistance"), value(header.along, "AlongDistance")) else {
                 return Err(refusal("sweep-extent", "distances not read", me("has distances along its path that are not read")));
             };
-            sweep_parameters += header.against.iter().chain(&header.along).chain(header.others.iter().flatten()).filter(|i| by_item.contains_key(i)).count();
+            path_parameters.push((f, header.against.iter().chain(&header.along).filter(|i| by_item.contains_key(i)).count()));
+            sweep_parameters += header.others.iter().flatten().filter(|i| by_item.contains_key(i)).count();
             // a surface along whole sketch curves
             if header.solid[0] == 0 {
                 let no = |what: &str, why: &str| refusal("sweep-surface", what, me(&format!("makes a surface and {why}")));
@@ -17610,7 +17613,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             // it starts at an end of its path
             whole_path(against, along, run.ends.is_empty(), true, true).map_err(|what| refusal("pipe-extent", what, me("runs its path in a way that is not read")))?;
             // the two distances, and the thickness of a bar, which the file keeps for nothing
-            sweep_parameters += header.items.iter().flatten().filter(|i| by_item.contains_key(i)).count() - if wall.is_some() { 2 } else { 1 };
+            path_parameters.push((f, header.items.iter().flatten().filter(|i| by_item.contains_key(i)).count() - if wall.is_some() { 2 } else { 1 }));
             // a square or triangular one: its section drawn at the path's start and swept
             if header.section > 0 {
                 sweep_parameters += if wall.is_some() { 2 } else { 1 };
@@ -18792,6 +18795,19 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         made.entry(object).or_default().extend(own.map(|f| f.name().to_string()));
     }
     out.groups = folders::read(design, &made);
+    // a path or a section in a sketch of its own is where the file has it; a whole path of a
+    // sketch or of edges is followed, and its distances say nothing more
+    let own_sketch = |f: &Feature, mark: &str| matches!(f, Feature::Sketch { name, .. } if name.contains(mark));
+    let stays = |f: &Feature| match f {
+        Feature::Sweep { sketches, edges, .. } => edges.is_none() && own_sketch(&out.features[sketches[1]], " (path)") || own_sketch(&out.features[sketches[0]], " (section)"),
+        Feature::Pipe { sketch, .. } => own_sketch(&out.features[*sketch], " (path)"),
+        _ => false,
+    };
+    let [sweeps, piped] = [|f: &Feature| matches!(f, Feature::Sweep { .. }), |f: &Feature| matches!(f, Feature::Pipe { .. })].map(|kind| out.features.iter().filter(|f| kind(f) && stays(f)).count());
+    for (f, n) in path_parameters {
+        let fixed = made.get(&f).is_some_and(|names| out.features.iter().any(|f| stays(f) && names.iter().any(|n| n == f.name())));
+        sweep_parameters += if fixed { n } else { 0 };
+    }
     for (k, was) in &resized {
         for feature in &mut out.features[k + 1..] {
             for point in feature.face_points() {
@@ -18997,7 +19013,6 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             (false, _) => format!("{} mm", num(distance.value * MM * if turned { -1.0 } else { 1.0 })),
         };
     }
-    let piped = pipes.len();
     let bored = pipes.iter().filter(|p| p.3).count();
     for (k, size, thickness, bored) in pipes {
         let length = |p: &Parameter| if written.contains(p.name.as_str()) { p.name.clone() } else { value_of(p).0 };
@@ -19084,7 +19099,6 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     let sketches = out.sketches();
     let own = all.iter().filter(|p| p.item.is_some_and(|i| shared.item_components.get(&i) == Some(&component))).count();
     let unread_parameters = if rest.is_some() { shared.unread_parameters } else { 0 };
-    let sweeps = out.features.iter().filter(|f| matches!(f, Feature::Sweep { .. })).count();
     let converted = out.converted.len();
     let mut lose = |code: &'static str, count: usize, message: &str| {
         if count > 0 {
@@ -19104,8 +19118,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     lose("join-new-body", joins_of_none, "an extrude is a join in the file and found no body to join there: it makes a new body, as it did in Fusion, and stays one where a body is brought to it");
     lose("extrude-from-face", from_faces, "an extrude from a face starts where the file has that start, in the face's plane or at its offset from it: it no longer follows the face, nor the offset's parameter");
     lose("sweep-along-edge", sweep_edges, "a sweep along an edge of a body runs along an arc drawn where the file has that edge, as far as the file's distances say: it no longer follows the body");
-    lose("sweep-fixed", sweeps, "a sweep runs its path as the file has it: its distances along the path are no longer parameters. The part of a path it runs, and the section of a square or triangular pipe, stand in sketches of their own");
-    lose("pipe-fixed", piped, "a pipe runs its path as the file has it: its distances along the path are no longer parameters. The part of a path it runs stands in a sketch of its own");
+    lose("sweep-fixed", sweeps, "a sweep along a part of a path runs it as the file has it, in a sketch of its own, and so stands the section of a square or triangular pipe: neither follows its parameters nor the path");
+    lose("pipe-fixed", piped, "a pipe along a part of a path runs it as the file has it, in a sketch of its own: it follows neither its distances nor the path");
     lose("pipe-bore", bored, "a tube with a bend tighter than its own radius stands as the bar and, behind it, the cut of its bore: SolidCraft's own tube keeps more material there");
     lose("edges-of-faces", by_faces, "a fillet or a chamfer of a picked face is on that face's edges as the file has them: it no longer follows the face");
     lose("full-round-fixed", rounds, "a full round is a fillet of the two edges beside the face it takes away, with the radius that touches both sides: the radius no longer follows the faces");
@@ -19138,7 +19152,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     lose("hole-tapped-fixed", tapped_holes, "a tapped hole is drilled to its thread's minor diameter as the file has it: it no longer follows the hole's own diameter or the thread's size");
     lose("hole-through", holes_past, "a hole whose wall the file has longer than the hole's depth goes through all: it no longer follows its depth");
     lose("pattern-fixed", patterns, "a pattern runs along its directions as the file has them: it no longer follows the edges or axes they were taken from");
-    lose("parameters-of-sketches", own.saturating_sub(features + move_parameters + zero_offsets + sweep_parameters), "the parameters of sketch dimensions, and those that change nothing here (a fillet's tangency weight of 1, a thin extrude's taper of 0, a flat hole's tip angle), are not imported: nothing in the design would follow them");
+    lose("parameters-of-sketches", own.saturating_sub(features + move_parameters + zero_offsets + sweep_parameters), "the parameters of sketch dimensions, and those that change nothing here (a fillet's tangency weight of 1, a thin extrude's taper of 0, a flat hole's tip angle, a sweep's distance along its whole path), are not imported: nothing in the design would follow them");
     lose("parameters-unread", unread_parameters, "parameter objects of a layout that is not read");
     lose("sketch-curves-without-length", degenerate, "sketch curves without a length are left out");
     lose("sketch-helper-lines", helpers, "the handles and control polygons of splines, the axis lines of ellipses (but where the sketch follows its dimensions) and the boxes of texts are left out: they shape a curve or a text and are no geometry of the sketch");

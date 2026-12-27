@@ -1413,14 +1413,15 @@ component stays its solids):
   profile square to the path is SolidCraft's default. SolidCraft carries the profile along the
   whole path whatever the order of its curves and wherever on it the profile stands,
   which is why only a sweep of its whole path is taken. Body names and the bodies a join
-  acts on as for an extrude. Its distances, taper and twist are not written: loss
-  `sweep-fixed` (degraded), counted by sweeps; their parameters are part of that loss, not
-  of `parameters-of-sketches`.
+  acts on as for an extrude. A part of a path
+  is drawn in a sketch `NAME (path)`, where the file has it: loss `sweep-fixed` (degraded), counted by those
+  sweeps, with the parameters of their distances. Along a whole path nothing is lost: its distance of 1 is
+  one of the parameters that change nothing (`parameters-of-sketches`).
 - **Pipe** of a square or triangular section → its section, drawn at the path's start in a sketch of
   its own, and a `sweep` of it: its sizes are no parameters then. A round **Pipe** → `solid.pipe` as SolidCraft saves it: `path_sketch` and `path` as a sweep's,
   `diameter` the parameter SectionSize, `wall` the parameter SectionThickness for a tube and
   nothing for a bar, the operation and the bodies as a sweep's. Loss `pipe-fixed` (degraded),
-  counted by pipes: its distances along the path, and the thickness a bar keeps for nothing.
+  counted by the pipes along a part of a path, as a sweep's.
   **A tube that is a new body and whose path has an arc tighter than the tube's radius** is the
   bar and, behind it, a pipe `NAME bore` that cuts `size - 2 * wall` out of it: SolidCraft's
   own wall keeps more in such a bend. Loss `pipe-bore` (degraded).
@@ -1439,7 +1440,7 @@ component stays its solids):
   `sweep-fixed`.
 - **A sweep along whole edges of one body, from an end of them** (Against 0, Along 1) →
   `path_body` the body's name, `path_edges` a point on each edge, `path_sketch` 0, `path` empty,
-  `whole_curves` true; it follows the body, so only `sweep-fixed` is lost. The points are those
+  `whole_curves` true; it follows the body. The points are those
   of a fillet's edges, or, **where the design names the edges only by the faces they lie
   between** (FORMAT.md "Sweep"), worked out from these (`path_points`): the faces are looked for
   among the copies and the final bodies, by exactly their tags or else with later features'
