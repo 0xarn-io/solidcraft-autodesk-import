@@ -279,6 +279,19 @@ pub(super) fn edge_names(picked: &[[f64; 3]], body: Option<&str>, edges: &Value)
     picked.iter().map(of).collect()
 }
 
+/// The one straight edge along the line `axis` (a point, its direction), the longest of several:
+/// its middle and its name, when no other edge there has it.
+pub(super) fn edge_along(axis: &[[f64; 3]; 2], edges: &Value) -> Option<([f64; 3], String)> {
+    let edges = named_edges(edges);
+    let off = |p: [f64; 3]| {
+        let d = super::cross([0, 1, 2].map(|k| p[k] - axis[0][k]), axis[1]);
+        super::dot(d, d).sqrt()
+    };
+    let on = edges.iter().filter(|n| n.at.iter().all(|p| off(*p) <= SAME_EDGE) && edges.iter().filter(|o| o.name == n.name).count() == 1 && !n.name.is_empty());
+    let one = on.max_by(|a, b| apart(a.at[0], a.at[2]).total_cmp(&apart(b.at[0], b.at[2])))?;
+    Some((one.at[1], one.name.to_string()))
+}
+
 /// The edges a host gives for one place of the timeline: `[{"body", "edges": [...]}]`.
 fn named_edges(bodies: &Value) -> Vec<Named<'_>> {
     let place = |v: &Value| Some([v[0].as_f64()?, v[1].as_f64()?, v[2].as_f64()?]);

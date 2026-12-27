@@ -13,7 +13,7 @@ use autodesk_core::measure::{self, Measure, Tolerance, Verdict, ABS, REL};
 use autodesk_core::step;
 use serde_json::{json, Value};
 
-use crate::history::{sheet_rules, Around, Feature, History};
+use crate::history::{rooted, sheet_rules, Around, Feature, History};
 use crate::import::{self, Read};
 use crate::{status_colors, Error};
 
@@ -654,6 +654,7 @@ fn alone_document(name: &str, h: &History) -> Value {
     if let Some(sheet) = sheet_rules([h]) {
         json["sheet"] = sheet;
     }
+    rooted(&mut json);
     json
 }
 
@@ -729,7 +730,9 @@ fn history_document(solids: &Value, kept: &[(u64, &History)], others: bool) -> O
     if let Some(sheet) = sheet_rules(kept.iter().map(|(_, h)| *h)) {
         out.insert("sheet".into(), sheet);
     }
-    Some(Value::Object(out))
+    let mut out = Value::Object(out);
+    rooted(&mut out);
+    Some(out)
 }
 
 /// Which feature of the timeline of `reply`, among its first `features`, SolidCraft did
@@ -1287,7 +1290,15 @@ const LINKED_LOOKS: usize = 16;
 /// ([`linked`]).
 fn decide(candidate: import::Candidate, host: &mut Option<&mut dyn Host>, keep: bool) -> Decided {
     let as_read = candidate.clone();
-    let kept = decide_without_names(candidate, host, keep);
+    let mut kept = decide_without_names(candidate, host, keep);
+    // where its construction planes cost it the history: with them where the file has them
+    let fixed = as_read.history.as_ref().ok().filter(|h| host.is_some() && h.follows_planes() && kept.about["outcome"] != "history").map(History::with_planes_fixed);
+    if let Some(h) = fixed {
+        let second = decide_without_names(import::Candidate { history: Ok(h), ..as_read.clone() }, host, false);
+        if second.about["outcome"] == "history" {
+            kept = second;
+        }
+    }
     linked(as_read, kept, host)
 }
 

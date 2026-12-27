@@ -593,8 +593,8 @@ component stays its solids):
   component), decals (`decals`), conversions to
   sheet metal (the design's loss `sheet-metal-rules`, not said again), position snapshots (loss `position-snapshots`),
   timeline groups (`timeline-groups`: their members are read in the list's order as if
-  not grouped), work planes, axes and points (`work-geometry`; a sketch made on a work
-  plane stands on the plane of its own placement), canvases (`canvases`), joint origins
+  not grouped), work axes, work points and the work planes that are not read (`work-geometry`; the others are
+  features, "Construction planes"), canvases (`canvases`), joint origins
   (`joint-origins`: a place for a joint, no body), what brings a mesh in or changes one
   (`meshes`; the mesh bodies are the design's loss `body-mesh`; a Convert Mesh makes a solid
   and is imported, below) and the Derive features ExternalDerived
@@ -1464,16 +1464,14 @@ component stays its solids):
     direction. So not the sketch's origin, where many parts have a face (`Test Plate` of
     `EnderWire-Open-Initial.f3z`: a pulley's end face took its rims), nor a point of the
     profile (`Bottom_Battery` of `ESP32_TouchDown_Case_with_Grid.f3z`: the mirror of the cut
-    left the face); the distance and its direction as from the profile's plane. The start no
-    longer follows the face: loss `extrude-from-face` (degraded), counted by extrudes.
+    left the face); the distance and its direction as from the profile's plane. That is
+    how a start stands that is not followed ("Construction planes": loss `extrude-from-face`, degraded).
   - to a face: a `distance` in mm, from the start (the profile's plane, its start offset or
     the face it starts from) to the face's plane moved by the offset from it;
     the direction `positive` when that way is along the sketch's normal. Of two sides each
     end at a face is such a length with its sign, `distance` along the normal and `distance2`
-    against it; an end by a distance keeps its parameter, and so does a start offset. SolidCraft's own
-    extent to a face (`to`, a point) is not written: the file's face is a plane, not a
-    point on a face that the rebuilt body is known to have. The length no longer follows
-    the face or its offset's parameter: loss `extrude-to-face` (degraded). The check against the stored solids
+    against it; an end by a distance keeps its parameter, and so does a start offset. That is how
+    an end stands that is not followed ("Construction planes": loss `extrude-to-face`, degraded). The check against the stored solids
     decides as for every history.
 - **A profile that is not read** (its face is not stored, its sketch is not in the file or was
   refused, its loop does not close, ...) is drawn from the start faces the extrude itself
@@ -1783,7 +1781,8 @@ component stays its solids):
     the Split's last piece gets the body's.
   - Several bodies by one plane or one run of curves → one `split` for each, with the record of
     the same place in the list, when there are as many records as bodies.
-  - Losses, degraded: `split-fixed`, the cut no longer follows the plane, the face or the line;
+  - Losses, degraded: `split-fixed`, the cut no longer follows what it was told by (one plane or face
+    is followed: "Construction planes");
     `split-sides-assumed`, the file does not show which piece keeps the name (the runs of
     several curves, parallel lines, a single arc or spline).
   - A later Combine, Move, Mirror, pattern or Split finds the piece by its record, and the
@@ -1837,7 +1836,7 @@ component stays its solids):
   names an origin plane, else `{"type": "custom", "plane": {origin, x_dir, y_dir}}`: from
   the selection's frame (cm × 10), or, about a face, the plane of the stored faces that
   carry the tags of the selection's recipe, with two directions across its normal (loss
-  `mirror-fixed`, degraded: it no longer follows the construction plane or the face).
+  `mirror-fixed`, degraded, where it cannot follow the plane or the face: "Construction planes").
   Refused: `mirror-plane` with `plane not read` or `about a face: ...` and what an
   extrude to a face says (`face not read`, `face not stored`, `face not planar`, `face
   stored in several places`, ...).
@@ -2716,8 +2715,7 @@ follows an edge only by its own name for it (`edge_name`, `F1:+x|F1:+z`), which 
 3. The history with the links is asked and kept when it gives the stored solids; a sketch that
    SolidCraft refuses keeps its curves fixed and the rest is asked again. Else the first one stands.
 
-A name's feature numbers are kept by place in the history (`F@0`) until it is written. The
-sketch's plane itself stays where the file has it: it does not follow the face it was made on.
+A name's feature numbers are kept by place in the history (`F@0`) until it is written.
 Measured on 9 plain designs, command line and plugin alike: all 43 changes of one parameter
 give Fusion's volume and centre.
 
@@ -2737,6 +2735,42 @@ that gives the stored solids:
 
 Measured on 10 plain designs, command line and plugin alike: all 73 changes of one parameter give
 Fusion's volume and centre; 61 without the names.
+
+**Faces by name** (`history::names`). The faces a Shell, Draft, OffsetFaces, SplitFace, DeleteFace,
+Thread, Hole or MoveFace without a turn picks get `face_names` in the same step, and so does the
+curved or slanted face an extrude ends on. The host measures the face nearest each point (`inspect.measure`)
+and gives all the body's faces with their names (`model.faces`): the name is that of the one face with
+that area and place. All of a feature's faces get names or none. A sketch on a face gets the
+plane `{"type": "face", plane, at, name}`, its frame the file's: by a point inside the face, or, when none is
+told, by the only face that lies in the sketch's plane and looks its way.
+
+**Construction planes** (`history::planes`; FORMAT.md "Construction planes") are features
+`construction_plane` at their place in the timeline:
+
+| Fusion | SolidCraft |
+|---|---|
+| at an offset | `offset` of an origin plane, a construction plane or a face, by its parameter (with ExtraOffset: the sum) |
+| at an angle | `at_angle` of the same about the line where the two meet; an edge also as `line` by name |
+| half way between two parallel faces | `midplane` of the two by name, turned about its normal to the file's axes |
+| any other | `custom`, where the file has it |
+
+- Its axes are those of the sketches on it. The base is the plane moved or turned back by the
+  parameter's value and must then lie on what the file names; else the plane is `custom`.
+- A sketch, Mirror, Split by one plane, SplitFace, Draft and an extrude's start or end
+  name the plane (`{"type": "construction", "feature"}`), `flipped` where it looks the other way.
+- On a face they hang by its name and an `anchor`, which only follows with the way to the component
+  through the occurrences (`rooted`, once the design is whole).
+- An extrude's start and ends (`Reach`): a construction plane as `from_ref`, `to_ref`, `to2_ref`; a face as a
+  point with its name and `extend_to_face`. The offset is the parameter, with a minus where the face or plane
+  looks against the way SolidCraft counts it. Which way an offset from a plane counts, the extrude's own
+  faces show; without them it stays a length.
+- A history SolidCraft does not take with them is asked once more with every plane `custom`
+  (`with_planes_fixed`). What stays fixed for want of a name: loss `planes-fixed`, by feature name.
+
+Measured on 49 plain designs with faces and planes, command line and plugin alike: 298 of 356 changes
+of one parameter give Fusion's volume and centre. The others are patterns, revolves, moves, drafts
+and holes that follow nothing yet, and a sketch on a plane at an angle, when the angle or the base changes, slides in Fusion and not here
+(FORMAT.md). Open: planes through edges, points and along a path (SolidCraft has each, with other axes).
 
 **The check decides** (`selfcheck::decide`): the history with these sketches
 (`History::with_dimensions`) is asked first and kept when it gives the stored solids. When

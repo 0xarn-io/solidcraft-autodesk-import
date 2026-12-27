@@ -104,18 +104,21 @@ pub(super) fn face_names(picked: &[[f64; 3]], body: Option<&str>, around: &Value
     picked.iter().enumerate().map(|(k, p)| face_at(around, k, *p, body).map(|f| f.1.to_string())).collect()
 }
 
-/// The face a sketch or feature on the plane `plane` (origin, x, y) stands on, facing its way: a
-/// point of it and its name. `at`: a point inside it, the one `around` was asked for; without, or
-/// where it leads to none, the only face in that plane.
-pub(super) fn seat(plane: [[f64; 3]; 3], at: Option<[f64; 3]>, around: &Value) -> Option<([f64; 3], String)> {
+/// The face a sketch or feature on the plane `plane` (origin, x, y) stands on, looking its way
+/// or, with `either`, against it. `at`: a point inside it and its number among those `around` was
+/// asked for; without, or where it leads to none, the only face in that plane.
+pub(super) fn seat(plane: [[f64; 3]; 3], at: Option<([f64; 3], usize)>, either: bool, around: &Value) -> Option<Stand> {
     let normal = unit(cross(plane[1], plane[2]));
-    let in_plane = |f: &Value| place(&f["plane_normal"]).is_some_and(|n| dot(n, normal) > 1.0 - 1e-6) && may_hold(f, plane[0]);
-    if let Some((_, name)) = at.and_then(|p| face_at(around, 0, p, None)).filter(|(f, _)| in_plane(f)) {
-        return Some((at?, name.to_string()));
+    let looks = |f: &Value| place(&f["plane_normal"]).map_or(0.0, |n| dot(n, normal));
+    let in_plane = |f: &Value| (looks(f) > 1.0 - 1e-6 || either && looks(f) < 1e-6 - 1.0) && may_hold(f, plane[0]);
+    let of = |f: &Value| bodies(around).find(|(_, faces)| faces.iter().any(|o| std::ptr::eq(o, f))).and_then(|(b, _)| b["body"].as_str());
+    let stand = |f: &Value, at: [f64; 3], name: &str| Some(Stand { at, name: name.to_string(), body: of(f)?.to_string(), against: looks(f) < 0.0 });
+    if let Some(((f, name), (p, _))) = at.and_then(|(p, k)| face_at(around, k, p, None)).filter(|(f, _)| in_plane(f)).zip(at) {
+        return stand(f, p, name);
     }
     let mut all = bodies(around).flat_map(|(_, faces)| faces.iter().filter(|f| in_plane(f)).map(move |f| (f, faces)));
     let (f, faces) = all.next().filter(|_| all.next().is_none())?;
-    Some((place(&f["point"])?, own_name(f, faces)?.to_string()))
+    stand(f, place(&f["point"])?, own_name(f, faces)?)
 }
 
 #[cfg(test)]
@@ -163,7 +166,7 @@ mod tests {
     fn a_sketch_stands_on_the_face_it_was_drawn_on_or_on_the_only_one_in_its_plane() {
         let on = |z: f64| [[0.0, 0.0, z], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
         let side = [[60.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-        let named = |plane, at: Option<[f64; 3]>| seat(plane, at, &plate(at.as_slice())).map(|s| s.1);
+        let named = |plane, at: Option<[f64; 3]>| seat(plane, at.map(|p| (p, 0)), false, &plate(at.as_slice())).map(|s| s.name);
         assert_eq!(named(on(10.0), Some([5.0, 5.0, 10.0])).as_deref(), Some("F1:+z"));
         assert_eq!(named(on(10.0), Some([80.0, 20.0, 10.0])).as_deref(), Some("F3:top"));
         // two faces in the plane; none; the face's other side

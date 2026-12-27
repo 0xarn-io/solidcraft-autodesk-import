@@ -31,6 +31,17 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   name no edge has fails the feature ("the reference ... no longer exists as it was picked"). An empty name falls
   back to the point with a warning; `null` instead gives a wrong model without a word. `edge_refs`
   changed nothing in what was tried (0.73.0).
+- `face_names` does for faces what `edge_names` does for edges: shell, draft, offset_face, transform_face,
+  split_face, thread, hole, emboss and an extrude's ends. An extrude's has one entry for each end told by a point, in
+  the order `to`, `to2`, `from`, and none for an end with a `_ref`; an entry too many shifts the rest without a word. `to2`
+  needs `distance2` beside it (0.73.0).
+- A sketch's plane `{"type": "face", plane, at, name}` follows the face; a wrong name fails. A face inside another plane
+  (offset, at_angle, a mirror's `plane`) follows only with an `anchor`, whose `path` and `author_path` are the ids of the
+  occurrences down to the component ("face anchor path is invalid" otherwise) and whose `coordinates` and `x_axis`
+  are in the face's own axes: u the world's x laid into it (y when the normal's x is 0.6 or more, z when its y is too), v = n × u.
+  An extrude's `to_ref` on such a face does not follow; `to` with `face_names` does (0.73.0).
+- `midplane` takes no anchor on its faces. An `at_angle` about its normal follows it, a half turn about a line
+  in the plane does not: `{"type": "flipped", "base"}` does that, anywhere a plane stands (0.73.0).
 - `sketch.solve` after `sketch.edit {sketch}` gives a sketch's open degrees of freedom (`dof`).
 - `sketch.project {axis}` gives a stub from −100 to 100 mm; it does not close a profile region.
 - A second projection of the same edge in one sketch is refused; make it once and reuse the id.

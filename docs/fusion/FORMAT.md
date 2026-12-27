@@ -1115,10 +1115,8 @@ extrudes, fillets and chamfers).
   `butane torch v2.f3z` (volume and area right, the place not; a sketch, an extrude, a work
   plane, a position snapshot).
 - **WorkPlane** `D869265F`, **WorkAxis** `803DEC43`, **WorkPoint** `5F40832C`: in the item
-  list of the component they are made in. A work plane ends with: a reference to an origin
-  plane `8D424E29` or what else it hangs on, its placement `7B6C3C2D`, its parameter item
-  (role `AlongDistance` for an offset), selections, states, the item list. Not decoded
-  further. A component with one gives its stored solids in 3 (`Tool-Dowel-Fixture v6`
+  list of the component they are made in. What a plane was made from: "Construction
+  planes" below. A component with one gives its stored solids in 3 (`Tool-Dowel-Fixture v6`
   of `Tool_Dowel_Fixture-Parametric.f3d`, a plane no sketch is on; `PCB Mockup` of
   `out/fusion-extracted/969beca85332e0dacdc5/1.f3d`; `heated_bed v2` of
   `b697c35e3c816fd2ad83/21.f3d`, three work points).
@@ -1126,6 +1124,37 @@ extrudes, fillets and chamfers).
   object `6CCF41D5` that names the work plane (and the frame leads to it, "Sketches").
   The sketch stands on its frame `F47A46FB` as every other (`PCB Mockup`; `rods` of
   `out/fusion-extracted/a22626ee7939214cd23e/2.f3d`, work plane 336, sketch feature 364).
+
+#### Construction planes
+
+Seen in plain designs made for it (`plshift.f3d`, `plang.f3d`, `plmid.f3d`, `tooffs.f3d` of
+`tests/fixtures/fusion/dimensions/`, and one design for each other kind).
+
+- **WorkPlane `D869265F`**: the item list; a u32, how it was made; the item of ExtraOffset; its
+  plane object `8D424E29`; the placement `7B6C3C2D`; a GUID; then what it was made from, in this order:
+
+  | u32 | kind of the plane object | made | references |
+  |---|---|---|---|
+  | 1 | 1 | at an offset | item AlongDistance, the base, placement, item ExtraOffset |
+  | 5 | 2 | at an angle | item RotateAngle, placement, the edge or axis, the base, item ExtraOffset |
+  | 3 | 4 | half way between two | placement, the two faces |
+  | 7 | 5 | through two edges | placement, two selections, item ExtraOffset |
+  | 2 | 6 | through three points | three selections |
+  | 6 | 8 | along a path | item PathDistance, placement, the edge, item ExtraOffset |
+
+  A plane is a selection `5A1BF548`, a face or an edge a selection `5662F619`. A face here has the
+  recipe of a whole face, as a Mirror's and a Split's has, not that of an extrude's end.
+- **The plane object `8D424E29`**, behind `IntrinsicMetaTypeuint64`: a u64; u32 the kind; 2 f64, a
+  corner; a byte; 9 f64, origin, x and y (cm); 2 f64, the other corner; the name `0_N`; a
+  reference back to the WorkPlane.
+- **The sketches on one plane share a frame**, which is not the plane object's: the origin is the
+  component's, laid into the plane along its normal n; y is the world's y laid into it (−z on a
+  plane that looks along y, +z against it); x = y × n. After a change of the plane it is laid in anew:
+  on a plane that turns about a line beside the origin a sketch slides a little.
+- **A sketch feature `8DA771B7` begins its references with what it stands on**: a plane selection
+  or a face selection `5662F619`, then the placement `7B6C3C2D`; the projections' holders follow.
+- **WorkAxis `803DEC43`**: its axis object `19031004` (behind `uint64` and 8 bytes a point and a direction,
+  3 f64 each), the placement `F2A7590D`, the selections it was made from (two planes seen).
 
 #### A feature's message
 

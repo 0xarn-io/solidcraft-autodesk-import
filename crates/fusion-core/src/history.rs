@@ -24,7 +24,9 @@ use crate::structure::{self, Cursor, Loss, Meta, Ref};
 pub(crate) mod dimensions;
 mod names;
 mod text;
+mod planes;
 pub use names::Around;
+pub use planes::{rooted, Base, Hang, How, Reach, Stand};
 
 const FEATURES: &str = "2F4C1849";
 const PARAMETER: &str = "7A6A3D31";
@@ -185,7 +187,7 @@ const NEUTRAL: [(&str, &str); 36] = [
     ("54F9ACE8", ""),
     ("8EE00B00", "position-snapshots"),
     (GROUP, "timeline-groups"),
-    ("D869265F", "work-geometry"),
+    (planes::WORK_PLANE, "work-geometry"),
     ("803DEC43", "work-geometry"),
     ("5F40832C", "work-geometry"),
     ("0EE4A83E", "canvases"),
@@ -1002,6 +1004,8 @@ pub enum Feature {
         /// The instances left out, counted from 1, the original.
         skip: Vec<u32>,
     },
+    /// A construction plane, in the component's coordinates.
+    Plane { name: String, plane: [[f64; 3]; 3], how: How },
     /// Bodies made larger or smaller about a point.
     Scale {
         name: String,
@@ -1038,7 +1042,7 @@ impl Feature {
             Feature::Stitch { bodies, made, .. } => bodies.iter_mut().chain(std::iter::once(made)).collect(),
             Feature::Split { body, pieces, .. } => std::iter::once(body).chain(pieces).collect(),
             Feature::Hole { bodies, .. } => bodies.iter_mut().collect(),
-            Feature::Rib { .. } | Feature::Sketch { .. } => Vec::new(),
+            Feature::Rib { .. } | Feature::Sketch { .. } | Feature::Plane { .. } => Vec::new(),
         }
     }
 }
@@ -1053,9 +1057,26 @@ impl Feature {
             Feature::Thread { face, body, .. } => (std::slice::from_ref(face), body.as_deref()),
             Feature::MoveFace { body, moved, .. } if moved.angle == 0.0 => (std::slice::from_ref(&moved.face), Some(body.as_str())),
             Feature::Hole { position, .. } => (std::slice::from_ref(position), None),
+            Feature::Extrude { more: Sides { onto: Some(end), .. }, .. } => (std::slice::from_ref(&end.point), None),
             _ => return None,
         };
         (!points.is_empty()).then_some((points, body))
+    }
+
+    /// Its name, when it is an extrude.
+    fn called(&self) -> Option<&str> {
+        match self {
+            Feature::Extrude { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Its name, when it stands on a plane, cuts by one or mirrors about one.
+    fn hanging(&self) -> Option<&str> {
+        match self {
+            Feature::Sketch { name, .. } | Feature::Mirror { name, .. } | Feature::Split { name, cut: Cut::Planes(_), .. } | Feature::SplitFace { name, by: FaceCut::Plane(_), .. } | Feature::Draft { name, .. } => Some(name),
+            _ => None,
+        }
     }
 
     /// The points by which it picks faces of bodies built before it. Not those a MoveFace turns
@@ -1210,11 +1231,17 @@ pub struct History {
     pub picks: BTreeMap<usize, Vec<String>>,
     /// The same of the faces a feature picks.
     pub faces: BTreeMap<usize, Vec<String>>,
-    /// The sketches that stand on a face of a body, by name: a point inside it, where the file
-    /// tells one.
-    pub seats: BTreeMap<String, Option<[f64; 3]>>,
-    /// By the place of such a sketch the face: a point of it and SolidCraft's name.
-    pub stands: BTreeMap<usize, ([f64; 3], String)>,
+    /// What the plane of a feature that is no construction plane follows, by the feature's name
+    /// (docs/fusion/MAPPING.md "Construction planes").
+    pub hangs: BTreeMap<String, Hang>,
+    /// By an extrude's name what it starts from, runs to and runs to on its second side, where
+    /// that may move (docs/fusion/MAPPING.md "The face an extrude starts from or goes to").
+    pub reaches: BTreeMap<String, [Option<Reach>; 3]>,
+    /// By the place of a feature and the number of what it hangs on ([`History::hung`]) the face.
+    pub stands: BTreeMap<(usize, usize), Stand>,
+    /// By the place of a construction plane at an angle the edge it turns about: a point of it
+    /// and SolidCraft's name.
+    pub axles: BTreeMap<usize, ([f64; 3], String)>,
 }
 
 /// What a history has besides when its sketches follow their dimensions
@@ -1384,6 +1411,7 @@ impl History {
             let message = format!("these sketches follow their dimensions and constraints but for what hangs on {}: those curves are fixed where the file has them", kinds.into_iter().collect::<Vec<_>>().join(", "));
             self.losses.insert(at, Loss { code: PARTLY, count: partly.len(), message });
         }
+        self.tell_planes();
     }
 
     /// The places of the sketches with projections that are not linked to their sources
@@ -1407,14 +1435,14 @@ impl History {
             out.entry(place).or_default().edges = true;
         }
         for (place, feature) in self.features.iter().enumerate() {
-            let points = match feature {
-                Feature::Sketch { name, .. } if !self.stands.contains_key(&place) => self.seats.get(name).map(|at| at.iter().copied().collect()),
-                _ if self.faces.contains_key(&place) => None,
-                _ => feature.named_by().map(|(points, _)| points.to_vec()),
-            };
-            if let Some(points) = points {
+            let picked = feature.named_by().filter(|_| !self.faces.contains_key(&place)).map(|(points, _)| points.to_vec());
+            let hung = self.faces_hung(place);
+            if picked.is_some() || !hung.is_empty() {
                 let asked = out.entry(place).or_default();
-                (asked.faces, asked.points) = (true, points);
+                (asked.faces, asked.points) = (true, picked.into_iter().flatten().chain(hung.iter().filter_map(|h| h.2)).collect());
+            }
+            if let (Feature::Plane { how: How::Angle { edge: true, .. }, .. }, false) = (feature, self.axles.contains_key(&place)) {
+                out.entry(place).or_default().edges = true;
             }
         }
         out
@@ -1444,23 +1472,28 @@ impl History {
             }
         }
         for (place, told) in around.iter().filter(|(p, _)| !but.contains(p)) {
-            match &self.features[*place] {
-                Feature::Sketch { name, plane, .. } if !self.stands.contains_key(place) => {
-                    let Some(at) = self.seats.get(name) else { continue };
-                    let plane = plane.unwrap_or([[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
-                    let Some((at, name)) = names::seat(plane, *at, told) else { continue };
-                    let Some(name) = dimensions::placed(&name, first) else { continue };
-                    out.stands.insert(*place, (at, name));
+            // how many of the points asked for stand in front of the next
+            let mut asked = 0;
+            if let Some((points, body)) = self.features[*place].named_by().filter(|_| !self.faces.contains_key(place)) {
+                asked = points.len();
+                if let Some(names) = names::face_names(points, body, told).and_then(placed) {
+                    out.faces.insert(*place, names);
                     any = true;
                 }
-                f if !self.faces.contains_key(place) => {
-                    let Some((points, body)) = f.named_by() else { continue };
-                    if let Some(names) = names::face_names(points, body, told).and_then(placed) {
-                        out.faces.insert(*place, names);
-                        any = true;
-                    }
+            }
+            for (k, plane, at, either) in self.faces_hung(*place) {
+                let stand = names::seat(plane, at.map(|p| (p, asked)), either, told);
+                asked += usize::from(at.is_some());
+                if let Some((stand, name)) = stand.and_then(|s| dimensions::placed(&s.name, first).map(|n| (s, n))) {
+                    out.stands.insert((*place, k), Stand { name, ..stand });
+                    any = true;
                 }
-                _ => {}
+            }
+            if let (Feature::Plane { how: How::Angle { axis, edge: true, .. }, .. }, false) = (&self.features[*place], self.axles.contains_key(place)) {
+                if let Some((at, name)) = dimensions::edge_along(axis, told).and_then(|(at, n)| Some((at, dimensions::placed(&n, first)?))) {
+                    out.axles.insert(*place, (at, name));
+                    any = true;
+                }
             }
         }
         out.tell_rests();
@@ -2005,6 +2038,8 @@ impl History {
                     }
                 }
                 Feature::Draft { angle, .. } => *angle = swapped(angle),
+                Feature::Plane { how: How::Offset { distance: size, .. } | How::Angle { angle: size, .. }, .. } => *size = swapped(size),
+                Feature::Plane { .. } => {}
                 Feature::Stitch { tolerance, .. } => *tolerance = swapped(tolerance),
                 Feature::Sheet { from: SheetFrom::Curves(_, distance, _), .. } => *distance = swapped(distance),
                 Feature::Flange { height, angle, .. } => {
@@ -2392,6 +2427,7 @@ impl History {
                     }
                     feature
                 }
+                Feature::Plane { name, plane, how } => json!({ "type": "construction_plane", "id": id, "name": name, "plane": self.plane_written(k, plane, how, first, component), "component": component }),
                 Feature::Remove { name, body } => json!({ "type": "remove", "id": id, "name": name, "bodies": [body], "component": component }),
                 // as SolidCraft saves a mirror of bodies: the copies named, or joined
                 Feature::Mirror { name, features, bodies, made, plane, origin } => {
@@ -2606,11 +2642,7 @@ impl History {
         for (place, names) in &self.faces {
             out[*place]["face_names"] = names.iter().map(|n| dimensions::numbered(n, first)).collect();
         }
-        for (place, (at, name)) in &self.stands {
-            let Feature::Sketch { plane, .. } = &self.features[*place] else { continue };
-            let [o, x, y] = plane.unwrap_or([[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
-            out[*place]["plane"] = json!({ "type": "face", "plane": { "origin": o, "x_dir": x, "y_dir": y }, "at": at, "name": dimensions::numbered(name, first) });
-        }
+        self.write_hung(&mut out, first, component);
         if self.turns.is_empty() {
             return out;
         }
@@ -13875,6 +13907,56 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             }
         };
     }
+    // the construction planes, each where the timeline has it
+    let when = |f: u64| shared.order[1].get(&f).copied();
+    let mut work_planes: Vec<(usize, u64)> = design.of(planes::WORK_PLANE).into_iter().filter_map(|p| Some((when(p)?, p))).collect();
+    let theirs = components_of(design, &work_planes.iter().map(|w| w.1).collect::<Vec<u64>>());
+    let mut theirs = theirs.iter();
+    work_planes.retain(|_| theirs.next() == Some(&Some(component)));
+    work_planes.sort_unstable();
+    let mut planes = planes::Planes::default();
+    let mut plane_values: Vec<(usize, Vec<&Parameter>, bool)> = Vec::new();
+    macro_rules! write_plane {
+        ($at:expr, $p:expr) => {
+            if let Some(read) = planes.read(design, shared, component, $p, &by_item) {
+                let name = unique(named(design.bytes($p), "Plane", $at));
+                planes.written(design, $p, &name);
+                for &size in &read.sizes {
+                    if !wanted.iter().any(|w| std::ptr::eq(*w, size)) {
+                        wanted.push(size);
+                    }
+                }
+                if !read.sizes.is_empty() {
+                    plane_values.push((out.features.len(), read.sizes, read.against));
+                }
+                out.features.push(Feature::Plane { name, plane: read.plane, how: read.how });
+            }
+        };
+    }
+    // what the extrude written last starts from and runs to
+    let mut reach_values: Vec<(usize, usize, &Parameter, bool)> = Vec::new();
+    macro_rules! reaches {
+        ($reached:expr) => {
+            let reached: [Option<planes::Reached>; 3] = $reached;
+            if let (true, Some(Feature::Extrude { name, .. })) = (reached.iter().any(Option::is_some), out.features.last()) {
+                for (side, (p, against)) in reached.iter().enumerate().filter_map(|(k, r)| Some((k, r.as_ref()?.1?))) {
+                    reach_values.push((out.features.len() - 1, side, p, against));
+                    if !wanted.iter().any(|w| std::ptr::eq(*w, p)) {
+                        wanted.push(p);
+                    }
+                }
+                out.reaches.insert(name.clone(), reached.map(|r| r.map(|(base, _)| Reach { base, past: String::new() })));
+            }
+        };
+    }
+    // what the feature written last hangs on
+    macro_rules! hangs {
+        ($on:expr) => {
+            if let (Some(on), Some(name)) = ($on, out.features.last().and_then(Feature::hanging)) {
+                out.hangs.insert(name.to_string(), on);
+            }
+        };
+    }
     for (place, &f) in list.iter().enumerate() {
         if let Some(p) = past {
             if p.skip.contains(&f) || !is_read(design.group(f)) {
@@ -13898,6 +13980,12 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             None => (component, None),
         };
         let d = design.bytes(f);
+        if past.is_none() && brought.is_none() {
+            while let Some((at, p)) = work_planes.first().copied().filter(|w| when(f).is_some_and(|t| w.0 < t)) {
+                work_planes.remove(0);
+                write_plane!(at, p);
+            }
+        }
         if is_base(design.group(f)) {
             // its own bodies, as it made them: the model blob keeps each. A derived base
             // feature names the bodies it copies too: its own are those of its list
@@ -14181,9 +14269,11 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
             let bodies = known.named(design, &parts.bodies, &mut out.features).map_err(|(what, why)| refusal("split", &what, me(&why)))?;
             let mut exchanged = false;
+            let tool = split_record(design, f).and_then(|s| (s.tools.len() == 1).then(|| s.tools[0]));
+            let on = tool.and_then(|t| planes.held(design, shared, component, t)).filter(|_| home == component);
             let cut = match parts.by {
                 SplitBy::Planes(planes, assumed) => {
-                    splits += 1;
+                    splits += usize::from(on.is_none());
                     split_sides += usize::from(assumed);
                     Cut::Planes(planes)
                 }
@@ -14227,6 +14317,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     exchanges.push(out.features.len());
                 }
                 out.features.push(Feature::Split { name: unique(named(d, "Split", place)), body, pieces: made.iter().map(|p| format!("Body {p}")).collect(), cut: cut.clone() });
+                hangs!(on.clone());
             }
             continue;
         }
@@ -14277,7 +14368,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 let mut features = repeated.places(design, &held, &out.features).map_err(|(what, why)| refusal("mirror-feature", what, me(&why)))?;
                 features.extend(cut_bores(&cuts, f, &named(d, "Mirror", place), &mut unique, &mut out.features));
                 let (plane, origin) = mirror_about(design, shared, m.plane).map_err(|(what, why)| refusal("mirror-plane", &what, me(&why)))?;
-                mirrors_fixed += usize::from(origin.is_none());
+                let on = planes.held(design, shared, component, m.plane);
+                mirrors_fixed += usize::from(origin.is_none() && on.is_none());
                 // the body a copy of a new-body step is has its name; of several they have none,
                 // and a later feature that names one is refused
                 let mut made = Vec::new();
@@ -14286,6 +14378,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     mirrored.insert(m.made[0]);
                 }
                 out.features.push(Feature::Mirror { name: unique(named(d, "Mirror", place)), features, bodies: Vec::new(), made, plane, origin });
+                hangs!(on);
                 continue;
             }
             let whole = m.kind == 2 && classes.iter().all(|c| *c == BODY_SELECTION);
@@ -14333,9 +14426,11 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 bodies.push(body(record));
             }
             mirrored.extend(m.made.iter().copied());
-            mirrors_fixed += usize::from(origin.is_none());
+            let on = planes.held(design, shared, component, m.plane);
+            mirrors_fixed += usize::from(origin.is_none() && on.is_none());
             let made = m.made.iter().map(|r| body(*r)).collect();
             out.features.push(Feature::Mirror { name: unique(named(d, "Mirror", place)), features: Vec::new(), bodies, made, plane, origin });
+            hangs!(on);
             continue;
         }
         if design.group(f) == PATTERN {
@@ -14640,7 +14735,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             };
             // what it stands on is the first selection its feature names
             let on = design.refs(f).into_iter().find(|r| [FACES_PROFILE, PLANE_SELECTION].contains(&design.group(*r))).filter(|_| moved.is_none());
-            let seat = on.filter(|s| design.group(*s) == FACES_PROFILE).map(|s| picked_face(design, shared, component, s).ok().map(|p| p.0));
+            let seat = on.and_then(|s| planes.hang(design, shared, component, s));
             let tilted = shared.tilted.get(&object).cloned().unwrap_or_default();
             let ids = |c: &Curve| (c.primary.unwrap_or(0), c.secondary.unwrap_or(0));
             let all: Vec<(f64, (u64, u64))> = own.iter().map(|c| (c.height, ids(c))).collect();
@@ -14663,8 +14758,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     plane: plane.map(|p| p.map(|v| v.map(num))),
                     sketch: tables(&own),
                 });
-                if let (Some(seat), 0.0, Some(Feature::Sketch { name, .. })) = (seat, height, out.features.last()) {
-                    out.seats.insert(name.clone(), seat);
+                if height == 0.0 {
+                    hangs!(seat.clone());
                 }
                 let elsewhere = all.iter().filter(|a| (a.0 - height).abs() > FLAT * MM).map(|a| a.1);
                 read.push(Sketch {
@@ -15254,9 +15349,13 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 let name = known.named(&design, &body, &mut out.features).ok().filter(|names| names.len() == 1).and_then(|mut names| names.pop());
                 parts.push((name, points));
             }
+            let on = match record.tools[..] {
+                [tool] if home == component => planes.held(design, shared, component, tool),
+                _ => None,
+            };
             let by = match split_face_by(&design, &record, stored, &divided_faces(&design, shared, home, &picks)).map_err(|(what, why)| no(what, why))? {
                 SplitBy::Planes(planes, _) => {
-                    splits += 1;
+                    splits += usize::from(on.is_none());
                     FaceCut::Plane(planes[0])
                 }
                 SplitBy::Curves(object, numbers) => {
@@ -15298,6 +15397,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             };
             for (body, faces) in parts {
                 out.features.push(Feature::SplitFace { name: unique(named(d, "SplitFace", place)), body, faces, by: by.clone() });
+                hangs!(on.clone());
             }
             continue;
         }
@@ -15510,7 +15610,9 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             }
             for (body, pull, faces) in parts {
                 tilts.push((out.features.len(), angle, draft.flip));
+                let on = planes.held(design, shared, home, draft.plane).filter(|_| home == component);
                 out.features.push(Feature::Draft { name: unique(named(d, "Draft", place)), body, faces, angle: String::new(), neutral: face_plane(at, m), pull: pull.map(num) });
+                hangs!(on);
             }
             continue;
         }
@@ -16751,6 +16853,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             _ => None,
         };
         let (from, from_shown) = (from.map(|f| f.0), from.is_some_and(|f| f.1));
+        // the objects as they are named, and where the extrude's own faces show it
+        let started = (from_shown.then(|| held_goal(design, shared, component, header.start_object).ok()).unwrap_or(from), from.filter(|_| from_shown));
         let no_end = |(what, why): (&str, &str)| refusal("extrude-extent", &format!("to an object: {what}"), me(&format!("goes to an object and {why}")));
         // the only side may end on a face that is not flat, and one beside a distance
         let (to, curved) = match header.extent {
@@ -16761,6 +16865,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             _ => (None, false),
         };
         let (to, to_shown) = (to.map(|t| t.0), to.is_some_and(|t| t.1));
+        let ended = (to_shown.then(|| held_goal(design, shared, component, header.to_object).ok()).unwrap_or(to), to.filter(|_| to_shown));
         let (second_to, second_curved) = if header.sides == 2 && header.second_extent == Some(2) {
             match held_goal(design, shared, component, header.second_object) {
                 Err(("face not planar", _)) => (None, true),
@@ -16769,6 +16874,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         } else {
             (None, false)
         };
+        let ended = [ended, (second_to, None)];
         if header.sides == 3 && to.is_some() {
             return Err(refusal("extrude-sides", "symmetric to an object", me("is symmetric and goes to an object")));
         }
@@ -17003,8 +17109,14 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     }
                 }
             }
-            from_faces += usize::from(from.is_some());
-            to_faces += usize::from(length.is_some() || second_length.is_some() || onto.is_some());
+            let reach = |k: usize, goal: (Option<Goal>, Option<Goal>), item: Option<u64>, way: f64| planes::reached((design, shared, component), &planes, &by_item, goal, (ends[k], item), (normal, way));
+            let reached = [
+                reach(0, started, header.offset, 1.0),
+                length.filter(|_| two || !more.two).and_then(|l| reach(1, ended[0], header.to_offset.flatten(), l.signum())),
+                second_length.filter(|_| two).and_then(|l| reach(2, ended[1], header.second_offset.filter(|_| header.measure.is_some()), -l.signum())),
+            ];
+            from_faces += usize::from(from.is_some() && reached[0].is_none());
+            to_faces += usize::from(length.is_some() && reached[1].is_none() || second_length.is_some() && reached[2].is_none());
             for p in distance.into_iter().chain(offset).chain(more.values.iter().map(|v| v.1)) {
                 if !wanted.iter().any(|w| std::ptr::eq(*w, p)) {
                     wanted.push(p);
@@ -17050,6 +17162,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 offset: None,
                 more: Sides { second: second_length.map(|l| format!("{} mm", num(l))), second_all: more.second_all, onto, ..Sides::default() },
             });
+            reaches!(reached);
             continue;
         }
         // its profile: profile -> selection -> pieces, of one sketch earlier in the list
@@ -17414,8 +17527,14 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     }
                 }
             }
-            from_faces += usize::from(from.is_some());
-            to_faces += usize::from(length.is_some() || second_length.is_some() || onto.is_some());
+            let reach = |k: usize, goal: (Option<Goal>, Option<Goal>), item: Option<u64>, way: f64| planes::reached((design, shared, component), &planes, &by_item, goal, (ends[k], item), (sketch.normal, way));
+            let reached = [
+                reach(0, started, header.offset, 1.0),
+                length.filter(|_| two || !more.two).and_then(|l| reach(1, ended[0], header.to_offset.flatten(), l.signum())),
+                second_length.filter(|_| two).and_then(|l| reach(2, ended[1], header.second_offset.filter(|_| header.measure.is_some()), -l.signum())),
+            ];
+            from_faces += usize::from(from.is_some() && reached[0].is_none());
+            to_faces += usize::from(length.is_some() && reached[1].is_none() || second_length.is_some() && reached[2].is_none());
             // of several sketches it is several joins here: which of them takes a body in is
             // not known, so none can name the bodies
             if let Some((into, used)) = took_in(design, f).filter(|_| operation == "join" && !several) {
@@ -17449,6 +17568,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 face: false,
                 more: Sides { second: second_length.map(|l| format!("{} mm", num(l))), second_all: more.second_all, onto, thin, ..Sides::default() },
             });
+            reaches!(reached);
             if let Some(at) = faces_at {
                 // the same extent, of the faces: its values are written where the sketch's are
                 let last = out.features.len() - 1;
@@ -17456,6 +17576,11 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 if let Feature::Extrude { name, sketch, points, face, .. } = &mut of_faces {
                     (*name, *sketch, *face) = (unique(named(d, "Extrude", place)), at - 1, true);
                     points.clear();
+                }
+                if let (Some(reach), Feature::Extrude { name, .. }) = (out.features[last].called().and_then(|n| out.reaches.get(n)).cloned(), &of_faces) {
+                    let also: Vec<_> = reach_values.iter().filter(|x| x.0 == last).map(|x| (at, x.1, x.2, x.3)).collect();
+                    reach_values.extend(also);
+                    out.reaches.insert(name.clone(), reach);
                 }
                 out.features[at] = of_faces;
                 let also: Vec<_> = distances.iter().filter(|x| x.0 == last).map(|x| (at, x.1)).collect();
@@ -17465,6 +17590,12 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 let also: Vec<_> = offsets.iter().filter(|x| x.0 == last).map(|x| (at, x.1)).collect();
                 offsets.extend(also);
             }
+        }
+    }
+    // the planes behind the last feature
+    if past.is_none() && brought.is_none() && !list.is_empty() {
+        for (at, p) in std::mem::take(&mut work_planes) {
+            write_plane!(at, p);
         }
     }
     remove_beside!(list.len());
@@ -17528,7 +17659,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             Feature::Fillet { radius, .. } => *radius = length,
             Feature::Chamfer { distance, .. } => *distance = length,
             Feature::Surface { sheet: Sheet::Extrude { distance, .. }, .. } => *distance = length,
-            Feature::Surface { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Rib { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Move { .. } | Feature::Scale { .. } | Feature::Split { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::MoveFace { .. } | Feature::Shell { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Draft { .. } | Feature::Thicken { .. } | Feature::Sheet { .. } | Feature::Flange { .. } => {}
+            Feature::Surface { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Rib { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Move { .. } | Feature::Scale { .. } | Feature::Split { .. } | Feature::Plane { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::MoveFace { .. } | Feature::Shell { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Draft { .. } | Feature::Thicken { .. } | Feature::Sheet { .. } | Feature::Flange { .. } => {}
         }
     }
     for (k, was) in &resized {
@@ -17738,6 +17869,18 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         let Feature::Scale { factors, .. } = &mut out.features[k] else { continue };
         *factors = by.into_iter().map(|p| if written.contains(p.name.as_str()) { p.name.clone() } else { value_of(p).0 }).collect();
     }
+    for (k, sizes, against) in plane_values {
+        let Feature::Plane { how: How::Offset { distance: size, .. } | How::Angle { angle: size, .. }, .. } = &mut out.features[k] else { continue };
+        let whole = sizes.iter().map(|p| if written.contains(p.name.as_str()) { p.name.clone() } else { value_of(p).0 }).collect::<Vec<_>>().join(" + ");
+        *size = if against { format!("-({whole})") } else { whole };
+    }
+    for (k, side, p, against) in reach_values {
+        let Some(name) = out.features[k].called().map(str::to_string) else { continue };
+        let size = if written.contains(p.name.as_str()) { p.name.clone() } else { value_of(p).0 };
+        if let Some(Some(reach)) = out.reaches.get_mut(&name).map(|r| r[side].as_mut()) {
+            reach.past = if against { format!("-({size})") } else { size };
+        }
+    }
     for (k, n, turn) in circular_values {
         let Feature::Circular { count, angle, .. } = &mut out.features[k] else { continue };
         let size = |p: &Parameter| if written.contains(p.name.as_str()) { p.name.clone() } else { value_of(p).0 };
@@ -17852,13 +17995,18 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     lose("sketch-heights", raised, "sketch curves above or below their sketch's plane stand in a sketch of their own, on the parallel plane at their height");
     lose("sketch-conics", conics, "a conic is drawn as the same curve, a spline with weights, and no longer follows its corner and its rho");
     lose("sketch-ellipse-pieces", elliptic, "a piece of an ellipse is drawn as the same curve, a spline: SolidCraft's sketch has no ellipse with ends");
-    for (n, (group, code)) in NEUTRAL.iter().enumerate().filter(|(n, _)| neutral[*n] > 0) {
+    let planes_written = out.features.iter().filter(|f| matches!(f, Feature::Plane { .. })).count();
+    for (n, (group, code)) in NEUTRAL.iter().enumerate() {
+        let left = neutral[n].saturating_sub(if *group == planes::WORK_PLANE { planes_written } else { 0 });
+        if left == 0 {
+            continue;
+        }
         let kind = KINDS.iter().find(|k| k.0 == *group).map_or(*group, |k| k.1);
-        out.neutral.push((kind, neutral[n]));
+        out.neutral.push((kind, left));
         let message = match *code {
             "position-snapshots" => "the timeline's position snapshots are not imported: every occurrence stands where the file places it now",
             "timeline-groups" => "the timeline's groups are not imported: their features come in the timeline's order, not grouped",
-            "work-geometry" => "the timeline's work planes, axes and points are not imported: a sketch made on one stands on its own plane, where the file has it",
+            "work-geometry" => "the timeline's construction axes and points, and the planes that are not read, are not imported: a feature made with one has it where the file does",
             "canvases" => "the timeline's canvases (pictures on a plane) are not imported",
             "joint-origins" => "the timeline's joint origins are not imported",
             "component-copies" => "the timeline's patterns and mirrors of components are not imported: each copy they made is placed where the file has it, and no longer follows them",
@@ -17868,8 +18016,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             _ => continue,
         };
         match out.losses.iter_mut().find(|l| l.code == *code) {
-            Some(l) => l.count += neutral[n],
-            None => out.losses.push(Loss { code, count: neutral[n], message: message.to_string() }),
+            Some(l) => l.count += left,
+            None => out.losses.push(Loss { code, count: left, message: message.to_string() }),
         }
     }
     if !sized_sketches.is_empty() {
