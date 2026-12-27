@@ -189,6 +189,7 @@ impl History {
             Feature::Sketch { name, plane, .. } => told(name, &plane.unwrap_or([[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])),
             Feature::Mirror { name, plane, .. } | Feature::SplitFace { name, by: FaceCut::Plane(plane), .. } | Feature::Draft { name, neutral: plane, .. } => told(name, plane),
             Feature::Split { name, cut: Cut::Planes(planes), .. } if planes.len() == 1 => told(name, &planes[0]),
+            Feature::Point { .. } => self.planes_met(place),
             Feature::Axis { name, .. } => match self.rods.get(name) {
                 Some(Rod::Planes(both)) => both.to_vec(),
                 _ => Vec::new(),
@@ -338,10 +339,11 @@ impl History {
                 Feature::Plane { how, .. } => !self.plane_follows(k, how),
                 Feature::Extrude { more: Sides { onto: Some(_), .. }, .. } => !self.faces.contains_key(&k),
                 Feature::Hole { .. } => self.seat_stays(k),
+                Feature::Point { .. } => self.spot_stays(k),
                 _ => self.axis_stays(k),
             };
             match f {
-                Feature::Move { name, .. } | Feature::Hole { name, .. } | Feature::Axis { name, .. } | Feature::Revolve { name, .. } | Feature::Circular { name, .. } | Feature::Plane { name, .. } | Feature::Sketch { name, .. } | Feature::Extrude { name, .. } | Feature::Mirror { name, .. } | Feature::Split { name, .. } | Feature::SplitFace { name, .. } | Feature::Draft { name, .. } => (open || !self.faces_hung(k).is_empty()).then(|| format!("`{name}`")),
+                Feature::Move { name, .. } | Feature::Hole { name, .. } | Feature::Axis { name, .. } | Feature::Point { name, .. } | Feature::Revolve { name, .. } | Feature::Circular { name, .. } | Feature::Plane { name, .. } | Feature::Sketch { name, .. } | Feature::Extrude { name, .. } | Feature::Mirror { name, .. } | Feature::Split { name, .. } | Feature::SplitFace { name, .. } | Feature::Draft { name, .. } => (open || !self.faces_hung(k).is_empty()).then(|| format!("`{name}`")),
                 _ => None,
             }
         };
@@ -354,7 +356,7 @@ impl History {
 
     /// Whether anything in it follows a construction plane, an axis or an object an extrude names.
     pub fn follows_planes(&self) -> bool {
-        !self.reaches.is_empty() || self.rods.values().any(|r| *r != Rod::Fixed) || !self.steers.is_empty() || self.seats.values().any(|s| *s != Seat::Fixed) || self.hangs.values().any(|h| matches!(h, Hang::Plane(_)))
+        !self.reaches.is_empty() || self.rods.values().any(|r| *r != Rod::Fixed) || !self.steers.is_empty() || self.seats.values().any(|s| *s != Seat::Fixed) || self.spots.values().any(|s| *s != Spot::Fixed) || self.hangs.values().any(|h| matches!(h, Hang::Plane(_)))
     }
 
     /// The same history with every plane, axis and end where the file has it.
@@ -363,6 +365,7 @@ impl History {
         (out.reaches, out.hangs, out.stands, out.axles, out.grips, out.steers) = Default::default();
         out.rods.values_mut().for_each(|r| *r = Rod::Fixed);
         out.seats.values_mut().for_each(|s| *s = Seat::Fixed);
+        out.spots.values_mut().for_each(|s| *s = Spot::Fixed);
         for f in &mut out.features {
             if let Feature::Plane { how, .. } = f {
                 *how = How::Fixed;
@@ -539,10 +542,10 @@ impl Planes {
         Some((p[0], normal(&p), self.hang(design, shared, component, selection)))
     }
 
-    /// The two planes the selections `both` name.
-    pub fn pair(&self, design: &Design, shared: &Shared, component: u64, both: [u64; 2]) -> Option<[Base; 2]> {
+    /// The planes the selections `picks` name.
+    pub fn each<const N: usize>(&self, design: &Design, shared: &Shared, component: u64, picks: [u64; N]) -> Option<[Base; N]> {
         let of = |s: u64| self.basis(design, shared, component, s).map(|(at, n, on)| Base { plane: face_plane(at, n).map(|v| v.map(num)), on });
-        Some([of(both[0])?, of(both[1])?])
+        picks.into_iter().map(of).collect::<Option<Vec<Base>>>()?.try_into().ok()
     }
 
     pub fn written(&mut self, design: &Design, f: u64, name: &str) {

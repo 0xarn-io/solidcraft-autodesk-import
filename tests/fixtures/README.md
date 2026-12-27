@@ -36,6 +36,7 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/dimensions/tooffs.f3d`, `startface.f3d`, `miroff.f3d` | an extrude past a construction plane; one from a face; a mirror about a plane beside a face |
 | `fusion/dimensions/blends.f3d` | a fillet of two sets; a chamfer of two distances without its tangent chain, on an edge that runs into a rounded corner |
 | `fusion/dimensions/xsym.f3d`, `xtwo.f3d`, `rvsym.f3d` | a symmetric pattern about a bore; one about a construction axis where two planes meet; a revolve to both sides |
+| `fusion/dimensions/points.f3d`, `points2.f3d` | construction points on a body and a named plane; on a sketch, an axis along an edge and the origin's axes |
 | `fusion/dimensions/hpts.f3d`, `hbore.f3d`, `hedgecb.f3d` | holes on sketch points, on the centre of a bore's edge, at distances from two edges |
 | `fusion/dimensions/mvxyz.f3d`, `mvalong.f3d`, `mvrot.f3d`, `drafts.f3d` | Moves by distances, along an edge, about an edge; a draft of class version 6 |
 | `fusion/appearances/kinds.f3d` | four bodies: a metal, a see-through, a wood and a carbon fibre appearance |

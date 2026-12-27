@@ -647,8 +647,8 @@ component stays its solids):
   what else holds occurrences together ("Joints", not said again for the component), decals (`decals`), conversions to
   sheet metal (the design's loss `sheet-metal-rules`, not said again), position snapshots (loss `position-snapshots`),
   timeline groups (`timeline-groups`: their members are read in the list's order as if
-  not grouped), work points and the work planes and axes that are not read (`work-geometry`; the others are
-  features, "Construction planes" and "Axes"), canvases (`canvases`), joint origins
+  not grouped), the work planes, axes and points that are not read (`work-geometry`; the others are
+  features, "Construction planes", "Axes" and "Construction points"), canvases (`canvases`), joint origins
   (`joint-origins`: a place for a joint, no body), what brings a mesh in or changes one
   (`meshes`; the mesh bodies are the design's loss `body-mesh`; a Convert Mesh makes a solid
   and is imported, below) and the Derive features ExternalDerived
@@ -2829,6 +2829,13 @@ stored line: a sketch line (`sketch_line`, `sketch_curve`), a straight or round 
   than 0. Where the stored line runs the other way the angle gets a minus; where two parts are alike long
   the line stays as stored.
 - The edge or face is the one whose place, radius and direction are the stored line's, and whose name is its alone.
+
+**Construction points** (`history::points`) are features `construction_point`, by what they were made from: `at` a
+`vertex` (`edges`: the names of all edges that end there) or a `sketch_point`; `center` of an edge or a `sketch_curve`;
+`two_edges`, `edge_and_plane`, `three_planes` of edges, sketch curves, axes (`axis`; an origin axis `world`, which is the
+component's own), faces and planes. Any other stands where the file has it, `at` a `point`. Planes, axes and
+points have the names the user gave them. 103 of 103 places after changes of a parameter are Fusion's, in a moved
+and turned component too.
 
 **Where a hole stands** (`history::holes`), beside its stored place: on a sketch point (`points` with
 `single`: along the hole's own direction, its depth from the face at the point); at its distances from one or

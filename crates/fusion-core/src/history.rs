@@ -27,10 +27,12 @@ mod text;
 mod planes;
 mod axes;
 mod holes;
+mod points;
 pub mod joints;
 pub use names::Around;
 pub(crate) use names::face_name;
 pub use axes::{Axle, Rod};
+pub use points::{Reed, Spot};
 pub use holes::{Seat, Steer};
 pub use planes::{rooted, Base, Hang, How, Reach, Stand};
 
@@ -195,7 +197,7 @@ const NEUTRAL: [(&str, &str); 36] = [
     (GROUP, "timeline-groups"),
     (planes::WORK_PLANE, "work-geometry"),
     ("803DEC43", "work-geometry"),
-    ("5F40832C", "work-geometry"),
+    (points::WORK_POINT, "work-geometry"),
     ("0EE4A83E", "canvases"),
     ("02E8AA49", "joint-origins"),
     (EXTERNAL_DERIVED, "derive-links"),
@@ -1017,6 +1019,8 @@ pub enum Feature {
     Plane { name: String, plane: [[f64; 3]; 3], how: How },
     /// A construction axis: a point of it and its direction, in the component's coordinates.
     Axis { name: String, line: [[f64; 3]; 2] },
+    /// A construction point, in the component's coordinates.
+    Point { name: String, at: [f64; 3] },
     /// Bodies made larger or smaller about a point.
     Scale {
         name: String,
@@ -1053,7 +1057,7 @@ impl Feature {
             Feature::Stitch { bodies, made, .. } => bodies.iter_mut().chain(std::iter::once(made)).collect(),
             Feature::Split { body, pieces, .. } => std::iter::once(body).chain(pieces).collect(),
             Feature::Hole { bodies, .. } => bodies.iter_mut().collect(),
-            Feature::Rib { .. } | Feature::Sketch { .. } | Feature::Plane { .. } | Feature::Axis { .. } => Vec::new(),
+            Feature::Rib { .. } | Feature::Sketch { .. } | Feature::Plane { .. } | Feature::Axis { .. } | Feature::Point { .. } => Vec::new(),
         }
     }
 }
@@ -1261,7 +1265,9 @@ pub struct History {
     pub seats: BTreeMap<String, Seat>,
     /// What a Move follows, by its name (docs/fusion/MAPPING.md "Move").
     pub steers: BTreeMap<String, Steer>,
-    /// By the place of such a hole the edges it is placed by.
+    /// What a construction point was made from, by its name.
+    pub spots: BTreeMap<String, Spot>,
+    /// By the place of such a hole or point the edges it is placed by.
     pub grips: BTreeMap<usize, Vec<Axle>>,
 }
 
@@ -1470,7 +1476,7 @@ impl History {
                 let asked = out.entry(place).or_default();
                 (asked.edges, asked.faces) = (asked.edges || edges, asked.faces || faces);
             }
-            if self.asks_seat(place) {
+            if self.asks_seat(place) || self.asks_spot(place) {
                 out.entry(place).or_default().edges = true;
             }
         }
@@ -1528,7 +1534,7 @@ impl History {
                 out.axles.insert(*place, axle);
                 any = true;
             }
-            let grips = self.grips_in(*place, told).and_then(|all| all.into_iter().map(|a| Some(Axle { name: dimensions::placed(&a.name, first)?, ..a })).collect());
+            let grips = self.grips_in(*place, told).or_else(|| self.spot_grips(*place, told)).and_then(|all| all.into_iter().map(|a| Some(Axle { name: dimensions::placed(&a.name, first)?, ..a })).collect());
             if let Some(grips) = grips {
                 out.grips.insert(*place, grips);
                 any = true;
@@ -2088,7 +2094,7 @@ impl History {
                 }
                 Feature::Draft { angle, .. } => *angle = swapped(angle),
                 Feature::Plane { how: How::Offset { distance: size, .. } | How::Angle { angle: size, .. }, .. } => *size = swapped(size),
-                Feature::Plane { .. } | Feature::Axis { .. } => {}
+                Feature::Plane { .. } | Feature::Axis { .. } | Feature::Point { .. } => {}
                 Feature::Stitch { tolerance, .. } => *tolerance = swapped(tolerance),
                 Feature::Sheet { from: SheetFrom::Curves(_, distance, _), .. } => *distance = swapped(distance),
                 Feature::Flange { height, angle, .. } => {
@@ -2478,6 +2484,7 @@ impl History {
                 }
                 Feature::Plane { name, plane, how } => json!({ "type": "construction_plane", "id": id, "name": name, "plane": self.plane_written(k, plane, how, first, component), "component": component }),
                 Feature::Axis { name, line } => json!({ "type": "construction_axis", "id": id, "name": name, "def": self.axis_written(k, line, first, component), "component": component }),
+                Feature::Point { name, at } => json!({ "type": "construction_point", "id": id, "name": name, "def": self.point_written(k, at, first, component), "component": component }),
                 Feature::Remove { name, body } => json!({ "type": "remove", "id": id, "name": name, "bodies": [body], "component": component }),
                 // as SolidCraft saves a mirror of bodies: the copies named, or joined
                 Feature::Mirror { name, features, bodies, made, plane, origin } => {
@@ -2937,6 +2944,18 @@ fn named(d: &[u8], kind: &str, place: usize) -> String {
         Some((kind, number, _)) => format!("{kind}{number}"),
         None => format!("{kind}{}", place + 1),
     }
+}
+
+/// The name the user gave a construction plane, axis or point, which its object `id` holds behind
+/// its own mark, `0_` and its id; empty: none, or not read.
+fn given_name(design: &Design, id: u64) -> Option<String> {
+    let d = design.bytes(id);
+    let mark: Vec<u8> = format!("0_{id}").encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut c = Cursor { d, p: d.windows(mark.len()).position(|w| w == mark)? + mark.len() };
+    design.reference(&mut c)?;
+    c.take(9)?;
+    design.reference(&mut c)?;
+    (c.take(2)? == [0, 1]).then(|| c.s16()).flatten().filter(|n| !n.trim().is_empty())
 }
 
 /// A parameter as its object says it.
@@ -12584,7 +12603,14 @@ fn drill_tool(design: &Design, faces: &[StoredFace], component: u64, f: u64) -> 
 fn straight_edge(design: &Design, holder: u64) -> Option<([f64; 3], [f64; 3])> {
     let list = held(design, holder)?;
     let [selection] = list[..] else { return None };
-    let copy = selection_copy(design, selection, true).filter(|c| design.group(*c) == STRAIGHT_EDGE)?;
+    straight_copy(design, selection_copy(design, selection, true)?)
+}
+
+/// The same of the copy `copy` of a straight edge.
+fn straight_copy(design: &Design, copy: u64) -> Option<([f64; 3], [f64; 3])> {
+    if design.group(copy) != STRAIGHT_EDGE {
+        return None;
+    }
     let e = design.bytes(copy);
     let (_, p) = structure::header(e, copy)?;
     if e.len() != p + 2 + 48 + 5 {
@@ -14013,7 +14039,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     }
     // the construction planes and axes, each where the timeline has it
     let when = |f: u64| shared.order[1].get(&f).copied();
-    let mut work_planes: Vec<(usize, u64)> = design.of(planes::WORK_PLANE).into_iter().chain(design.of(axes::WORK_AXIS)).filter_map(|p| Some((when(p)?, p))).collect();
+    let mut work_planes: Vec<(usize, u64)> = design.of(planes::WORK_PLANE).into_iter().chain(design.of(axes::WORK_AXIS)).chain(design.of(points::WORK_POINT)).filter_map(|p| Some((when(p)?, p))).collect();
     let theirs = components_of(design, &work_planes.iter().map(|w| w.1).collect::<Vec<u64>>());
     let mut theirs = theirs.iter();
     work_planes.retain(|_| theirs.next() == Some(&Some(component)));
@@ -14036,15 +14062,27 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     }
     macro_rules! write_plane {
         ($at:expr, $p:expr) => {
+            let called = |object: &str, kind: &str| design.refs_of($p, object).first().and_then(|o| given_name(design, *o)).unwrap_or_else(|| named(design.bytes($p), kind, $at));
             if design.group($p) == axes::WORK_AXIS {
                 if let Some((line, rod)) = axes.read(design, shared, component, $p, &planes, drawn!()) {
-                    let name = unique(named(design.bytes($p), "Axis", $at));
+                    let name = unique(called(axes::AXIS_LINE, "Axis"));
                     axes.written(design, $p, &name);
                     out.rods.extend(rod.map(|r| (name.clone(), r)));
                     out.features.push(Feature::Axis { name, line });
                 }
+            } else if design.group($p) == points::WORK_POINT {
+                let mark = |object: u64, number: u64| {
+                    let Feature::Sketch { name, .. } = &out.features[sketches.get(&object)?.place] else { return None };
+                    let sized = &sized_sketches.iter().find(|s| s.0 == *name)?.2;
+                    sized.marks.iter().find(|m| m.0 == number).map(|(_, id, at)| Seat::Point { sketch: name.clone(), id: id.clone(), at: *at })
+                };
+                if let Some((at, spot)) = points::read(design, shared, component, $p, (&planes, &axes), drawn!(), &mark) {
+                    let name = unique(called(points::POINT_PLACE, "Point"));
+                    out.spots.insert(name.clone(), spot);
+                    out.features.push(Feature::Point { name, at });
+                }
             } else if let Some(read) = planes.read(design, shared, component, $p, &by_item) {
-                let name = unique(named(design.bytes($p), "Plane", $at));
+                let name = unique(called(ORIGIN_PLANE, "Plane"));
                 planes.written(design, $p, &name);
                 for &size in &read.sizes {
                     if !wanted.iter().any(|w| std::ptr::eq(*w, size)) {
@@ -17838,7 +17876,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             Feature::Fillet { radius, .. } => *radius = length,
             Feature::Chamfer { distance, .. } => *distance = length,
             Feature::Surface { sheet: Sheet::Extrude { distance, .. }, .. } => *distance = length,
-            Feature::Surface { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Rib { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Move { .. } | Feature::Scale { .. } | Feature::Split { .. } | Feature::Plane { .. } | Feature::Axis { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::MoveFace { .. } | Feature::Shell { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Draft { .. } | Feature::Thicken { .. } | Feature::Sheet { .. } | Feature::Flange { .. } => {}
+            Feature::Surface { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Rib { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Move { .. } | Feature::Scale { .. } | Feature::Split { .. } | Feature::Plane { .. } | Feature::Axis { .. } | Feature::Point { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::MoveFace { .. } | Feature::Shell { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Draft { .. } | Feature::Thicken { .. } | Feature::Sheet { .. } | Feature::Flange { .. } => {}
         }
     }
     for (k, was) in &resized {
@@ -18185,10 +18223,12 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     lose("sketch-ellipse-pieces", elliptic, "a piece of an ellipse is drawn as the same curve, a spline: SolidCraft's sketch has no ellipse with ends");
     let planes_written = out.features.iter().filter(|f| matches!(f, Feature::Plane { .. })).count();
     let axes_written = out.features.iter().filter(|f| matches!(f, Feature::Axis { .. })).count();
+    let points_written = out.features.iter().filter(|f| matches!(f, Feature::Point { .. })).count();
     for (n, (group, code)) in NEUTRAL.iter().enumerate() {
         let left = neutral[n].saturating_sub(match *group {
             planes::WORK_PLANE => planes_written,
             axes::WORK_AXIS => axes_written,
+            points::WORK_POINT => points_written,
             _ => 0,
         });
         if left == 0 {
@@ -18199,7 +18239,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         let message = match *code {
             "position-snapshots" => "the timeline's position snapshots are not imported: every occurrence stands where the file places it now",
             "timeline-groups" => "the timeline's groups are not imported: their features come in the timeline's order, not grouped",
-            "work-geometry" => "the timeline's construction points, and the planes and axes that are not read, are not imported: a feature made with one has it where the file does",
+            "work-geometry" => "the timeline's construction planes, axes and points that are not read are not imported: a feature made with one has it where the file does",
             "canvases" => "the timeline's canvases (pictures on a plane) are not imported",
             "joint-origins" => "the timeline's joint origins are not imported",
             "component-copies" => "the timeline's patterns and mirrors of components are not imported: each copy they made is placed where the file has it, and no longer follows them",

@@ -293,6 +293,16 @@ pub(super) fn edge_along(axis: &[[f64; 3]; 2], edges: &Value) -> Option<Axle> {
     Some(Axle { at: one.at[1], name: one.name.to_string(), way })
 }
 
+/// The edges that end in the point `at`, when each has a name no other edge has.
+pub(super) fn edges_at(at: [f64; 3], edges: &Value) -> Option<Vec<Axle>> {
+    let edges = named_edges(edges);
+    let ends = |n: &&Named| [n.at[0], n.at[2]].iter().any(|p| apart(*p, at) <= SAME_EDGE);
+    let alone = |n: &Named| !n.name.is_empty() && edges.iter().filter(|o| o.name == n.name).count() == 1;
+    let found: Vec<&Named> = edges.iter().filter(ends).collect();
+    let axle = |n: &&Named| Axle { at: n.at[1], name: n.name.to_string(), way: super::unit([0, 1, 2].map(|k| n.at[2][k] - n.at[0][k])) };
+    (found.len() > 1 && found.iter().all(|n| alone(n))).then(|| found.iter().map(axle).collect())
+}
+
 /// The one round edge of the radius `radius` about the line `axis`, in the plane across it
 /// through its point, when no other edge has its name.
 pub(super) fn edge_about(axis: &[[f64; 3]; 2], radius: f64, edges: &Value) -> Option<Axle> {
@@ -2020,7 +2030,7 @@ pub(super) fn dimensioned(design: &Design, object: u64, curves: &[Curve], plain:
     if design.version != 8 || curves.len() > MOST || curves.is_empty() && numbers.is_empty() {
         return None;
     }
-    // the number and the object of each point a hole is put on
+    // the number and the object of each point a hole or a construction point is put on
     let own = |p: &u64| design.refs_of(*p, SKETCH).contains(&object);
     let marks: Vec<(u64, u64)> = match numbers.is_empty() {
         true => Vec::new(),

@@ -1220,7 +1220,21 @@ Seen in plain designs made for it (`plshift.f3d`, `plang.f3d`, `plmid.f3d`, `too
   | 1 | a point, normal to a face | the face and the point |
   | 2 | two planes, where they meet | two of `5A1BF548` or `5662F619` |
   | 3 | two points | two of `5662F619`, vertices |
-  | 4 | an edge | `5662F619`, the edge |
+  | 4 | an edge, its direction with the edge's length | `5662F619`, the edge |
+- **WorkPoint `5F40832C`**: the same two bytes, a byte 1, a u32, how it was made, a u32 0; its point object
+  `0E18EEF2` (behind `uint64` and 8 bytes the place, 3 f64, cm); the placement `69EE2FA7`; the selections it was
+  made from (`points.f3d`, `points2.f3d` there have one for each kind):
+
+  | u32 | at | selections |
+  |---|---|---|
+  | 0 | a corner of a body, or a point of a sketch | `5662F619`, a vertex; or `5A1BF548`, the point as a hole's is |
+  | 1 | two lines, where they meet | two: edges, sketch lines or axes |
+  | 2 | three planes, where they meet | three: faces or planes |
+  | 3 | the middle of a circle | a round edge or a sketch's circle |
+  | 4 | a line, where it goes through a plane | the line, then the plane |
+- **The name the user gave** a plane, axis or point is in its plane, axis or point object: behind the text
+  `0_` with the object's number a reference, a u64, `00`, the reference to the feature, `00 01`, then the name,
+  UTF-16, empty when it was not renamed. The feature itself keeps the first name with its number.
 - **What a pattern, a revolve or a Move turns about** is a `F2A7590D`: a u32 8 or 16, a point, a vector (cm),
   and its selection. A `5662F619` keeps a copy of what was picked: `C46D3EEB` a face, `50AEE8B4` a straight
   edge, `B0B3FA59` a round edge (centre, normal, the direction of its start, radius, from 0 to 2π). A

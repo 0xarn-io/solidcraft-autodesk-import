@@ -100,9 +100,10 @@ fn selection(design: &Design, point: u64) -> Option<u64> {
     design.refs(point).into_iter().find(|r| [FACES_PROFILE, PLANE_SELECTION].contains(&design.group(*r)))
 }
 
-/// The numbers of the points of the sketch `sketch` that holes are put on.
+/// The numbers of the points of the sketch `sketch` that holes and construction points are put on.
 pub(super) fn marked(design: &Design, sketch: u64) -> BTreeSet<u64> {
-    let picks = design.of(HOLE_POINT).into_iter().filter_map(|p| point_pick(design, selection(design, p)?));
+    let named = design.of(HOLE_POINT).into_iter().filter_map(|p| selection(design, p)).chain(points::selections(design));
+    let picks = named.filter_map(|s| point_pick(design, s));
     picks.filter(|p| p.0 == sketch).map(|p| p.1).collect()
 }
 
@@ -172,9 +173,14 @@ impl History {
     /// The sketch at a place before `place` with the point its seat names.
     fn marked_in(&self, place: usize) -> Option<(usize, &str)> {
         let Some(Seat::Point { sketch, id, at }) = self.seat(place) else { return None };
+        Some((self.point_in(place, sketch, id, at)?, id))
+    }
+
+    /// The place before `place` of the sketch `sketch` with its point `id` at `at`.
+    pub(super) fn point_in(&self, place: usize, sketch: &str, id: &str, at: &V2) -> Option<usize> {
         let has = |p: &Value| p["id"] == json!(id) && (0..2).all(|k| p["pos"][k].as_f64().is_some_and(|x| (x - at[k]).abs() < 1e-6));
         let is = |f: &Feature| matches!(f, Feature::Sketch { name, sketch: s, .. } if name == sketch && s["points"].as_array().is_some_and(|p| p.iter().any(has)));
-        Some((self.features[..place].iter().position(is)?, id))
+        self.features[..place].iter().position(is)
     }
 
     /// Whether the hole at `place` stays where the file has it although what it was put on may move.

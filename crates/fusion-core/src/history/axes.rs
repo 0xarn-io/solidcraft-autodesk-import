@@ -6,7 +6,7 @@ use super::*;
 
 /// The class of a construction axis, and of the line it holds, as that of an origin axis.
 pub(super) const WORK_AXIS: &str = "803DEC43";
-const AXIS_LINE: &str = "19031004";
+pub(super) const AXIS_LINE: &str = "19031004";
 
 /// A line: a point of it (mm) and its direction.
 pub type Line = [[f64; 3]; 2];
@@ -192,8 +192,23 @@ fn axis_object(design: &Design, id: u64) -> Option<Line> {
     let at = d.windows(mark.len()).position(|w| w == mark)? + mark.len();
     let mut c = Cursor { d, p: at + 8 };
     let [p, way] = [f64s::<3>(&mut c)?, f64s::<3>(&mut c)?];
-    let right = (dot(way, way) - 1.0).abs() < 1e-9 && p.iter().all(|x| x.is_finite());
-    right.then(|| [p.map(|x| num(x * MM)), way.map(num)])
+    // one along an edge has the edge's length
+    let right = dot(way, way) > 1e-12 && p.iter().all(|x| x.is_finite());
+    right.then(|| [p.map(|x| num(x * MM)), unit(way).map(num)])
+}
+
+/// The axis or line object the selection `selection` names.
+fn axis_named(design: &Design, selection: u64) -> Option<u64> {
+    let name = *design.refs_of(selection, PLANE_NAME).first()?;
+    let d = design.bytes(name);
+    Cursor { d, p: structure::header(d, name)?.1 + 2 }.u64().filter(|o| design.group(*o) == AXIS_LINE)
+}
+
+/// The origin axis the selection `selection` names, for which [`Axes::rod`] says `None`.
+pub(super) fn world(design: &Design, selection: u64) -> Option<&'static str> {
+    let [at, way] = axis_object(design, axis_named(design, selection)?)?;
+    let k = (0..3).find(|k| way[*k].abs() > 1.0 - 1e-9)?;
+    at.iter().all(|x| x.abs() < 1e-6).then(|| ["X", "Y", "Z"][k])
 }
 
 /// The radius of the cylinder the selection `selection` names; `None`: another face, or not found.
@@ -234,10 +249,8 @@ impl Axes {
     /// origin axis.
     pub fn rod(&self, design: &Design, shared: &Shared, selection: u64, drawn: Drawn) -> Option<Rod> {
         if design.group(selection) == PLANE_SELECTION {
-            if let Some(name) = design.refs_of(selection, PLANE_NAME).first() {
-                let d = design.bytes(*name);
-                let object = structure::header(d, *name).and_then(|h| Cursor { d, p: h.1 + 2 }.u64());
-                return match object.filter(|o| design.group(*o) == AXIS_LINE) {
+            if !design.refs_of(selection, PLANE_NAME).is_empty() {
+                return match axis_named(design, selection) {
                     Some(o) if self.names.contains_key(&o) => Some(Rod::Axis(self.names[&o].clone())),
                     Some(o) if !design.of(WORK_AXIS).into_iter().any(|a| design.refs_of(a, AXIS_LINE).contains(&o)) => None,
                     _ => Some(Rod::Fixed),
@@ -281,7 +294,7 @@ impl Axes {
         }
         let rod = match picks[..] {
             [one] => self.rod(design, shared, one, drawn),
-            [a, b] => planes.pair(design, shared, component, [a, b]).and_then(|mut both| {
+            [a, b] => planes.each(design, shared, component, [a, b]).and_then(|mut both| {
                 let way = cross(normal(&both[0].plane), normal(&both[1].plane));
                 let length = dot(way, way).sqrt();
                 let holds = |b: &Base| on_plane(&b.plane, &line);
