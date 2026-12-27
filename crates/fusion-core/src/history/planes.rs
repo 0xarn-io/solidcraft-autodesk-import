@@ -189,6 +189,7 @@ impl History {
             Feature::Sketch { name, plane, .. } => told(name, &plane.unwrap_or([[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])),
             Feature::Mirror { name, plane, .. } | Feature::SplitFace { name, by: FaceCut::Plane(plane), .. } | Feature::Draft { name, neutral: plane, .. } => told(name, plane),
             Feature::Split { name, cut: Cut::Planes(planes), .. } if planes.len() == 1 => told(name, &planes[0]),
+            Feature::Fill { planes, .. } => planes.clone(),
             Feature::Point { .. } => self.planes_met(place),
             Feature::Axis { name, .. } => match self.rods.get(name) {
                 Some(Rod::Planes(both)) => both.to_vec(),
@@ -422,7 +423,7 @@ pub fn rooted(design: &mut Value) {
 
 /// The frame and the kind of the plane object `id` of a construction plane
 /// (docs/fusion/FORMAT.md "Construction planes"): mm.
-fn plane_object(design: &Design, id: u64) -> Option<(u32, Frame)> {
+pub(super) fn plane_object(design: &Design, id: u64) -> Option<(u32, Frame)> {
     let d = design.bytes(id);
     let mark = b"IntrinsicMetaTypeuint64";
     let at = d.windows(mark.len()).position(|w| w == mark)? + mark.len();
@@ -437,7 +438,7 @@ fn plane_object(design: &Design, id: u64) -> Option<(u32, Frame)> {
 
 /// The plane object the selection `selection` names, an origin plane's or a construction
 /// plane's.
-fn plane_named(design: &Design, selection: u64) -> Option<u64> {
+pub(super) fn plane_named(design: &Design, selection: u64) -> Option<u64> {
     let name = *design.refs_of(selection, PLANE_NAME).first()?;
     let d = design.bytes(name);
     let object = Cursor { d, p: structure::header(d, name)?.1 + 2 }.u64()?;

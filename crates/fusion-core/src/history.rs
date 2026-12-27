@@ -36,7 +36,7 @@ pub use names::Around;
 pub(crate) use names::face_name;
 pub use axes::{Axle, Rod};
 pub use points::{Reed, Spot};
-use grown::{PATH_PATTERN, REPLACE_FACE, SURFACE_OFFSET, WEB};
+use grown::{BOUNDARY_FILL, PATH_PATTERN, REPLACE_FACE, SURFACE_OFFSET, WEB};
 pub use rounds::Round;
 pub use shifts::{Anchor, Hold};
 pub use holes::{Seat, Steer};
@@ -290,7 +290,7 @@ const SPLINE_EDGE: &str = "2319971D";
 /// spline's control polygon.
 const HELPER_LINES: [&str; 5] = ["AE42BAB6", "58751243", "16DEFC4D", "EA3B930A", "F279874A"];
 /// The feature kinds a refusal names (FORMAT.md "Kinds in the feature lists").
-const KINDS: [(&str, &str); 89] = [
+const KINDS: [(&str, &str); 90] = [
     (CONTOUR_FLANGE, "ContourFlange"),
     ("54F9ACE8", "component made or placed"),
     ("D7015B81", "BaseFeature"),
@@ -380,6 +380,7 @@ const KINDS: [(&str, &str); 89] = [
     (WEB, "Web"),
     (PATH_PATTERN, "PathPattern"),
     (REPLACE_FACE, "ReplaceFace"),
+    (BOUNDARY_FILL, "BoundaryFill"),
 ];
 const ATTRIBUTE: &[u8] = b"IntrinsicMetaTypeuint64";
 /// File lengths are cm.
@@ -904,6 +905,15 @@ pub enum Feature {
         sheet: Sheet,
     },
     /// A Patch on one whole circular edge of a body: a surface body of one flat face.
+    /// Solids that fill cells between the walls of bodies and planes: a BoundaryFill.
+    Fill {
+        name: String,
+        tools: Vec<String>,
+        planes: Vec<Base>,
+        /// A point in each cell, the component's coordinates in mm.
+        cells: Vec<[f64; 3]>,
+        made: Vec<String>,
+    },
     /// A surface body: faces of others, by a point on each, moved along their normals.
     Grown {
         name: String,
@@ -1095,6 +1105,7 @@ impl Feature {
             Feature::Patch { on: Rim::Edges(body, _), made, .. } => vec![body, made],
             Feature::Patch { made, .. } => vec![made],
             Feature::Grown { made, .. } => vec![made],
+            Feature::Fill { tools, made, .. } => tools.iter_mut().chain(made).collect(),
             Feature::Unstitch { body, made, .. } => std::iter::once(body).chain(made).collect(),
             Feature::Stitch { bodies, made, .. } => bodies.iter_mut().chain(std::iter::once(made)).collect(),
             Feature::Split { body, pieces, .. } => std::iter::once(body).chain(pieces).collect(),
@@ -2219,7 +2230,7 @@ impl History {
                     *angle = swapped(angle);
                 }
                 Feature::Scale { factors, .. } => factors.iter_mut().for_each(|f| *f = swapped(f)),
-                Feature::Replace { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Sweep { .. } | Feature::Loft { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Move { .. } | Feature::MoveFace { .. } | Feature::Split { .. } | Feature::Mirror { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Sheet { .. } => {}
+                Feature::Fill { .. } | Feature::Replace { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Sweep { .. } | Feature::Loft { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Move { .. } | Feature::MoveFace { .. } | Feature::Split { .. } | Feature::Mirror { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Sheet { .. } => {}
             }
         }
         let mut first: Vec<(&String, &String)> = new.iter().collect();
@@ -2581,6 +2592,19 @@ impl History {
                             feature["sketch"] = json!(first + curves.sketch as u64);
                             feature["profiles"] = json!({ "type": "curves", "loops": [curves.ids] });
                         }
+                    }
+                    feature
+                }
+                Feature::Fill { name, tools, planes, cells, made } => {
+                    let on = |(n, base): (usize, &Base)| {
+                        self.followed(base, (k, n), true, first, component).unwrap_or_else(|| planes::origin(&base.plane).map_or_else(|| planes::custom(&base.plane), |name| json!({ "type": "origin", "name": name })))
+                    };
+                    let mut feature = json!({
+                        "type": "boundary_fill", "id": id, "name": name, "tools": tools, "cells": cells, "operation": "new_body",
+                        "body_names": made, "requested_body_names": made, "component": component,
+                    });
+                    if !planes.is_empty() {
+                        feature["planes"] = json!(planes.iter().enumerate().map(on).collect::<Vec<_>>());
                     }
                     feature
                 }
@@ -13807,7 +13831,7 @@ fn read_past(meta_stream: &[u8], bulk: &[u8], faces: &dyn Fn() -> Vec<StoredFace
 /// OffsetFaces, a MoveFace, a Shell, a DeleteFace, a RemoveBody, a base feature, a Form, a Convert Mesh, or the drill holes of a board of
 /// a PCB layout, a Patch, a ReverseNormal, an Unstitch, a Stitch, a Thicken, an Emboss, a Rib, or a Coil.
 fn is_read(group: &str) -> bool {
-    [SKETCH_FEATURE, SKETCH, EXTRUDE, REVOLVE, SWEEP, PIPE, CONTOUR_FLANGE, LOFT, PATCH, REVERSE_NORMAL, UNSTITCH, STITCH, BOX, CYLINDER, SPHERE, TORUS, COIL, FILLET, CHAMFER, HOLE, COMBINE, BASE_FEATURE, DERIVED, MOVE, MOVE_BODY, ALIGN, SCALE, MOVE_FACE, SPLIT, SPLIT_FACE, MIRROR, PATTERN, PATH_PATTERN, SURFACE_OFFSET, REPLACE_FACE, WEB, CIRCULAR, THREAD, OFFSET_FACES, REMOVE_BODY, SHELL, THICKEN, DELETE_FACE, REMOVE_FACES, DRAFT, EMBOSS, RIB, FORM, CONVERT_MESH, PCB_EXTRUDE, PCB_HOLE].contains(&group)
+    [SKETCH_FEATURE, SKETCH, EXTRUDE, REVOLVE, SWEEP, PIPE, CONTOUR_FLANGE, LOFT, PATCH, REVERSE_NORMAL, UNSTITCH, STITCH, BOX, CYLINDER, SPHERE, TORUS, COIL, FILLET, CHAMFER, HOLE, COMBINE, BASE_FEATURE, DERIVED, MOVE, MOVE_BODY, ALIGN, SCALE, MOVE_FACE, SPLIT, SPLIT_FACE, MIRROR, PATTERN, PATH_PATTERN, SURFACE_OFFSET, REPLACE_FACE, BOUNDARY_FILL, WEB, CIRCULAR, THREAD, OFFSET_FACES, REMOVE_BODY, SHELL, THICKEN, DELETE_FACE, REMOVE_FACES, DRAFT, EMBOSS, RIB, FORM, CONVERT_MESH, PCB_EXTRUDE, PCB_HOLE].contains(&group)
 }
 
 /// Whether the class `group` is a base feature's: a plain one or a derived one.
@@ -14204,7 +14228,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     // the body records each feature made, when a feature that names bodies has to find them
     let mut records: HashMap<u64, Vec<u64>> = HashMap::new();
     if brought.is_some_and(|b| !b.beside.is_empty())
-        || list.iter().any(|f| matches!(design.group(*f), COMBINE | CONTOUR_FLANGE | MOVE | MOVE_BODY | ALIGN | SCALE | SPLIT | MIRROR | PATTERN | CIRCULAR | REMOVE_BODY | SHELL | DELETE_FACE | REMOVE_FACES | SPLIT_FACE | MOVE_FACE | DRAFT | EMBOSS | THREAD | FILLET | CHAMFER | PATCH | REVERSE_NORMAL | UNSTITCH | STITCH | PATH_PATTERN | SURFACE_OFFSET))
+        || list.iter().any(|f| matches!(design.group(*f), COMBINE | CONTOUR_FLANGE | MOVE | MOVE_BODY | ALIGN | SCALE | SPLIT | MIRROR | PATTERN | CIRCULAR | REMOVE_BODY | SHELL | DELETE_FACE | REMOVE_FACES | SPLIT_FACE | MOVE_FACE | DRAFT | EMBOSS | THREAD | FILLET | CHAMFER | PATCH | REVERSE_NORMAL | UNSTITCH | STITCH | PATH_PATTERN | SURFACE_OFFSET | BOUNDARY_FILL))
         || list.iter().any(|f| design.group(*f) == SWEEP && sweep_header(design, *f).is_some_and(|h| h.solid[0] == 0))
         || list.iter().filter(|f| matches!(sweep(design, **f), Some((4, _)))).count() > 1
     {
@@ -15686,6 +15710,52 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             mirrored.insert(*made);
             sheets.push((f, None));
             out.features.push(Feature::Patch { name: unique(named(d, "Patch", place)), on, made: format!("Body {made}") });
+            continue;
+        }
+        if design.group(f) == BOUNDARY_FILL {
+            let me = |what: &str| format!("the boundary fill {} (object {f}) {what}", named(d, "BoundaryFill", place));
+            let Some(fill) = grown::boundary_fill(design, f) else {
+                return Err(refusal("boundary-fill", "record not read", me("has a record that is not read")));
+            };
+            if fill.operation != 4 {
+                return Err(refusal("boundary-fill", &format!("operation {}", fill.operation), me("joins or cuts with the cells it fills, whose place is not told")));
+            }
+            // one point in each cell; of a body of several only that of the whole is known
+            if fill.cells != fill.made.len() {
+                return Err(refusal("boundary-fill", "cells that make one body", me("fills cells that touch and make one body")));
+            }
+            let Some(cells) = fill.made.iter().map(|b| grown::centre(design, *b).map(|p| p.map(num))).collect::<Option<Vec<_>>>() else {
+                return Err(refusal("boundary-fill", "centre not read", me("made a body whose centre of mass is not read")));
+            };
+            let mut bounds = Vec::new();
+            for &holder in &fill.planes {
+                // its selection may keep no frame: the plane it names has it
+                let named = || {
+                    let [selection] = listed(design, holder)?[..] else { return None };
+                    transform(design, holder).filter(|t| alike(t, &IDENTITY))?;
+                    planes::plane_object(design, planes::plane_named(design, selection)?).map(|p| p.1)
+                };
+                let plane = match named() {
+                    Some(plane) => plane,
+                    None => draft_plane(design, shared, home, holder).map(|(at, m)| face_plane(at, m)).map_err(|(what, _)| refusal("boundary-fill", &what, me("has a plane that is not read")))?,
+                };
+                bounds.push(Base { plane, on: planes.held(design, shared, component, holder).filter(|_| home == component) });
+            }
+            let mut held = Vec::new();
+            for &holder in &fill.bodies {
+                match held_body(design, holder) {
+                    Some(record) if !held.contains(&record) => held.push(record),
+                    _ => return Err(refusal("boundary-fill", "body not found", me("fills between bodies that are not found"))),
+                }
+            }
+            let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
+            let tools = match held.is_empty() {
+                true => Vec::new(),
+                false => known.named(design, &held, &mut out.features).map_err(|(what, why)| refusal("boundary-fill", &what, me(&why)))?,
+            };
+            mirrored.extend(fill.made.iter().copied());
+            let made = fill.made.iter().map(|b| format!("Body {b}")).collect();
+            out.features.push(Feature::Fill { name: unique(named(d, "BoundaryFill", place)), tools, planes: bounds, cells, made });
             continue;
         }
         if design.group(f) == SURFACE_OFFSET {
@@ -18578,7 +18648,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             Feature::Fillet { radius, .. } => *radius = length,
             Feature::Chamfer { distance, .. } => *distance = length,
             Feature::Surface { sheet: Sheet::Extrude { distance, .. }, .. } => *distance = length,
-            Feature::Replace { .. } | Feature::Grown { .. } | Feature::Surface { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Rib { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Move { .. } | Feature::Scale { .. } | Feature::Split { .. } | Feature::Plane { .. } | Feature::Axis { .. } | Feature::Point { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::MoveFace { .. } | Feature::Shell { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Draft { .. } | Feature::Thicken { .. } | Feature::Sheet { .. } | Feature::Flange { .. } => {}
+            Feature::Fill { .. } | Feature::Replace { .. } | Feature::Grown { .. } | Feature::Surface { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Rib { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Move { .. } | Feature::Scale { .. } | Feature::Split { .. } | Feature::Plane { .. } | Feature::Axis { .. } | Feature::Point { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::MoveFace { .. } | Feature::Shell { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Draft { .. } | Feature::Thicken { .. } | Feature::Sheet { .. } | Feature::Flange { .. } => {}
         }
     }
     for (k, was) in &resized {
@@ -20987,6 +21057,25 @@ mod tests {
         let [.., split, under, over] = &features[..] else { panic!() };
         assert_eq!((&split["type"], &under["angle"], &over["angle"]), (&json!("split_face"), &json!("-d6"), &json!("d5")));
         assert!(under["faces"][0][2].as_f64() < Some(8.0) && over["faces"][0][2].as_f64() > Some(8.0));
+    }
+
+    #[test]
+    fn a_boundary_fill_fills_one_cell_for_each_body() {
+        let fill = features_of("boundaryfill").pop().unwrap();
+        assert_eq!((&fill["type"], fill["tools"].as_array().unwrap().len(), &fill["planes"][0]["type"]), (&json!("boundary_fill"), 2, &json!("construction")));
+        // the middles of the cylinder below the plane and of the block above it
+        assert_eq!(fill["cells"][1], json!([20.0, 15.0, 14.0]));
+        let low: Vec<f64> = fill["cells"][0].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+        assert!((low[0] - 60.0).abs() < 1e-6 && (low[2] - 4.0).abs() < 1e-6);
+        assert_eq!(fill["body_names"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_boundary_fill_whose_bodies_go_removes_them_after() {
+        let features = features_of("boundaryfillremoved");
+        let [.., fill, one, two] = &features[..] else { panic!() };
+        assert_eq!((&fill["type"], &one["type"], &two["type"]), (&json!("boundary_fill"), &json!("remove"), &json!("remove")));
+        assert_eq!((&one["bodies"][0], &two["bodies"][0]), (&fill["tools"][0], &fill["tools"][1]));
     }
 
     #[test]

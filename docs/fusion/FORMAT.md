@@ -678,7 +678,7 @@ the first group; the classes are of the modules `Fusion`, `MSketch` and `Geometr
   `16722593` SurfaceStitch, `1589BC73` SurfaceOffset,
   `D2BCAE08` SurfaceExtend, `FF1741AE` SurfaceTrim, `BB4EDD5D` SurfaceRuled, `82824A10`
   CopyPasteMeshes, `1CF7B9E3` sheet-metal bend, `E9290048` SnapFit,
-  `49004167` BoundaryFill, `68691143` MeshRepair, `04CA8901` Lip,
+  `49004167` BoundaryFill (read), `68691143` MeshRepair, `04CA8901` Lip,
   `BE693D4C` MeshReduce, `99F375B3` unfold group, `827B3935` a package's custom feature,
   `8DBAF917` (no name, 11). `7AFA0A65` ContourFlange is read ("ContourFlange"), so is
   `74479086` MoveBody ("Move").
@@ -6577,6 +6577,28 @@ versions 8: 1313, 5: 742, 3: 121, 4: 59, 7: 1), 2207 in a feature list, 29 in a 
 - **Confirmed** as an extrude on the flat face, sunk by the depth: SolidCraft builds exactly the
   stored solids of `Top` and `Bottom` of `Wallet _ Challenge Exercise_CAD.f3d` and `…_CAM.f3d`, and
   of `Bottom` of `Minimalist Wallet.f3d`.
+
+#### BoundaryFill
+
+`49004167`, class version 0. From our own samples alone (`boundaryfill.f3d`,
+`boundaryfillremoved.f3d` of `tests/fixtures/fusion/features/`, and five more). From offset 19:
+
+1. `00`; a byte F, F = 1: the number of named values, as an extrude's.
+2. u32 the operation, as an extrude's (4 a new body; the others not seen); u32 0.
+3. A list of RemoveBody features and a byte: 1 when the tools go with it ("Remove tools"). Those
+   features stand in the timeline behind it, one for each body.
+4. A list of `2CA5A1CD` holders of bodies, one body each; a list of the same of planes. A plane's
+   selection `5A1BF548` may keep no frame: its name object names the plane's own.
+5. The holder `5AC5B5CD` of the cells; the list of the cells filled, `233D4E1B`.
+6. u32 0; the list of the body records it made.
+
+- **A cell** holds three lists of the holders above: the bodies it lies in, those it lies outside
+  of, the planes that bound it; a list of recipes `7ACC2A03`, one for each face of a body that
+  bounds it (the tag with a minus where the cell lies outside that body); one `772DE81C` for each
+  plane, whose byte is the side of it. Cells that touch make one body.
+- **Nothing says where a cell lies.** The body object `D3937028` of the body made does: behind its
+  name `0_ID` a u32 2, then f64 the area (cm²), 0, **the centre of mass** (three, cm), and
+  further on the volume.
 
 #### ReplaceFace
 

@@ -8,6 +8,9 @@ pub(super) const REPLACE_FACE: &str = "8BD31492";
 pub(super) const WEB: &str = "0D9CECE3";
 pub(super) const PATH_PATTERN: &str = "B0B3D9E5";
 const PATH_DEFINITION: &str = "BE1FB171";
+pub(super) const BOUNDARY_FILL: &str = "49004167";
+const CELLS: &str = "5AC5B5CD";
+const CELL: &str = "233D4E1B";
 /// A point on a path or a face ("Hole").
 const SPOT: &str = "69EE2FA7";
 
@@ -43,6 +46,50 @@ pub(super) fn replaced(design: &Design, id: u64) -> Option<(u64, u64)> {
     let target = one(design, &mut c, PROFILE)?;
     (c.u32()? == 1).then_some(())?;
     Some((target, one(design, &mut c, PROFILE)?))
+}
+
+/// A BoundaryFill: what it makes, of what.
+#[derive(Debug, PartialEq)]
+pub(super) struct Fill {
+    /// As an extrude's: 4 a new body.
+    pub operation: u32,
+    /// The holders of the bodies between whose walls it fills, and of the planes.
+    pub bodies: Vec<u64>,
+    pub planes: Vec<u64>,
+    /// How many cells are filled, and the bodies that gives.
+    pub cells: usize,
+    pub made: Vec<u64>,
+}
+
+pub(super) fn boundary_fill(design: &Design, id: u64) -> Option<Fill> {
+    let mut c = surface_lead(design, id)?;
+    let list = |c: &mut Cursor, group: &str| (0..c.count(1)?).map(|_| one(design, c, group)).collect::<Option<Vec<u64>>>();
+    let operation = c.u32()?;
+    (c.u32()? == 0).then_some(())?;
+    // the bodies may go with it: by the features of the timeline named here
+    let removed = list(&mut c, REMOVE_BODY)?;
+    if (c.u8()? == 0) != removed.is_empty() {
+        return None;
+    }
+    let bodies = list(&mut c, PROFILE)?;
+    let planes = list(&mut c, PROFILE)?;
+    one(design, &mut c, CELLS)?;
+    let cells = list(&mut c, CELL)?.len();
+    (c.u32()? == 0).then_some(())?;
+    let made = list(&mut c, BODY_RECORD)?;
+    Some(Fill { operation, bodies, planes, cells, made })
+}
+
+/// The centre of mass of the solid body with the record `record`, mm, as the file keeps it.
+pub(super) fn centre(design: &Design, record: u64) -> Option<[f64; 3]> {
+    let body = body_record(design, record)?.0;
+    let d = design.bytes(body);
+    let mut c = Cursor { d, p: 19 };
+    (c.take(2)? == [0, 0]).then_some(())?;
+    c.s16()?;
+    c.u32()?;
+    let [area, _, x, y, z]: [f64; 5] = f64s(&mut c)?;
+    (area > 0.0 && [x, y, z].iter().all(|v| v.is_finite())).then(|| [x, y, z].map(|v| v * MM))
 }
 
 #[derive(Debug, PartialEq)]

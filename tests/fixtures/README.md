@@ -60,5 +60,6 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/features/sweeprail.f3d`, `sweepparallel.f3d` | a rectangle swept along a line and stretched toward a guide rail; a circle held parallel to itself |
 | `fusion/features/sweepsurface.f3d` | an arc swept as a surface, then thickened |
 | `fusion/features/pipepart.f3d`, `pipesquare.f3d`, `pipetriangle.f3d` | a pipe over 0.8 of its path; a square tube round a corner; a triangular bar |
+| `fusion/features/boundaryfill.f3d`, `boundaryfillremoved.f3d` | two cells of a block and a cylinder parted by a plane, filled; one cell of two blocks that go with it |
 | `fusion/features/drafttwo.f3d` | two faces drafted by 5° and 8° on the two sides of a plane |
 | `fusion/Plant Platform.f3d` | an extrude of two bodies, a join that makes them one, a cut, a chamfer, a circular pattern and a Combine of its copies |

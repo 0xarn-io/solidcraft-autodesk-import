@@ -2023,6 +2023,12 @@ component stays its solids):
   `from_seed`. It follows its path's sketch. Refused (`path-pattern`): `start within the path`,
   `against the path`, `of faces`, a path that is no sketch's (as a sweep's), `record not read` (also
   with instances left out).
+- **BoundaryFill** (FORMAT.md) → `boundary_fill`: the bodies as `tools`, the planes as what they
+  follow, and as the point of each cell the centre of mass of the body it made: one that lies
+  outside its body fills another cell, and the check of the solids says so. The bodies that go
+  with it are removed by their own features. Refused (`boundary-fill`): `record not read`,
+  `operation N` (a join or a cut leaves no body of the cells to take the point from), `cells that make
+  one body` (SolidCraft makes one body of each cell), `centre not read`, `body not found`, a plane's reasons.
 - **ReplaceFace** → `replace_face`: a point on each face and the target as a `custom` plane, as the
   file has it. Refused (`replace-face`) onto anything but a plane, which SolidCraft does not take.
 - **CircularPattern** of whole bodies or of features over any angle → `pattern` (FORMAT.md
