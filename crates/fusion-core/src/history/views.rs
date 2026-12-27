@@ -62,8 +62,10 @@ fn off(d: &[u8]) -> bool {
 }
 
 /// What the design in the archive `data` hides: its solid bodies by their objects, and its
-/// occurrences, each by the occurrences from the root component down to it.
-pub fn hidden(data: &[u8]) -> (BTreeSet<u64>, Vec<Vec<u64>>) {
+/// occurrences, each by the occurrences from the root component down to it. With them what each
+/// solid body is called.
+#[allow(clippy::type_complexity)]
+pub fn hidden(data: &[u8]) -> (BTreeSet<u64>, Vec<Vec<u64>>, BTreeMap<u64, called::Called>) {
     let read = || {
         let (_, meta, bulk) = structure::streams(data).ok()?;
         let meta = structure::meta(&meta).ok()?;
@@ -74,7 +76,8 @@ pub fn hidden(data: &[u8]) -> (BTreeSet<u64>, Vec<Vec<u64>>) {
         let listed = design.of(HIDES).into_iter().flat_map(|l| design.refs_of(l, HIDDEN));
         let path = |h: u64| structure::references_at(design.bytes(h), &occurrences, design.version).into_iter().map(|r| r.0).collect::<Vec<u64>>();
         let paths = listed.map(path).filter(|p| !p.is_empty()).collect();
-        Some((bodies, paths))
+        let names = design.of(BODY).into_iter().filter_map(|b| Some((b, called::body(&design, b)?))).collect();
+        Some((bodies, paths, names))
     };
     read().unwrap_or_default()
 }
@@ -100,6 +103,15 @@ pub fn items(about: &Value) -> Vec<(&'static str, &'static str, String, String, 
         out.push(("degraded", "Hidden in Fusion, shown here", n, "These are not found among the bodies of the design by their place and volume".to_string(), "hidden-shown"));
     }
     out
+}
+
+/// The name the user gave the sketch `id`, behind the folder it is in.
+pub(super) fn sketch_name(design: &Design, id: u64) -> Option<String> {
+    let lists: BTreeSet<u64> = design.refs_of(id, SKETCHES).into_iter().collect();
+    let (_, p) = *structure::references_at(design.bytes(id), &lists, design.version).first()?;
+    let mut c = Cursor { d: design.bytes(id), p };
+    design.reference(&mut c)?;
+    c.s16().filter(|n| !n.trim().is_empty() && !n.chars().any(char::is_control))
 }
 
 /// The objects of the sketches and construction items of the design with whether each is shown.
@@ -253,7 +265,7 @@ mod tests {
     #[test]
     fn a_design_hides_what_its_file_hides() {
         // the root's folder of bodies is off, a body of the component too, and one of its placements
-        let (bodies, paths) = hidden(&fixture("bodies"));
+        let (bodies, paths, _) = hidden(&fixture("bodies"));
         assert_eq!((bodies.len(), paths.iter().map(Vec::len).collect::<Vec<_>>()), (4, vec![1]));
         let written = crate::import::read(&fixture("bodies"), "x").unwrap().write();
         let occurrences = written.json["visibility"]["hidden_occurrences"].as_array().unwrap();

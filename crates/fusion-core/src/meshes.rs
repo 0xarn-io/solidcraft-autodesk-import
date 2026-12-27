@@ -37,7 +37,9 @@ pub fn apply(document: &mut Value, nets: Nets) -> Value {
     let mut left: Vec<Value> = left.into_iter().map(|(name, why)| json!({ "name": name, "why": why })).collect();
     let mut next = crate::selfcheck::highest(document) + 1;
     let (mut out, mut names, mut size) = (Vec::new(), Vec::new(), 0);
-    let (mut taken, mut hidden) = (BTreeSet::new(), Vec::new());
+    let named = document["features"].as_array().into_iter().flatten().filter_map(|f| f["body_names"].as_array()).flatten();
+    let mut taken: BTreeSet<String> = named.filter_map(|n| n.as_str().map(str::to_string)).collect();
+    let mut hidden = Vec::new();
     for (component, mut mesh) in meshes {
         let count = mesh.triangles.len() / 3;
         let bytes = mesh.points.iter().map(|v| written(*v)).sum::<usize>() + mesh.triangles.iter().map(|t| written(f64::from(*t))).sum::<usize>();
@@ -46,10 +48,7 @@ pub fn apply(document: &mut Value, nets: Nets) -> Value {
             continue;
         }
         size += bytes;
-        // as SolidCraft tells two of one name apart
-        let called = std::iter::once(mesh.name.clone()).chain((2..).map(|n| format!("{} ({n})", mesh.name))).find(|n| !taken.contains(n));
-        mesh.name = called.unwrap_or_default();
-        taken.insert(mesh.name.clone());
+        mesh.name = crate::history::called::free(&mesh.name, &mut taken);
         hidden.extend((!mesh.visible).then(|| (component, mesh.name.clone())));
         names.push(json!({ "name": mesh.name, "triangles": count }));
         out.push(json!({

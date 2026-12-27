@@ -8,13 +8,14 @@
 //! reads a solid as it was written cannot be decided here. [`Read::write`] makes the design
 //! document and the report. Whatever is not carried over is a [`Loss`] with its count.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use autodesk_core::design::{self, Tree};
 use autodesk_core::measure::Tolerance;
 use autodesk_core::step;
 use serde_json::{json, Value};
 
+use crate::history::called::free;
 use crate::history::joints::Joints;
 use crate::history::{History, Refusal};
 use crate::joints::{Assembly, Placed as Joined};
@@ -866,7 +867,7 @@ impl Read {
 
     /// The design document and the report. The STEP texts move into the document.
     pub fn write(self) -> Imported {
-        let Read { root, plan, bodies, refused, mut short, history, placed: overrides, hidden, pictures: hung, meshes } = self;
+        let Read { root, plan, bodies, refused, mut short, mut history, placed: overrides, hidden, pictures: hung, meshes } = self;
         let mut stored: Vec<Option<Vec<Value>>> = vec![Some(Vec::new()); plan.components.len()];
         let mut kept = vec![0usize; plan.components.len()];
         // per component, its bodies joined into another: the place among its solids, and
@@ -884,6 +885,8 @@ impl Read {
         let mut place: Vec<Option<usize>> = Vec::with_capacity(bodies.len());
         // what they wear, each with its component's place in the plan
         let mut dressed: Vec<(usize, looks::Body)> = Vec::new();
+        // of each its component, its object and its place among the component's solids
+        let mut at_step: Vec<(usize, u64, usize)> = Vec::new();
         let mut facts = Vec::with_capacity(bodies.len());
         let mut unconfirmed: BTreeMap<String, usize> = BTreeMap::new();
         let mut left = Vec::new();
@@ -910,6 +913,7 @@ impl Read {
                 _ => {}
             }
             let pieces = b.alone.as_ref().and_then(|a| a["bodies"].as_array()).cloned().unwrap_or_default();
+            at_step.push((b.component, b.worn.body, tree.components[b.component].solids.len()));
             dressed.push((b.component, looks::Body { component: 0, pieces, dress: b.worn, points: b.points }));
             let solids = &mut tree.components[b.component].solids;
             if b.joined {
@@ -1027,6 +1031,35 @@ impl Read {
             }
         }
         crate::history::views::add(&mut written.json, "hidden_occurrences", json!(paths));
+        // each body has one name in the whole design, whichever way its component is written:
+        // those the user gave first, then the numbered ones, then the bodies a history used up
+        let mut taken = BTreeSet::new();
+        let mut called: BTreeMap<(usize, u64), String> = BTreeMap::new();
+        for given in [true, false] {
+            for (c, b) in &dressed {
+                if let Some(own) = b.dress.called.as_ref().filter(|n| n.given == given) {
+                    called.entry((*c, b.dress.body)).or_insert_with(|| free(&own.name, &mut taken));
+                }
+            }
+        }
+        for (c, h) in &mut history {
+            let Ok(h) = h else { continue };
+            for (record, (body, own)) in &h.bodies {
+                let name = called.entry((*c, *body)).or_insert_with(|| free(&own.name, &mut taken));
+                h.called.insert(*record, name.clone());
+            }
+        }
+        let mut named: BTreeMap<u64, &str> = BTreeMap::new();
+        for (c, b, at) in &at_step {
+            if let (Some(Some((feature, _))), Some(name)) = (written.solids.get(*c).and_then(|s| s.get(*at)), called.get(&(*c, *b))) {
+                named.insert(*feature, name);
+            }
+        }
+        for f in written.json["features"].as_array_mut().into_iter().flatten() {
+            if let Some(name) = f["id"].as_u64().and_then(|id| named.get(&id)) {
+                f["body_names"] = json!([name]);
+            }
+        }
         let mut assembly = held(&plan.components, &plan.joints, &plan.sources, &occurrences, &written);
         let id = |s: &(usize, u64)| plan.sources.iter().position(|x| x == s).and_then(|o| written.occurrence_ids.get(o).copied().flatten());
         assembly.grounded.extend(plan.tied.iter().filter_map(id));

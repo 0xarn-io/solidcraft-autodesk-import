@@ -35,6 +35,7 @@ pub mod joints;
 pub mod meshes;
 pub mod pictures;
 pub mod views;
+pub mod called;
 pub(crate) mod folders;
 pub use names::Around;
 pub(crate) use names::face_name;
@@ -1409,6 +1410,11 @@ pub struct History {
     pub planes: BTreeMap<u64, String>,
     /// Which of its sketches and construction items the file shows.
     pub bulbs: Vec<views::Bulb>,
+    /// The bodies its features name, by the record of `Body RECORD`: the body's object and what the
+    /// file calls it.
+    pub bodies: BTreeMap<u64, (u64, called::Called)>,
+    /// What they are called in the design, by the record.
+    pub called: BTreeMap<u64, String>,
 }
 
 /// What a history has besides when its sketches follow their dimensions
@@ -2314,7 +2320,9 @@ impl History {
         let own: BTreeSet<String> = self.features.iter_mut().flat_map(Feature::body_names).map(|n| stem(n)).filter(|n| !n.is_empty()).collect();
         let mut new: HashMap<String, String> = HashMap::new();
         for name in own {
-            let mut given = name.clone();
+            // the file's name for it, which the whole design has once
+            let own = called::record(&name).and_then(|r| self.called.get(&r)).cloned();
+            let mut given = own.unwrap_or_else(|| name.clone());
             let mut n = 1;
             while !taken.insert(given.clone()) {
                 n += 1;
@@ -2372,8 +2380,11 @@ impl History {
         if makers != 1 {
             return;
         }
+        let known = |bodies: &[String]| bodies.iter().all(|b| called::record(b).is_some_and(|r| self.called.contains_key(&r)));
         for f in &mut self.features {
             match f {
+                Feature::Extrude { bodies, .. } | Feature::Revolve { bodies, .. } | Feature::Sweep { bodies, .. } | Feature::Pipe { bodies, .. } | Feature::Sheet { bodies, .. } | Feature::Loft { bodies, .. } | Feature::Primitive { bodies, .. } if bodies.len() == 1 && known(bodies) => {}
+                Feature::Base { named: Some(body), .. } if known(std::slice::from_ref(body)) => {}
                 Feature::Extrude { bodies, .. } | Feature::Revolve { bodies, .. } | Feature::Sweep { bodies, .. } | Feature::Pipe { bodies, .. } | Feature::Sheet { bodies, .. } | Feature::Loft { bodies, .. } | Feature::Primitive { bodies, .. } if bodies.len() < 2 => bodies.clear(),
                 Feature::Extrude { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Sheet { .. } | Feature::Loft { .. } | Feature::Primitive { .. } => return,
                 Feature::Fillet { body, .. } | Feature::Chamfer { body, .. } | Feature::Base { named: body, .. } => *body = None,
@@ -15449,7 +15460,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 out.features.push(Feature::Sketch {
                     name: unique(match inside {
                         Some(&(_, base)) => format!("{} sketch", named(design.bytes(base), "Base Feature", place)),
-                        None => named(d, "Sketch", place),
+                        None => design.refs_of(f, SKETCH).first().and_then(|s| views::sketch_name(design, *s)).unwrap_or_else(|| named(d, "Sketch", place)),
                     }),
                     plane: plane.map(|p| p.map(|v| v.map(num))),
                     sketch: tables(&own),
@@ -18770,6 +18781,21 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         }
     }
     remove_beside!(list.len());
+    // each body that is left has the file's name, also where nothing else names it
+    if records.is_empty() {
+        for r in design.of(BODY_RECORD) {
+            if let Some((_, maker, false)) = body_record(design, r).filter(|b| makers.contains_key(&b.1)) {
+                records.entry(maker).or_default().push(r);
+            }
+        }
+    }
+    let known = Known { before: &list, gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
+    let mut left: Vec<u64> = makers.keys().filter_map(|m| records.get(m)).flatten().copied().filter(|r| !gone.contains(r)).collect();
+    left.sort_unstable();
+    for record in left {
+        let _ = known.named(design, &[record], &mut out.features);
+    }
+    out.bodies = called::read(design, &mut out.features);
     // of a surface body only number and faces are compared
     let sheet = |f: &Feature| match f {
         Feature::Surface { name, body: made, .. } | Feature::Patch { name, made, .. } | Feature::Stitch { name, made, solid: false, .. } if out.reshaped(made) => Some(name.clone()),

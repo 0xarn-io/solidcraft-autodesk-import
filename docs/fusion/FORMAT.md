@@ -7318,10 +7318,11 @@ The chain is body object, blob object, container, component:
   stored as they last were**: the tools a Combine used up ("Combine"), the bodies a join
   took in whole ("The bodies an extrude or a revolve acts on"), a body RemoveBody
   took away (`Ahmedshaikh77__Fusion-360/Basic Designs/Design 7 v2.f3d`, key 2: "RemoveBody").
-- **Name**: a body the user named has the name as s16 near the end, after two references
-  and in front of four f32 (`Body1 (Context1)` in the 2026 file). Default names (`Body1`) are
-  not stored: `Lego.f3d` holds no text `Body`. Where the number of a default name is, and a
-  reader of the name's place, are open.
+- **Names of bodies and sketches** (own samples; `Body1 (Context1)` in the 2026 file): the s16 behind a
+  body object's last reference to its box `702B9CD2`, empty when the user gave none. Default names are
+  not stored: Fusion shows `Body` in its language with the number the object has in its component, the
+  u32 in front of `01 00 00 00 00 a0 69 23` and the light bulb. A sketch's name is the s16 behind the
+  reference to its folder `5275CBA4` in its object `44A64366`; its feature has only the number.
 - **Light bulbs** (own samples, one thing switched at a time; 1 shown, 0 hidden). Nothing else in a
   file changes with them:
   - Solid body `D3937028`: the byte in front of its four f64 −1 (behind the material's texts, u32

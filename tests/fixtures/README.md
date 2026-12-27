@@ -53,6 +53,7 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/meshes/moved.f3d` | a mesh body turned and moved |
 | `fusion/meshes/tessellated.f3d` | two cylinders, one made a mesh by a Tessellate |
 | `fusion/views/bodies.f3d` | a hidden folder of bodies, a hidden body in a component and a hidden placement of it |
+| `fusion/views/names.f3d` | bodies, sketches and features the user named, two bodies of one name in two components |
 | `fusion/views/items.f3d` | hidden sketches, construction plane, axis and point, a hidden placement two levels down |
 | `fusion/pictures/decals.f3d` | a decal turned by 0.4, one over the edge of its face, one on a cylinder |
 | `fusion/features/filvarm.f3d` | a fillet of 2 to 5 mm along one edge, 4 mm at 0.4 of it |

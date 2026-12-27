@@ -236,6 +236,17 @@ check of the history.
 - SolidCraft measures each as Fusion has it: 264 triangles 3931.852 mm³, 134,680 triangles
   33646.89 mm³, moved, scaled and in inches (own samples).
 
+## Names of bodies
+
+`fusion_core::history::called` (FORMAT.md "Names of bodies and sketches"), on every route.
+
+- A body has the user's name for it, or `Body` with its number in its component, whichever way the
+  component is written (`body_names` of the feature that makes it, or of the import feature). SolidCraft has a name
+  once in a design: another of the same name gets ` (2)`, those the user gave first.
+- A history names every body it leaves by its maker, before it is checked. Bodies of one feature that
+  the file does not tell apart keep SolidCraft's names.
+- A sketch has the user's name; without one, its kind and number, as the features have.
+
 ## Light bulbs
 
 `fusion_core::history::views` (FORMAT.md "Light bulbs"), on every route: what Fusion hides is in the
@@ -1758,9 +1769,9 @@ component stays its solids):
   every component: the one body record all the selections name (FORMAT.md "Fillet"), by the name its maker then
   gives it ("Bodies of a join or cut"). Not written where the body can have no name, where an
   earlier join took bodies in whole and it is not told which name is left, and in a file
-  of one history with one body that nothing else names: the body keeps SolidCraft's name there. A name another
-  history of the file has (each design of a `.f3z` numbers its bodies for itself) gets a
-  number, `Body 3_2`, wherever it stands (`History::distinct_bodies`).
+  of one history with one body that nothing else names. The names are the file's ("Names of bodies";
+  `History::distinct_bodies`); a body of which none is read is `Body RECORD`, and `Body 3_2` where another
+  history has that one.
   **A picked face** gives the edges around the face kept for it, of whatever surface: behind
   the edges picked, a point on each, a straight edge its middle, another curve the point at the
   middle parameter; a seam and a cone's tip are none, an edge met twice is written once. The

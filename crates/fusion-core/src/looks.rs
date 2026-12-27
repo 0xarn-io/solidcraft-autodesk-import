@@ -8,6 +8,7 @@ use std::io::Write;
 
 use serde_json::{json, Map, Value};
 
+use crate::history::called::Called;
 use crate::history::Around;
 use crate::selfcheck::Host;
 use crate::structure::{self, Cursor};
@@ -434,6 +435,9 @@ pub struct Dress {
     pub faces: Vec<(String, Worn)>,
     /// The file hides the body.
     pub hidden: bool,
+    /// Its object, and what the file calls it.
+    pub body: u64,
+    pub called: Option<Called>,
 }
 
 /// What a design's bodies wear, by the ids of their body objects, and its placements with an
@@ -480,11 +484,11 @@ pub fn of_design(data: &[u8]) -> Clothes {
     let Ok(meta) = structure::meta(&meta) else { return out };
     let Ok(objects) = structure::objects(&meta, &bulk) else { return out };
     let of = |guid: &str| -> BTreeSet<u64> { meta.classes.iter().filter(|c| c.guid.starts_with(guid)).flat_map(|c| c.objects.iter().copied()).collect() };
-    let (hidden, paths) = crate::history::views::hidden(data);
+    let (hidden, paths, mut names) = crate::history::views::hidden(data);
     out.hidden = paths;
     for id in of(BODY) {
         if let Some(d) = objects.get(&id) {
-            out.bodies.insert(id, Dress { hidden: hidden.contains(&id), ..dress(d, &package) });
+            out.bodies.insert(id, Dress { hidden: hidden.contains(&id), body: id, called: names.remove(&id), ..dress(d, &package) });
         }
     }
     let occurrences = of(OCCURRENCE);

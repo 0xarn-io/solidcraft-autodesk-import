@@ -1862,6 +1862,9 @@ have at most 4 files, 90 % at most 18, a few more than 500 (largest 1485); none 
   positions, triangles}]}` opens with its numbers inline, both flat lists, mm (a list of triples
   is refused); saved, they move into a blob (`mesh_blob`). `inspect.measure` gives an open one
   volume 0 and `closed: false`.
+- **A Fusion export can hold a path of the machine it was made on**: the material files nested in
+  it (`.protein`, a zip in the zip) carry leftover memory, cut off anywhere. Search a sample for it
+  unpacked through every level before it becomes a fixture; exporting again usually gives a clean one.
 - **Hidden bodies** (0.73.0) are `visibility.hidden_bodies`, by name and placement: `Body2` hides it in
   the first placement alone, `Body2 (Top:1/Part:2)` in that one. The plain name is the placement
   whose occurrence is first in `occurrences`, in the first placement of its parent (an appearance

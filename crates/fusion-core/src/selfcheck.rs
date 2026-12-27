@@ -1719,11 +1719,13 @@ fn history_within(histories: Vec<import::Candidate>, solids: &Value, mut host: O
     let mut idle: Vec<String> = Vec::new();
     let mut all: Vec<Decided> = Vec::new();
     let alone = histories.len() == 1;
+    let mut bodies = BTreeSet::new();
     for mut candidate in histories {
-        if alone {
-            if let Ok(h) = &mut candidate.history {
+        if let Ok(h) = &mut candidate.history {
+            if alone {
                 h.alone();
             }
+            h.distinct_bodies(&mut bodies);
         }
         if candidate.bodies == 0 && !candidate.left_out {
             if !matches!(&candidate.history, Err(r) if r.code == "no-features" || r.code == crate::history::NO_HISTORY) {
@@ -1741,12 +1743,11 @@ fn history_within(histories: Vec<import::Candidate>, solids: &Value, mut host: O
         };
     }
     // one list of parameters for the design: a name a component before has is told apart
-    let (mut taken, mut bodies, mut rules) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
+    let (mut taken, mut rules) = (BTreeSet::new(), Vec::new());
     for d in &mut all {
         if let Some(h) = &mut d.history {
             let before = h.losses.len();
             h.distinct(&mut taken);
-            h.distinct_bodies(&mut bodies);
             h.distinct_rules(&mut rules);
             for l in &h.losses[before..] {
                 if let Some(loss) = d.about["loss"].as_array_mut() {
