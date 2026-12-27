@@ -90,7 +90,7 @@ A `.f3d` is a ZIP archive. Its members are stored, deflated (method 8, `Lego.f3d
 | `FusionAssetName[Active]/Manifest.dat` | the asset's name, GUIDs and type ("The asset folders") |
 | `FusionAssetName[Active]/Breps.BlobParts/BREP.<guid>.smb`, `.smbh` | the solids (section 2) |
 | `FusionAssetName[Active]/Design1/MetaStream.dat`, `BulkStream.dat` | the design (section 3); the folder is `FusionDesignSegmentType1` in the 2026 file, which also has `FusionBrowserSegmentType1` and `FusionACTSegmentType1` with the same two streams |
-| `FusionAssetName[Active]/ProteinAssets.BlobParts/ProteinAsset.<guid>.protein` | not studied (the bulk stream names it beside a material name) |
+| `FusionAssetName[Active]/ProteinAssets.BlobParts/ProteinAsset.<guid>.protein` | the design's appearances and materials, a ZIP ("Appearances and materials") |
 | `FusionAssetName[Active]/DesignConfigurationTable.BlobParts/*.dsgcfg`, `*.dsgcfgrule` | 2 bytes each |
 | `FusionAssetName[Active]/Previews/small.png` | a preview picture |
 
@@ -7040,8 +7040,8 @@ The chain is body object, blob object, container, component:
   109343) and to one box object. Of 109683 body objects 109343 are listed by exactly one blob
   object, none by two, 340 by none (23 designs). A body object also refers to another body
   object (a `.smbh` body to a `.smb` body of the same component, which then has the same
-  matrix and box; not followed further). The rest of the object is materials and
-  appearance (GUIDs, `PrismMaterial-018`); from version 19 its first text is `0_<id>`.
+  matrix and box; not followed further). The rest of the object is its material and
+  appearances ("Appearances and materials"); from version 19 its first text is `0_<id>`.
 - A **box object** (133 bytes, 261 with a matrix; in stream version 3, where a reference
   carries its class, 213 and 341): header; `00 00`; u32 2; u32 2; a reference to an object of
   class `A9DCF6C1-617C-4F65-8302-C6F3A9EBBC4C`; u32 3; a reference to one of class
@@ -7189,6 +7189,73 @@ designs hold `.paramesh` files, 122 of them, and 113 mesh bodies.
   its two DeleteFaces leave 796 and 742. `ForearmLeft` of `TinyEngineer.f3d`: step 8 adds it
   (1368 faces) beside the extruded body. `GPS_Bottom_Thingy.f3d`: the converted body is an
   open one, no solid.
+
+### Appearances and materials
+
+Read from samples made for it (bodies, faces and occurrences with one appearance each; all 172
+appearances and 47 materials of Fusion's library in one design each), against the values
+Fusion's own interface gives: 172 of 172 appearances have the same colours and roughness, 47 of
+47 materials the same density.
+
+**The package** (`.protein`) is a ZIP: `<GUID>/AssetData/AssetTableOfContents.bin`,
+`InstanceProperties.bin`, `DefinitionIteratorProperties.bin`, and the schemas as XML
+(`Schemas/*Schema.xml`: each property with its type). s8 below is a u32 length and the bytes.
+
+- **AssetTableOfContents.bin**: rows to the end: s8 the asset's id, s8 its kind
+  (`materialappearance`, `texture`, `physicalmaterial`, `Structural`, `Thermal`, `Fatigue`),
+  u32 the page of its definition, u32 the page of its instance, s8 the schema.
+- The two others: a head of 16 bytes (u32 0x88, eight FF, u32 0), then **pages** of 0x88 bytes:
+  i32 the next page of the record (−1: the last), u16 the bytes used (128 at most), u16 1 on a
+  record's first page, 128 bytes.
+- A **definition**: s8 schema, u8 0, s8 the name (a user's own, or the id in the library:
+  `Prism-256`, `PrismMaterial-018`), s8 an id, u32, s8 the category (`Metal/Steel`), s8, s8 the
+  description, **the library's English name** for an appearance (`Steel - satin`), a
+  description for a material (`Steel, mill finish`), then tags and a picture's path. The name
+  Fusion shows for a library asset, in the user's language, is not in the file.
+- An **instance**: s8 schema, s8 the asset's id, s8 the id in the library, s8 the library, s8
+  (empty), then the values of the schema's properties by their names in alphabetical order.
+  A connection is u8 0, or `01 01`, u32 n and n s8 ids of assets. A colour: 4 f64, a connection,
+  u32 the colour space, s8. A number: f64, a connection, s8. A link: a connection, s8. Fusion
+  shows a colour's numbers alike in either space (1 and 2 seen).
+- An **appearance** that is used has two rows: its id with `GenericSchema` (placeholder values)
+  and its id with `_Post2015` behind it and a `Prism…Schema`, which is what Fusion shows. A
+  material's own appearance may have the second under the plain id. The values of the Prism
+  schemas, in order:
+  - Glazing only, in front: u8, colour `glazing_f0`, colour `glazing_transmission_color`,
+    number `glazing_transmission_roughness`. All: u32 `interior_model`.
+  - Metal: colour `metal_f0`. Opaque: colour `opaque_albedo`, u8, number `opaque_f0`, u32 and f64
+    the luminance, colour `opaque_luminance_modifier`, u32 and f64 the mean free path, colour
+    `opaque_mfp_modifier`, u8. Layered: number anisotropy, colour `layered_bottom_f0`, colour
+    `layered_diffuse`, numbers f0 and fraction, u32, link normal, numbers rotation and roughness.
+  - All: u32 the revision, colour `surface_albedo`, number anisotropy, link cutout, u32, link
+    normal, number rotation, number `surface_roughness`, s8 a swatch. Transparent then: 4 f64
+    `transparent_color`, u32, u32 and f64 the distance, f64 the refraction index. All: u32, the
+    record's end.
+- A colour from an image is stored white with a connection to a `UnifiedBitmapSchema` record,
+  which names the image's file (`wood_oak_color.jpg`). **The image is not in the design**; it is
+  in Fusion's installed library.
+- A **material** (`PhysMatSchema`) names among its values the ids of its appearance, its
+  `Structural` and its `Thermal` record. The **density** is in the `Structural` record: behind the
+  five texts, at 8, 12 or 16, a u32 0x1001 with its number, then u32 0x00011001 (the unit
+  kg/m³) and the f64. The other values are not read.
+
+**What wears it.** An appearance or material is named by three s16 texts: its id, the library's
+id, its id in the library.
+
+- The **body object** `D3937028` holds, in this order: for each face with an appearance of its own
+  the s16 id of the face, 28 bytes, the three texts; the three texts of the material; 55 bytes
+  further the three texts of the body's appearance. The body has it from its material when the
+  third text ends in `_physmat_aspects` (`PrismMaterial-018_physmat_aspects:Prism-256`), else it is
+  its own.
+- The **face**: its record in the blob has an attribute record `ATTRIB_CUSTOM-attrib` with the
+  texts `NEUTRON_Material_attrib_def` and the face's id, an int 1 between them.
+- An **occurrence** with an appearance has an object of class `10506394`: behind the header a u8 1
+  and u32 n, n times a reference and a u32, the path to the occurrence from the root down (the
+  root component first, and components among the occurrences: the occurrences alone are
+  enough), then f32 1 and a reference, the three texts.
+- **Which one Fusion shows**: the face's, else the body's own, else the placement's, which holds
+  for everything inside the occurrence, else the material's. Open: which of two placements one
+  inside the other holds (taken: the inner one).
 
 ### The display scene
 

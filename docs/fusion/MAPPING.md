@@ -300,8 +300,34 @@ from the report's `history.components` and the bodies of `Imported::components`:
 
 Surfaces and wires (`body-no-solid`) and what the timeline removed do not count. The
 report's item `status-colors` (info, after `exact-solids` or `history-checked`) gives the
-legend with how many components have each colour. The command line (`--as-plugin` too)
-writes no colours.
+legend with how many components have each colour. These colours take the place of the
+appearances below; the materials stay. The command line (`--as-plugin` too) writes no such colours.
+
+**Appearances and materials** (`fusion_core::looks`; FORMAT.md "Appearances and materials"),
+written last, into the design of either outcome and by both routes:
+
+- The colour is `metal_f0`, `opaque_albedo`, `layered_diffuse`, `transparent_color` or
+  `glazing_transmission_color`, times 255. The name is the user's own, or the library's
+  English one. One whose colour is an image has the mean colour of that image, from a table by
+  the image's name (`appearance-image`, degraded); an image that is not in the table, or a
+  pattern: no colour (`appearance-unknown`).
+- What is neither metal nor see-through has `pbr` with metalness 0, Fusion's roughness and a
+  refraction index of 1.5. **A metal is written as its colour alone**: with metalness 1
+  SolidCraft's view shows steel nearly black, Fusion's a middle grey. A see-through one is 35 %
+  opaque: SolidCraft has one number for it, no `pbr` beside it.
+- What each body and face shows is worked out in Fusion's order: face, body, placement,
+  material. A component has the look most of its bodies show; a body with another one is
+  listed by name; a face by a point on it and its name (`F5:side:l3`), which keeps the look on
+  the face when the body changes. SolidCraft has one look for all placements of a component:
+  the one most of them have, the first of as many (`appearance-placement`).
+- A material becomes a `user_materials` entry with the name and the density in g/cm³, or
+  SolidCraft's own of that name when the density is the same; another density under a taken
+  name gets a number. Its other values are not carried over (said in the item `material`).
+- SolidCraft names the bodies when it opens the design, so the design is measured once more,
+  or the measure of the history's check is taken where it was of this very design; a body is
+  known by its volume and its centre at one of its component's placements. A design above
+  `Batch::DESIGN`, or without a SolidCraft to ask, has the looks of the components only
+  (`appearance-not-placed`, `material-not-set`).
 
 ## Checking a design
 
@@ -817,7 +843,7 @@ component stays its solids):
   that is off the plane is never taken for one the sketch no longer holds.
 - Every extrude has the header that is read (`extrude-header`; the named values a
   circuit board's extrude begins with, its colour, its body's name and what it is, are
-  stepped over and not imported, as no appearance of a Fusion design is; a value of
+  stepped over: the body object says what the body wears ("Appearances and materials"); a value of
   another type refuses), operation new body, join,
   cut or intersect (`extrude-operation`), one side, two sides or symmetric (`extrude-sides` with
   `symmetric` when its measure is neither 1 nor 2; `symmetric to an object`; `two

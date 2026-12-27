@@ -895,7 +895,17 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   of every body then resolves to the component's look. Asked headless: `appearance.chain
   {target: {body: NAME}}` or `{component: NAME}` gives `active` (`face`, `body`, `component`,
   `material`) and per step its `look` (`color` as `#rrggbb`, `name`, `opacity`); an `opacity`
-  under 1 is kept as written (tests/test_appearance.py).
+  under 1 is kept as written (tests/test_appearance.py). Also seen (0.73.0):
+  - `faces: [{body, point, look, name}]`: the point in the component's own coordinates. By the
+    point alone the look does not follow an edit, with the face's `name` it does.
+  - `pbr: {metallic, roughness, dielectric_ior}` in a look, only with an `opacity` of exactly 1. A
+    metalness of 1 is nearly black in the view and black in `solidcraft-cli render`, although
+    SolidCraft's own "PBR" metals have it.
+  - No look for one placement: `appearance.assign` on one goes to its component.
+  - `materials: {"BODY NAME": "name"}` and `user_materials: [{name, density}]` (g/cm³), beside the
+    built-in names; a body without one is `Default`, 1.29 g/cm³.
+  - A picture of the view without the app: `solidcraft-cli mcp --headless --in FILE.sc`, tool
+    `screenshot`.
 
 ## What an importer plugin can do
 

@@ -15,6 +15,9 @@ pub struct Around {
     pub faces: bool,
     /// The points whose nearest face of each body is measured.
     pub points: Vec<[f64; 3]>,
+    /// Where any are given, nothing is asked but of these bodies, by name, each with points of
+    /// its own in place of `points`.
+    pub own: BTreeMap<String, Vec<[f64; 3]>>,
 }
 
 impl Around {
@@ -24,9 +27,14 @@ impl Around {
     pub fn commands(&self, body: &Value) -> Vec<(&'static str, &'static str, Value)> {
         let whole = |key, command| (key, command, json!({ "body": body }));
         let mut out = Vec::new();
+        let points = match body.as_str().and_then(|b| self.own.get(b)) {
+            Some(own) => own,
+            None if self.own.is_empty() => &self.points,
+            None => return out,
+        };
         out.extend(self.edges.then(|| whole("edges", "model.edges")));
         out.extend(self.faces.then(|| whole("faces", "model.faces")));
-        out.extend(self.points.iter().map(|p| ("at", "inspect.measure", json!({ "items": [{ "type": "face", "body": body, "point": p }] }))));
+        out.extend(points.iter().map(|p| ("at", "inspect.measure", json!({ "items": [{ "type": "face", "body": body, "point": p }] }))));
         out
     }
 
@@ -104,6 +112,12 @@ pub(super) fn face_names(picked: &[[f64; 3]], body: Option<&str>, around: &Value
     picked.iter().enumerate().map(|(k, p)| face_at(around, k, *p, body).map(|f| f.1.to_string())).collect()
 }
 
+/// The name of the face that holds the `k`th of the points the body `body` was asked for
+/// ([`Around::own`]), `p`, in the answer `around`.
+pub(crate) fn face_name(k: usize, p: [f64; 3], body: &str, around: &Value) -> Option<String> {
+    face_at(around, k, p, Some(body)).map(|f| f.1.to_string())
+}
+
 /// The face a sketch or feature on the plane `plane` (origin, x, y) stands on, looking its way
 /// or, with `either`, against it. `at`: a point inside it and its number among those `around` was
 /// asked for; without, or where it leads to none, the only face in that plane.
@@ -158,7 +172,7 @@ mod tests {
             let f = &faces[if p[0] > 70.0 { 1 } else if p[0] == 60.0 { 2 } else if p[2] == 5.0 { 3 } else { 0 }];
             json!({ "items": [{ "area_mm2": f["area"] }], "area_moments": if f["cylinder"].is_null() { json!({ "centroid": f["centroid"] }) } else { Value::Null } })
         };
-        let asked = Around { at: 3, edges: false, faces: true, points: points.to_vec() };
+        let asked = Around { at: 3, edges: false, faces: true, points: points.to_vec(), own: BTreeMap::new() };
         let body = json!("Body1");
         assert_eq!(asked.commands(&body).iter().map(|c| c.1).collect::<Vec<_>>(), [&["model.faces"][..], &vec!["inspect.measure"; points.len()]].concat());
         json!([asked.told(&body, std::iter::once(json!({ "body": "Body1", "faces": faces })).chain(points.iter().map(nearest)))])
@@ -175,6 +189,10 @@ mod tests {
         // a point beside every face: SolidCraft measures the nearest all the same
         let beside = [[5.0, 5.0, 12.0]];
         assert_eq!(names(&beside, None, &plate(&beside)), None);
+        // of the bodies with points of their own, and of no other
+        let own = Around { at: 3, faces: true, own: BTreeMap::from([("Body1".to_string(), picked[1..3].to_vec())]), ..Around::default() };
+        assert_eq!((own.commands(&json!("Body1")).len(), own.commands(&json!("Body2")).len()), (3, 0));
+        assert_eq!(face_name(1, picked[1], "Body1", &around).as_deref(), Some("F1:+x"));
         // a name two faces have names neither
         let mut twice = around.clone();
         twice[0]["faces"][1]["name"] = json!("F1:+z");

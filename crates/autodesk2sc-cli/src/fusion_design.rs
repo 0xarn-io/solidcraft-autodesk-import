@@ -431,7 +431,7 @@ pub fn design(args: &Args) -> Result<u8, String> {
         }
     }
     let confirm_s = started.elapsed().as_secs_f64();
-    let import::Imported { mut json, mut report, histories, .. } = read.write();
+    let import::Imported { mut json, mut report, histories, wardrobe, .. } = read.write();
     let input = format!("{name}.document.json");
     // the design as its history, when SolidCraft builds exactly the stored solids from it
     let mut host = CliHost {
@@ -439,11 +439,15 @@ pub fn design(args: &Args) -> Result<u8, String> {
         cache: args.cache.as_deref(),
         seconds: 0.0,
     };
-    let host: Option<&mut dyn selfcheck::Host> = if args.no_run { None } else { Some(&mut host) };
+    fn ask<'a>(host: &'a mut CliHost<'_>, off: bool) -> Option<&'a mut dyn selfcheck::Host> {
+        (!off).then_some(host as &mut dyn selfcheck::Host)
+    }
     let keep = args.keep_history;
-    let selfcheck::Historied { report: about, document, left_out } = selfcheck::history(histories, &json, host, keep);
+    let selfcheck::Historied { report: about, document, left_out, bodies } = selfcheck::history(histories, &json, ask(&mut host, args.no_run), keep);
     report["history"] = about;
     import::settle(&mut report, &mut json, &left_out);
+    let mut document = document;
+    selfcheck::dress(&mut report, document.as_mut().unwrap_or(&mut json), &wardrobe, bodies, ask(&mut host, args.no_run), true);
     for feature in json["features"].as_array().into_iter().flatten() {
         if let (Some(file), Some(step)) = (feature["file"].as_str(), feature["step"].as_str()) {
             std::fs::write(args.outdir.join(file), step).map_err(|e| format!("{file}: {e}"))?;
@@ -495,6 +499,11 @@ pub fn design(args: &Args) -> Result<u8, String> {
             loss["count"],
             loss["message"].as_str().unwrap_or_default()
         );
+    }
+    for (severity, title, subject, message, code) in fusion_core::looks::items(&report["appearances"]) {
+        if severity != "info" {
+            println!("{severity} {code}: {title}, {subject} ({message})");
+        }
     }
     let about = &report["history"];
     match about["outcome"].as_str() {

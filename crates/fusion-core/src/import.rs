@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 use crate::history::{History, Refusal};
 use crate::structure::{self, Placed, Structure};
+use crate::looks::{self, Clothes, Dress, Wardrobe};
 use crate::{check, Error};
 
 /// The name of a component whose name is not read, and of a body in it.
@@ -132,6 +133,8 @@ pub struct Component {
 pub struct Plan {
     pub components: Vec<Component>,
     pub occurrences: Vec<design::Occurrence>,
+    /// For each of `occurrences` the design it is from and its id there.
+    pub sources: Vec<(usize, u64)>,
     pub losses: Vec<Loss>,
     /// The occurrences the placed designs hold, their root occurrences not counted, read or not.
     pub occurrences_in_file: usize,
@@ -279,6 +282,7 @@ pub fn plan(designs: &[(String, Result<Structure, String>)], root: usize, name: 
             let number = numbers.entry(component).or_insert(0);
             *number += 1;
             let own = o.name.as_deref().and_then(design::held_name);
+            p.sources.push((d, o.id));
             p.occurrences.push(design::Occurrence {
                 component,
                 within,
@@ -349,6 +353,8 @@ pub fn plan(designs: &[(String, Result<Structure, String>)], root: usize, name: 
         c += 1;
         reached[c - 1]
     });
+    let mut within = p.occurrences.iter().map(|o| reached[o.within]);
+    p.sources.retain(|_| within.next() == Some(true));
     p.occurrences.retain(|o| reached[o.within]);
     for o in &mut p.occurrences {
         o.component = new[o.component];
@@ -385,6 +391,10 @@ pub struct Body {
     pub joined: bool,
     /// What the caller had SolidCraft measure of the STEP alone, for the report.
     pub alone: Option<Value>,
+    /// Its appearance and material, and for each of its faces with an appearance of its own
+    /// the points on them, mm.
+    pub worn: Dress,
+    pub points: Vec<Vec<[f64; 3]>>,
     /// Why the body is not written, when the caller left it out ([`Read::leave_out`]).
     pub left_out: Option<String>,
 }
@@ -406,6 +416,8 @@ pub struct Read {
     /// one component's; which component of a design of several a feature is in is not
     /// read. Whether a history gives the stored solids is `selfcheck::history`'s.
     pub history: BTreeMap<usize, Result<History, Refusal>>,
+    /// Per design (by its number) the placements with an appearance of their own.
+    pub placed: BTreeMap<usize, Vec<(Vec<u64>, looks::Worn)>>,
 }
 
 /// A component whose design's history was read or refused, for `selfcheck::history`.
@@ -463,6 +475,8 @@ struct Task {
     left_out: usize,
     /// Those of them that the timeline joined into another body.
     joined: Vec<u64>,
+    /// What each wears, by its key.
+    worn: BTreeMap<u64, Dress>,
 }
 
 fn read_designs(
@@ -552,6 +566,8 @@ fn read_designs(
             out.history.insert(c, history);
         }
     }
+    // what the bodies and placements wear
+    let mut clothes: BTreeMap<usize, Clothes> = of_design.keys().map(|&d| (d, looks::of_design(&designs[d].1))).collect();
     // a design nothing is placed from is not read
     for (d, design) in designs.iter_mut().enumerate() {
         if !of_design.contains_key(&d) {
@@ -577,7 +593,8 @@ fn read_designs(
                         match found {
                             Some((blob, _)) => {
                                 let joined = list.bodies.iter().filter(|b| s.joined.contains(&b.1)).map(|b| b.0).collect();
-                                tasks.push(Task { component: c, design: d, blob, keys: Some(keys), left_out: list.left_out.len(), joined });
+                                let worn = list.bodies.iter().filter_map(|(key, body)| Some((*key, clothes.get_mut(&d)?.bodies.remove(body)?))).collect();
+                                tasks.push(Task { component: c, design: d, blob, keys: Some(keys), left_out: list.left_out.len(), joined, worn });
                             }
                             None => {
                                 lose(&mut out.plan.losses, "blob-missing", keys.len(), "bodies listed in a blob that is not in the file are left out");
@@ -590,20 +607,21 @@ fn read_designs(
                     // which bodies are the design's is not read (`crate::design_blobs`)
                     let history = blobs.iter().any(|b| b.history);
                     for (blob, _) in blobs.iter().enumerate().filter(|(_, b)| b.history == history) {
-                        tasks.push(Task { component: c, design: d, blob, keys: None, left_out: 0, joined: Vec::new() });
+                        tasks.push(Task { component: c, design: d, blob, keys: None, left_out: 0, joined: Vec::new(), worn: BTreeMap::new() });
                     }
                 }
             }
         }
         members.insert(d, blobs);
     }
+    out.placed = clothes.into_iter().map(|(d, c)| (d, c.placed)).filter(|p| !p.1.is_empty()).collect();
     for (done, task) in tasks.iter().enumerate() {
         if !progress(done, tasks.len()) {
             return Err(Error::Cancelled);
         }
         let blob = members[&task.design][task.blob].read(&designs[task.design].1)?;
         let name = out.plan.components[task.component].name.clone();
-        out.take(task.component, &name, &blob, task.keys.as_deref(), task.left_out, &task.joined);
+        out.take(task, &name, &blob);
         // a design's bytes are given up when its bodies are read
         if tasks[done + 1..].iter().all(|t| t.design != task.design) {
             designs[task.design].1 = Vec::new();
@@ -747,10 +765,13 @@ pub(crate) fn with_tolerance(measured: &[Value], tolerance: &Tolerance) -> Vec<V
 }
 
 impl Read {
-    /// The bodies of `blob` with `keys` (or all) as bodies of the component `c`; `joined`:
-    /// the keys of those the timeline joined into another body; `left_out`: how many more the
-    /// blob's list has.
-    fn take(&mut self, c: usize, name: &str, blob: &crate::Blob, keys: Option<&[u64]>, left_out: usize, joined: &[u64]) {
+    /// The bodies of `blob` that `task` names (or all) as bodies of its component.
+    fn take(&mut self, task: &Task, name: &str, blob: &crate::Blob) {
+        let (c, keys, left_out) = (task.component, task.keys.as_deref(), task.left_out);
+        let marked = match task.worn.values().any(|d| !d.faces.is_empty()) {
+            true => looks::marked(blob),
+            false => BTreeMap::new(),
+        };
         let open = match crate::open_blob(blob, keys, left_out) {
             Ok(open) => open,
             Err(why) => {
@@ -788,6 +809,7 @@ impl Read {
                     continue;
                 }
             };
+            let worn = key.and_then(|k| task.worn.get(&k)).cloned().unwrap_or_default();
             self.bodies.push(Body {
                 component: c,
                 blob: blob.name.clone(),
@@ -798,8 +820,10 @@ impl Read {
                 faces,
                 tolerance,
                 step: text,
-                joined: key.is_some_and(|k| joined.contains(&k)),
+                joined: key.is_some_and(|k| task.joined.contains(&k)),
                 alone: None,
+                points: worn.faces.iter().map(|(mark, _)| marked.get(&mark.to_uppercase()).cloned().unwrap_or_default()).collect(),
+                worn,
                 left_out: None,
             });
         }
@@ -818,7 +842,7 @@ impl Read {
 
     /// The design document and the report. The STEP texts move into the document.
     pub fn write(self) -> Imported {
-        let Read { root, plan, bodies, refused, mut short, history, .. } = self;
+        let Read { root, plan, bodies, refused, mut short, history, placed: overrides, .. } = self;
         let mut stored: Vec<Option<Vec<Value>>> = vec![Some(Vec::new()); plan.components.len()];
         let mut kept = vec![0usize; plan.components.len()];
         // per component, its bodies joined into another: the place among its solids, and
@@ -834,6 +858,8 @@ impl Read {
         }
         // where each body went: its component and its place among that component's solids
         let mut place: Vec<Option<usize>> = Vec::with_capacity(bodies.len());
+        // what they wear, each with its component's place in the plan
+        let mut dressed: Vec<(usize, looks::Body)> = Vec::new();
         let mut facts = Vec::with_capacity(bodies.len());
         let mut unconfirmed: BTreeMap<String, usize> = BTreeMap::new();
         let mut left = Vec::new();
@@ -859,6 +885,8 @@ impl Read {
                 (None, all) => *all = None,
                 _ => {}
             }
+            let pieces = b.alone.as_ref().and_then(|a| a["bodies"].as_array()).cloned().unwrap_or_default();
+            dressed.push((b.component, looks::Body { component: 0, pieces, dress: b.worn, points: b.points }));
             let solids = &mut tree.components[b.component].solids;
             if b.joined {
                 joined[b.component].push((solids.len(), before..measured(&stored[b.component])));
@@ -936,12 +964,14 @@ impl Read {
         // of several separate pieces as a body for each piece
         let pieces: Vec<u64> = parts.iter().map(|(_, about)| about["solids"].as_u64().unwrap_or(1)).collect();
         let mut solids_placed = 0u64;
-        let mut stack = vec![(0usize, format!("{top}:1"), UNIT, [0.0f64; 3])];
+        let mut stack = vec![(0usize, format!("{top}:1"), UNIT, [0.0f64; 3], Vec::<(usize, u64)>::new())];
         if written.top_occurrence.is_none() {
             stack.clear();
         }
         let mut placements: Vec<Vec<([[f64; 3]; 3], [f64; 3])>> = vec![Vec::new(); plan.components.len()];
-        while let Some((c, path, rotation, translation)) = stack.pop() {
+        let mut places: Vec<Vec<looks::Place>> = vec![Vec::new(); plan.components.len()];
+        while let Some((c, path, rotation, translation, chain)) = stack.pop() {
+            places[c].push(looks::Place { rotation, translation, look: looks::override_of(&chain, &overrides).cloned() });
             placements[c].push((rotation, translation));
             for &k in &by_component[c] {
                 solids_placed += pieces[k];
@@ -959,7 +989,10 @@ impl Read {
                 let tt: [f64; 3] = std::array::from_fn(|i| {
                     (0..3).map(|x| rotation[i][x] * t[x]).sum::<f64>() + translation[i]
                 });
-                stack.push((o.component, format!("{path}/{}", o.name), rr, tt));
+                // the chain is only asked for by an appearance
+                let mut chain = chain.clone();
+                chain.extend(plan.sources.get(k).filter(|_| !overrides.is_empty()));
+                stack.push((o.component, format!("{path}/{}", o.name), rr, tt, chain));
             }
         }
         let placed = written.occurrence_ids.iter().filter(|o| o.is_some()).count();
@@ -1021,11 +1054,17 @@ impl Read {
                 })
             })
             .collect();
+        let id = |c: usize| written.component_ids.get(c).copied().flatten();
+        let wardrobe = Wardrobe {
+            bodies: dressed.into_iter().filter_map(|(c, b)| Some(looks::Body { component: id(c)?, ..b })).collect(),
+            places: places.into_iter().enumerate().filter_map(|(c, p)| Some((id(c)?, p))).collect(),
+        };
         Imported {
             json: written.json,
             report,
             components,
             histories,
+            wardrobe,
         }
     }
 }
@@ -1053,6 +1092,8 @@ pub struct Imported {
     /// Each placed component whose design's history was read or refused, the design's own
     /// component first.
     pub histories: Vec<Candidate>,
+    /// What the bodies wear, for [`looks::apply`].
+    pub wardrobe: Wardrobe,
 }
 
 /// The most bodies one loss item names (the report's `bodies_joined` lists them all).
@@ -1417,6 +1458,8 @@ mod tests {
             tolerance: Tolerance::default(),
             step: format!("ISO-10303-21; /* {name} */ END-ISO-10303-21;"),
             alone: None,
+            worn: Default::default(),
+            points: Vec::new(),
             left_out: None,
             joined: false,
         }

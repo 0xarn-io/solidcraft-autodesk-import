@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use crate::history::{rooted, sheet_rules, Around, Feature, History};
 use crate::import::{self, Read};
-use crate::{status_colors, Error};
+use crate::{looks, status_colors, Error};
 
 /// SolidCraft as the check asks it (the plugin: the host's `evaluate`; the command line:
 /// `solidcraft-cli`).
@@ -450,7 +450,7 @@ pub fn import(data: Vec<u8>, name: &str, route: Route) -> Result<Given, Error> {
     if !progress(0.9, "Writing the design") {
         return Err(Error::Cancelled);
     }
-    let import::Imported { mut json, mut report, components, histories } = read.write();
+    let import::Imported { mut json, mut report, components, histories, wardrobe } = read.write();
     report["check"] = match &checked.outcome {
         Outcome::Checked => json!({ "outcome": "bodies confirmed" }),
         Outcome::NothingToCheck => json!({ "outcome": "nothing to check" }),
@@ -461,12 +461,17 @@ pub fn import(data: Vec<u8>, name: &str, route: Route) -> Result<Given, Error> {
     if !progress(0.92, "Checking the history") {
         return Err(Error::Cancelled);
     }
-    let Historied { report: about, document, left_out } = history(histories, &json, host, keep_history);
+    let again: Option<&mut dyn Host> = match host.as_mut() {
+        Some(h) => Some(&mut **h),
+        None => None,
+    };
+    let Historied { report: about, document, left_out, bodies } = history(histories, &json, again, keep_history);
     report["history"] = about;
     import::settle(&mut report, &mut json, &left_out);
     if let Some(document) = document {
         json = document;
     }
+    dress(&mut report, &mut json, &wardrobe, bodies, host, !colors);
     let mut told = told(&report, &checked);
     if colors {
         let looks = status_colors::looks(&components, checked.outcome == Outcome::Checked, &report["history"]);
@@ -483,6 +488,15 @@ pub fn import(data: Vec<u8>, name: &str, route: Route) -> Result<Given, Error> {
         told,
         checked,
     })
+}
+
+/// The appearances and materials of `wardrobe` in the design `json` that is handed over, and
+/// what the report says of them ([`looks::apply`]). A design of many bodies is not opened for
+/// them once more: then each component has the look of most of its bodies.
+pub fn dress(report: &mut Value, json: &mut Value, wardrobe: &looks::Wardrobe, bodies: Option<Vec<Value>>, host: Option<&mut dyn Host>, looks: bool) {
+    let bytes: usize = json["features"].as_array().into_iter().flatten().filter_map(|f| f["step"].as_str()).map(str::len).sum();
+    let small = bytes <= Batch::DESIGN.bytes && wardrobe.bodies.len() <= Batch::DESIGN.bodies;
+    report["appearances"] = looks::apply(json, wardrobe, bodies, host.filter(|_| small), looks);
 }
 
 /// What [`history`] gives.
@@ -503,6 +517,8 @@ pub struct Historied {
     /// into another body and the checked history of their component does not build: they
     /// are not in `document`, and [`import::settle`] takes them out of the rest.
     pub left_out: BTreeSet<u64>,
+    /// The bodies SolidCraft measured in `document`, when it opened it just so.
+    pub bodies: Option<Vec<Value>>,
 }
 
 /// What differs between the stored body `want` (a report's `alone` body) and the built
@@ -1641,6 +1657,7 @@ fn history_within(histories: Vec<import::Candidate>, solids: &Value, mut host: O
                         "components": [], "components_history": 0, "components_solids": 0 }),
         document: None,
         left_out: BTreeSet::new(),
+        bodies: None,
     };
     // the design's own refusal, for a design without a solid body
     let own = histories.first().and_then(|c| c.history.as_ref().err().cloned());
@@ -1698,6 +1715,8 @@ fn history_within(histories: Vec<import::Candidate>, solids: &Value, mut host: O
     // the design as it will be, with the solids of the other components: every built body
     // where its component is placed, and every solid as it was measured alone
     let mut whole: Option<(bool, &'static str, &str, String)> = None;
+    // the bodies of the last opening, when all of the design was in it
+    let mut last_bodies: Option<Vec<Value>> = None;
     // a feature SolidCraft builds alone and not in the design costs its own component the
     // history, not the others: the design is asked again without it
     let mut again: Vec<(Vec<usize>, &'static str, &'static str, String)> = Vec::new();
@@ -1755,6 +1774,7 @@ fn history_within(histories: Vec<import::Candidate>, solids: &Value, mut host: O
                     }
                 }
                 Ok(reply) => {
+                    last_bodies = reply["bodies"].as_array().filter(|_| others || all.iter().all(|d| d.history.is_some())).cloned();
                     let values: Vec<(String, f64)> = all.iter().filter_map(|d| d.history.as_ref()).flat_map(|h| h.values.iter().cloned()).collect();
                     let built: Vec<Placed> = all.iter().filter(|d| d.history.is_some()).filter_map(|d| Some((d.built.as_deref()?, d.placements.as_slice()))).collect();
                     let rest = || all.iter().filter(|d| others && d.history.is_none());
@@ -1871,6 +1891,7 @@ fn history_within(histories: Vec<import::Candidate>, solids: &Value, mut host: O
         }
     }
     if let Some((checked, code, what, message)) = whole {
+        last_bodies = None;
         // a history kept by the option alone has its own reason already
         for d in all.iter_mut().filter(|d| d.history.is_some() && d.about["reason"].is_null()) {
             d.refuse(checked, code, what, message.clone(), keep);
@@ -1935,7 +1956,7 @@ fn history_within(histories: Vec<import::Candidate>, solids: &Value, mut host: O
     }
     about["components"] = all.iter().map(|d| d.about.clone()).collect();
     let left_out = kept.iter().flat_map(|d| d.without.iter().copied()).collect();
-    Historied { report: about, document, left_out }
+    Historied { report: about, bodies: last_bodies.filter(|_| document.is_some()), document, left_out }
 }
 
 // The host's limits for a loss report: a summary of 240 characters, a message of 1024, a
@@ -2401,6 +2422,9 @@ pub fn told(report: &Value, checked: &Checked) -> Value {
             code,
         ));
     }
+    for (severity, title, subject, message, code) in looks::items(&report["appearances"]) {
+        items.push(item(severity, title, &subject, &message, code));
+    }
     // what the timeline removed is not in the design and no loss: said once, apart
     let gone = |code: &str| removed.and_then(|r| r.get(code)).and_then(Value::as_u64).unwrap_or(0);
     if removed.is_some_and(|r| !r.is_empty()) {
@@ -2503,6 +2527,8 @@ mod tests {
             tolerance: Tolerance::default(),
             step: text(name, bytes),
             alone: None,
+            worn: Default::default(),
+            points: Vec::new(),
             left_out: None,
             joined: false,
         }

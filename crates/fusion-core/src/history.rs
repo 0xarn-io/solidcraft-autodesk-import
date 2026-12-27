@@ -28,6 +28,7 @@ mod planes;
 mod axes;
 mod holes;
 pub use names::Around;
+pub(crate) use names::face_name;
 pub use axes::{Axle, Rod};
 pub use holes::{Seat, Steer};
 pub use planes::{rooted, Base, Hang, How, Reach, Stand};
@@ -8293,6 +8294,25 @@ fn kept_face(faces: &[StoredFace], tags: &[(String, Vec<i32>)]) -> Result<Picked
 fn copy_in_body(face: &StoredFace, tags: &Tags) -> Option<Result<Picked, (&'static str, &'static str)>> {
     let own = face.alone.is_none() && face.around.is_some() && face.face.tags.iter().any(|t| tags.contains(t));
     own.then(|| face_point(face))
+}
+
+/// A point well inside the face `face` of a stored body, mm, the edges told the way its loops
+/// run; none where none is found.
+pub(crate) fn marked_point(face: &autodesk_core::brep::MarkedFace) -> Option<[f64; 3]> {
+    let outline = face.outline.clone()?;
+    let edges = vec![NamedEdge { curve: None, ends: None }; outline.len()];
+    if let Some(Surface::Plane { origin, normal, u }) = &face.surface {
+        return inside_face(*origin, *normal, *u, (&edges, Some(&outline))).ok();
+    }
+    let middle = |path: &Vec<[f64; 3]>| match path[..] {
+        [] => None,
+        [a, b] => Some([0, 1, 2].map(|k| (a[k] + b[k]) / 2.0)),
+        _ => Some(path[path.len() / 2]),
+    };
+    let borders = outline.iter().map(middle).collect::<Option<Vec<_>>>()?;
+    let tagged = TaggedFace { tags: Vec::new(), surface: face.surface.clone() };
+    let stored = StoredFace { face: tagged, forward: face.forward, alone: Some(edges), around: None, borders: Some(borders), outline: Some(outline), courses: None, record: None };
+    curved_point(&stored).ok()
 }
 
 /// A point inside the stored face `face`, a plane that stands alone or is one of

@@ -5506,6 +5506,145 @@ pub fn tagged_faces(parsed: &Parsed, node: &[u8]) -> Vec<(usize, TaggedFace)> {
     out
 }
 
+/// A face of a stream that carries a mark ([`marked_faces`]). Lengths in mm.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarkedFace {
+    /// The text of the mark.
+    pub mark: String,
+    /// None when the surface is of a kind that is not carried over.
+    pub surface: Option<Surface>,
+    /// The outward normal is the surface's (or its opposite).
+    pub forward: bool,
+    /// The points along each edge the face ends at (no seam, no tip of a cone), the way its
+    /// loop runs: seen against the outward normal the face is on their left. None where one of
+    /// them does not read.
+    pub outline: Option<Vec<Vec<V3>>>,
+}
+
+impl Reader<'_> {
+    /// The texts of the general attribute records of the kind `kind` on record `number`.
+    fn marks(&self, number: usize, kind: &[u8]) -> Vec<String> {
+        let fields = |n: usize| {
+            self.stream.records.get(n).map(|r| Fields {
+                data: self.stream.data,
+                at: r.fields.start,
+                end: r.fields.end,
+            })
+        };
+        let mut out = Vec::new();
+        let mut at = fields(number).and_then(|mut f| f.reference().ok().flatten());
+        for _ in 0..self.stream.records.len() {
+            let Some((record, mut f)) = at.and_then(|a| self.stream.records.get(a).zip(fields(a)))
+            else {
+                break;
+            };
+            if !record.name.ends_with("attrib") {
+                break;
+            }
+            let mut head = || -> Field<Option<usize>> {
+                f.reference()?;
+                f.int()?;
+                let next = f.reference()?;
+                f.reference()?;
+                f.reference()?;
+                Ok(next)
+            };
+            let Ok(next) = head() else { break };
+            at = next;
+            // the kind, a number, the text
+            if record.name == CUSTOM_ATTRIBUTE
+                && matches!(f.next(), Ok(Value::Text(t)) if t == kind)
+                && f.int().is_ok()
+            {
+                if let Ok(Value::Text(t)) = f.next() {
+                    out.push(String::from_utf8_lossy(t).into_owned());
+                }
+            }
+        }
+        out
+    }
+
+    /// The points along the edges the face `first_loop` is the first loop of ends at.
+    fn outline(&mut self, first_loop: Option<usize>) -> Option<Vec<Vec<V3>>> {
+        let limit = self.stream.records.len();
+        // each edge, and whether the loop runs against it
+        let mut edges: Vec<(usize, bool)> = Vec::new();
+        let mut at = first_loop;
+        let mut loops = 0;
+        while let Some(l) = at {
+            loops += 1;
+            let mut f = self.fields(l, "loop").ok()?;
+            let next = f.reference().ok()?;
+            let first = f.reference().ok()??;
+            let mut coedge = first;
+            loop {
+                let c = self.coedge(coedge).ok()?;
+                edges.push((c.edge, c.reversed));
+                coedge = c.next;
+                if coedge == first {
+                    break;
+                }
+                if edges.len() > limit {
+                    return None;
+                }
+            }
+            at = next.filter(|_| loops <= limit);
+        }
+        let mut out = Vec::new();
+        for &(edge, against) in &edges {
+            // an edge the face meets on both sides is no border
+            if edges.iter().filter(|e| e.0 == edge).count() > 1 {
+                continue;
+            }
+            if let Border::At(_, mut path) = self.course(edge, false)? {
+                if against {
+                    path.reverse();
+                }
+                out.push(path);
+            }
+        }
+        Some(out)
+    }
+}
+
+/// Every face of the current model of `node` (split as `parsed`) with a general attribute
+/// record of the kind `kind` that holds one text (docs/fusion/FORMAT.md "Appearances"), once
+/// for each.
+pub fn marked_faces(parsed: &Parsed, node: &[u8], kind: &[u8]) -> Vec<MarkedFace> {
+    let mut reader = reader_of(parsed.stream(node), 0);
+    let mut out = Vec::new();
+    for number in 0..reader.stream.records.len() {
+        if reader.stream.records[number].name != "face" {
+            continue;
+        }
+        let marks = reader.marks(number, kind);
+        let Ok(mut f) = reader.fields(number, "face") else {
+            continue;
+        };
+        let mut read = || -> Field<(Option<usize>, Option<usize>, bool)> {
+            f.reference()?;
+            let first_loop = f.reference()?;
+            f.reference()?;
+            f.reference()?;
+            Ok((first_loop, f.reference()?, f.flag()?))
+        };
+        let (false, Ok((first_loop, surface, reversed))) = (marks.is_empty(), read()) else {
+            continue;
+        };
+        let surface = surface
+            .and_then(|s| reader.surface(s).ok())
+            .map(|i| reader.out.surfaces[i].clone());
+        let outline = reader.outline(first_loop);
+        out.extend(marks.into_iter().map(|mark| MarkedFace {
+            mark,
+            surface: surface.clone(),
+            forward: !reversed,
+            outline: outline.clone(),
+        }));
+    }
+    out
+}
+
 /// For the tests on Inventor fixtures: the identifiers of the part's solid bodies, by
 /// Inventor's own reading of the descriptors given as their bytes.
 #[cfg(test)]

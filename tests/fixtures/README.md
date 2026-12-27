@@ -14,7 +14,7 @@ Inventor 2024 parts made by the project's author and published with the project 
 | `bar.ipt` | arcs, tangency, symmetry, two extrudes, fillets, a hole, a mirror (not fully imported yet) |
 
 `fusion/` holds a Fusion design its author gave for issue 18, to be published here under the
-project's licence (`MIT OR Apache-2.0`). The designs in `fusion/dimensions/` were made for this
+project's licence (`MIT OR Apache-2.0`). The designs in `fusion/dimensions/` and `fusion/appearances/` were made for this
 project, from plain shapes, to show how a sketch keeps its dimensions and constraints.
 
 | File | Contains |
@@ -38,4 +38,6 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/dimensions/xsym.f3d`, `xtwo.f3d`, `rvsym.f3d` | a symmetric pattern about a bore; one about a construction axis where two planes meet; a revolve to both sides |
 | `fusion/dimensions/hpts.f3d`, `hbore.f3d`, `hedgecb.f3d` | holes on sketch points, on the centre of a bore's edge, at distances from two edges |
 | `fusion/dimensions/mvxyz.f3d`, `mvalong.f3d`, `mvrot.f3d`, `drafts.f3d` | Moves by distances, along an edge, about an edge; a draft of class version 6 |
+| `fusion/appearances/kinds.f3d` | four bodies: a metal, a see-through, a wood and a carbon fibre appearance |
+| `fusion/appearances/priority.f3d` | a component placed twice, one placement with an appearance; in it a body with one of its own and a face with another, and a body with none |
 | `fusion/Plant Platform.f3d` | an extrude of two bodies, a join that makes them one, a cut, a chamfer, a circular pattern and a Combine of its copies |
