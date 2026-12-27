@@ -71,7 +71,7 @@ pub(super) fn normal(p: &Frame) -> [f64; 3] {
     unit(cross(p[1], p[2]))
 }
 
-fn along(a: [f64; 3], by: f64, d: [f64; 3]) -> [f64; 3] {
+pub(super) fn along(a: [f64; 3], by: f64, d: [f64; 3]) -> [f64; 3] {
     [0, 1, 2].map(|k| a[k] + by * d[k])
 }
 
@@ -137,7 +137,7 @@ fn table(p: &Frame) -> Value {
     json!({ "origin": p[0].map(num), "x_dir": p[1].map(num), "y_dir": p[2].map(num) })
 }
 
-fn custom(p: &Frame) -> Value {
+pub(super) fn custom(p: &Frame) -> Value {
     json!({ "type": "custom", "plane": table(p) })
 }
 
@@ -147,7 +147,7 @@ fn flipped(p: &Frame) -> Frame {
 }
 
 /// The feature that made a face, by the first place its name speaks of.
-fn maker(name: &str) -> Option<u64> {
+pub(super) fn maker(name: &str) -> Option<u64> {
     let digits = name.strip_prefix('F')?;
     digits[..digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len())].parse().ok()
 }
@@ -173,7 +173,7 @@ fn on_face(p: &Frame, stand: &Stand, name: &str, component: u64) -> Value {
 }
 
 /// One of SolidCraft's origin planes with its axes, by name.
-fn origin(p: &Frame) -> Option<&'static str> {
+pub(super) fn origin(p: &Frame) -> Option<&'static str> {
     let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
     let all = [("XY", x, y), ("XZ", x, [0.0, 0.0, -1.0]), ("YZ", y, z)];
     all.into_iter().find(|(_, u, v)| close(p[0], [0.0; 3]) && close(p[1], *u) && close(p[2], *v)).map(|a| a.0)
@@ -189,6 +189,10 @@ impl History {
             Feature::Sketch { name, plane, .. } => told(name, &plane.unwrap_or([[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])),
             Feature::Mirror { name, plane, .. } | Feature::SplitFace { name, by: FaceCut::Plane(plane), .. } | Feature::Draft { name, neutral: plane, .. } => told(name, plane),
             Feature::Split { name, cut: Cut::Planes(planes), .. } if planes.len() == 1 => told(name, &planes[0]),
+            Feature::Axis { name, .. } => match self.rods.get(name) {
+                Some(Rod::Planes(both)) => both.to_vec(),
+                _ => Vec::new(),
+            },
             Feature::Extrude { name, .. } => self.reaches.get(name).into_iter().flatten().flatten().map(|r| r.base.clone()).collect(),
             _ => Vec::new(),
         }
@@ -209,7 +213,7 @@ impl History {
     /// The plane `base`, the `k`th thing the feature at `place` hangs on, as SolidCraft's: on
     /// what it follows where that is told with these axes, or, when only the plane counts
     /// (`loose`), with others; else `None`.
-    fn followed(&self, base: &Base, (place, k): (usize, usize), loose: bool, first: u64, component: u64) -> Option<Value> {
+    pub(super) fn followed(&self, base: &Base, (place, k): (usize, usize), loose: bool, first: u64, component: u64) -> Option<Value> {
         match base.on.as_ref()? {
             Hang::Face(_) => {
                 let stand = self.stands.get(&(place, k))?;
@@ -242,8 +246,8 @@ impl History {
             How::Offset { base, distance } => json!({ "type": "offset", "base": stood(base), "distance": distance }),
             How::Angle { base, axis, angle, .. } => {
                 let mut turned = json!({ "type": "at_angle", "angle": angle, "axis_dir": axis[1].map(num), "axis_origin": axis[0].map(num), "base": stood(base) });
-                if let Some((at, name)) = self.axles.get(&place) {
-                    turned["line"] = json!({ "type": "edge", "at": at, "name": dimensions::numbered(name, first) });
+                if let Some(edge) = self.axles.get(&place) {
+                    turned["line"] = json!({ "type": "edge", "at": edge.at, "name": dimensions::numbered(&edge.name, first) });
                 }
                 turned
             }
@@ -333,29 +337,32 @@ impl History {
             let open = match f {
                 Feature::Plane { how, .. } => !self.plane_follows(k, how),
                 Feature::Extrude { more: Sides { onto: Some(_), .. }, .. } => !self.faces.contains_key(&k),
-                _ => false,
+                Feature::Hole { .. } => self.seat_stays(k),
+                _ => self.axis_stays(k),
             };
             match f {
-                Feature::Plane { name, .. } | Feature::Sketch { name, .. } | Feature::Extrude { name, .. } | Feature::Mirror { name, .. } | Feature::Split { name, .. } | Feature::SplitFace { name, .. } | Feature::Draft { name, .. } => (open || !self.faces_hung(k).is_empty()).then(|| format!("`{name}`")),
+                Feature::Move { name, .. } | Feature::Hole { name, .. } | Feature::Axis { name, .. } | Feature::Revolve { name, .. } | Feature::Circular { name, .. } | Feature::Plane { name, .. } | Feature::Sketch { name, .. } | Feature::Extrude { name, .. } | Feature::Mirror { name, .. } | Feature::Split { name, .. } | Feature::SplitFace { name, .. } | Feature::Draft { name, .. } => (open || !self.faces_hung(k).is_empty()).then(|| format!("`{name}`")),
                 _ => None,
             }
         };
         let names: Vec<String> = self.features.iter().enumerate().filter_map(still).collect();
         if !names.is_empty() {
-            let message = format!("these stay where the file has them when the body or plane they were made on changes: {}", names.join(", "));
+            let message = format!("these stay where the file has them when the body, plane or axis they were made on changes: {}", names.join(", "));
             self.losses.push(Loss { code: FIXED, count: names.len(), message });
         }
     }
 
-    /// Whether anything in it follows a construction plane or an object an extrude names.
+    /// Whether anything in it follows a construction plane, an axis or an object an extrude names.
     pub fn follows_planes(&self) -> bool {
-        !self.reaches.is_empty() || self.hangs.values().any(|h| matches!(h, Hang::Plane(_)))
+        !self.reaches.is_empty() || self.rods.values().any(|r| *r != Rod::Fixed) || !self.steers.is_empty() || self.seats.values().any(|s| *s != Seat::Fixed) || self.hangs.values().any(|h| matches!(h, Hang::Plane(_)))
     }
 
-    /// The same history with every plane and every end where the file has it.
+    /// The same history with every plane, axis and end where the file has it.
     pub fn with_planes_fixed(&self) -> History {
         let mut out = self.clone();
-        (out.reaches, out.hangs, out.stands, out.axles) = Default::default();
+        (out.reaches, out.hangs, out.stands, out.axles, out.grips, out.steers) = Default::default();
+        out.rods.values_mut().for_each(|r| *r = Rod::Fixed);
+        out.seats.values_mut().for_each(|s| *s = Seat::Fixed);
         for f in &mut out.features {
             if let Feature::Plane { how, .. } = f {
                 *how = How::Fixed;
@@ -401,7 +408,7 @@ pub fn rooted(design: &mut Value) {
                 None => drop(o.remove("anchor")),
             }
         }
-        ["plane", "neutral", "base"].into_iter().for_each(|k| o.get_mut(k).into_iter().for_each(|v| walk(v, way)));
+        ["plane", "neutral", "base", "def", "a", "b"].into_iter().for_each(|k| o.get_mut(k).into_iter().for_each(|v| walk(v, way)));
     }
     design["features"].as_array_mut().into_iter().flatten().for_each(|f| walk(f, &way));
 }
@@ -521,6 +528,23 @@ impl Planes {
         self.hang(design, shared, component, selection)
     }
 
+    /// What the selection `selection` says of a plane: a point of it, its normal, and the face or
+    /// construction plane it is.
+    fn basis(&self, design: &Design, shared: &Shared, component: u64, selection: u64) -> Option<([f64; 3], [f64; 3], Option<Hang>)> {
+        if design.group(selection) == FACES_PROFILE {
+            return flat_face(design, shared, component, selection).map(|(at, n, inside)| (at, n, Some(Hang::Face(inside))));
+        }
+        plane_named(design, selection)?;
+        let (p, _) = selection_plane(design, selection)?;
+        Some((p[0], normal(&p), self.hang(design, shared, component, selection)))
+    }
+
+    /// The two planes the selections `both` name.
+    pub fn pair(&self, design: &Design, shared: &Shared, component: u64, both: [u64; 2]) -> Option<[Base; 2]> {
+        let of = |s: u64| self.basis(design, shared, component, s).map(|(at, n, on)| Base { plane: face_plane(at, n).map(|v| v.map(num)), on });
+        Some([of(both[0])?, of(both[1])?])
+    }
+
     pub fn written(&mut self, design: &Design, f: u64, name: &str) {
         self.names.extend(design.refs_of(f, ORIGIN_PLANE).first().map(|o| (*o, name.to_string())));
     }
@@ -557,14 +581,7 @@ impl Planes {
         // or construction plane
         let bases: Vec<([f64; 3], [f64; 3], Option<Hang>)> = picks
             .iter()
-            .filter_map(|s| match design.group(*s) {
-                FACES_PROFILE => flat_face(design, shared, component, *s).map(|(at, n, inside)| (at, n, Some(Hang::Face(inside)))),
-                _ => {
-                    plane_named(design, *s)?;
-                    let (p, _) = selection_plane(design, *s)?;
-                    Some((p[0], normal(&p), self.hang(design, shared, component, *s)))
-                }
-            })
+            .filter_map(|s| self.basis(design, shared, component, *s))
             .collect();
         let extra = item("ExtraOffset").filter(|p| p.value != 0.0);
         let read = match (kind, &bases[..]) {
@@ -600,15 +617,19 @@ impl Planes {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// The history of a design of `tests/fixtures/fusion/dimensions`.
+    pub fn plain(file: &str) -> History {
+        let data = std::fs::read(format!("{}/../../tests/fixtures/fusion/dimensions/{file}.f3d", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        crate::import::read(&data, file).unwrap().history.into_values().next().unwrap().unwrap()
+    }
 
     /// The history of a design of `tests/fixtures/fusion/dimensions`, with every face it asks for
     /// named: `F@1:top` for one that looks up, `F@1:start` down, else `F@1:side:l2`.
     fn history(file: &str) -> History {
-        let data = std::fs::read(format!("{}/../../tests/fixtures/fusion/dimensions/{file}.f3d", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let read = crate::import::read(&data, file).unwrap();
-        let mut h = read.history.into_values().next().unwrap().unwrap();
+        let mut h = plain(file);
         for place in 0..h.features.len() {
             for (k, plane, at, _) in h.faces_hung(place) {
                 let name = match normal(&plane)[2].round() as i32 {
@@ -622,7 +643,7 @@ mod tests {
         h
     }
 
-    fn feature<'a>(written: &'a [Value], name: &str) -> &'a Value {
+    pub fn feature<'a>(written: &'a [Value], name: &str) -> &'a Value {
         written.iter().find(|f| f["name"] == name).unwrap_or_else(|| panic!("no {name}"))
     }
 
@@ -666,6 +687,12 @@ mod tests {
         assert!(h.follows_planes() && !fixed.follows_planes());
         let written = fixed.written(5, 1);
         assert_eq!((&written[2]["plane"]["type"], &written[3]["plane"]["type"]), (&json!("custom"), &json!("custom")));
+    }
+
+    #[test]
+    fn a_draft_of_class_version_6_is_read() {
+        let h = plain("drafts");
+        assert!(h.features.iter().any(|f| matches!(f, Feature::Draft { .. })), "{:?}", h.features);
     }
 
     #[test]

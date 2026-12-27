@@ -121,6 +121,25 @@ pub(super) fn seat(plane: [[f64; 3]; 3], at: Option<([f64; 3], usize)>, either: 
     stand(f, place(&f["point"])?, own_name(f, faces)?)
 }
 
+/// The cylinder of the radius `radius` about the line `axis` whose name is its alone, when all
+/// there are of one feature.
+pub(super) fn face_about(axis: &[[f64; 3]; 2], radius: f64, around: &Value) -> Option<Axle> {
+    let about = |f: &&Value| {
+        let c = &f["cylinder"];
+        let (Some(way), Some(at), Some(r)) = (place(&c["axis"]), place(&c["origin"]), c["radius"].as_f64()) else { return false };
+        let off = cross(less(at, axis[0]), axis[1]);
+        (r - radius).abs() <= ON_FACE && dot(way, axis[1]).abs() > 1.0 - 1e-6 && dot(off, off).sqrt() <= ON_FACE
+    };
+    let found: Vec<(&Value, Option<&str>)> = bodies(around).flat_map(|(_, faces)| faces.iter().filter(about).map(move |f| (f, own_name(f, faces)))).collect();
+    let maker = |f: &Value| f["name"].as_str().and_then(planes::maker);
+    let of = maker(found.first()?.0)?;
+    if found.iter().any(|(f, _)| maker(f) != Some(of)) {
+        return None;
+    }
+    let (f, name) = found.iter().find_map(|(f, name)| Some((f, (*name)?)))?;
+    Some(Axle { at: place(&f["point"])?, name: name.to_string(), way: place(&f["cylinder"]["axis"])? })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

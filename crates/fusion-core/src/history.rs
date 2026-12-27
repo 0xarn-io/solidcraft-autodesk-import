@@ -25,7 +25,11 @@ pub(crate) mod dimensions;
 mod names;
 mod text;
 mod planes;
+mod axes;
+mod holes;
 pub use names::Around;
+pub use axes::{Axle, Rod};
+pub use holes::{Seat, Steer};
 pub use planes::{rooted, Base, Hang, How, Reach, Stand};
 
 const FEATURES: &str = "2F4C1849";
@@ -1003,9 +1007,14 @@ pub enum Feature {
         angle: String,
         /// The instances left out, counted from 1, the original.
         skip: Vec<u32>,
+        /// The copies on both sides of the original, the last of an even count on the side
+        /// against the angle.
+        centred: bool,
     },
     /// A construction plane, in the component's coordinates.
     Plane { name: String, plane: [[f64; 3]; 3], how: How },
+    /// A construction axis: a point of it and its direction, in the component's coordinates.
+    Axis { name: String, line: [[f64; 3]; 2] },
     /// Bodies made larger or smaller about a point.
     Scale {
         name: String,
@@ -1042,7 +1051,7 @@ impl Feature {
             Feature::Stitch { bodies, made, .. } => bodies.iter_mut().chain(std::iter::once(made)).collect(),
             Feature::Split { body, pieces, .. } => std::iter::once(body).chain(pieces).collect(),
             Feature::Hole { bodies, .. } => bodies.iter_mut().collect(),
-            Feature::Rib { .. } | Feature::Sketch { .. } | Feature::Plane { .. } => Vec::new(),
+            Feature::Rib { .. } | Feature::Sketch { .. } | Feature::Plane { .. } | Feature::Axis { .. } => Vec::new(),
         }
     }
 }
@@ -1239,9 +1248,19 @@ pub struct History {
     pub reaches: BTreeMap<String, [Option<Reach>; 3]>,
     /// By the place of a feature and the number of what it hangs on ([`History::hung`]) the face.
     pub stands: BTreeMap<(usize, usize), Stand>,
-    /// By the place of a construction plane at an angle the edge it turns about: a point of it
-    /// and SolidCraft's name.
-    pub axles: BTreeMap<usize, ([f64; 3], String)>,
+    /// What a revolve, a circular pattern or a construction axis turns about, by its name, where
+    /// that may move (docs/fusion/MAPPING.md "Axes").
+    pub rods: BTreeMap<String, Rod>,
+    /// By the place of such a feature, or of a construction plane at an angle, the edge or
+    /// cylinder it turns about.
+    pub axles: BTreeMap<usize, Axle>,
+    /// What a hole is placed by, by its name, where that may move (docs/fusion/MAPPING.md
+    /// "Where a hole stands").
+    pub seats: BTreeMap<String, Seat>,
+    /// What a Move follows, by its name (docs/fusion/MAPPING.md "Move").
+    pub steers: BTreeMap<String, Steer>,
+    /// By the place of such a hole the edges it is placed by.
+    pub grips: BTreeMap<usize, Vec<Axle>>,
 }
 
 /// What a history has besides when its sketches follow their dimensions
@@ -1435,13 +1454,21 @@ impl History {
             out.entry(place).or_default().edges = true;
         }
         for (place, feature) in self.features.iter().enumerate() {
-            let picked = feature.named_by().filter(|_| !self.faces.contains_key(&place)).map(|(points, _)| points.to_vec());
+            let picked = feature.named_by().filter(|_| !self.faces.contains_key(&place) && !self.held_by_point(place)).map(|(points, _)| points.to_vec());
             let hung = self.faces_hung(place);
             if picked.is_some() || !hung.is_empty() {
                 let asked = out.entry(place).or_default();
                 (asked.faces, asked.points) = (true, picked.into_iter().flatten().chain(hung.iter().filter_map(|h| h.2)).collect());
             }
             if let (Feature::Plane { how: How::Angle { edge: true, .. }, .. }, false) = (feature, self.axles.contains_key(&place)) {
+                out.entry(place).or_default().edges = true;
+            }
+            let (edges, faces) = self.asks_axle(place);
+            if edges || faces {
+                let asked = out.entry(place).or_default();
+                (asked.edges, asked.faces) = (asked.edges || edges, asked.faces || faces);
+            }
+            if self.asks_seat(place) {
                 out.entry(place).or_default().edges = true;
             }
         }
@@ -1474,7 +1501,7 @@ impl History {
         for (place, told) in around.iter().filter(|(p, _)| !but.contains(p)) {
             // how many of the points asked for stand in front of the next
             let mut asked = 0;
-            if let Some((points, body)) = self.features[*place].named_by().filter(|_| !self.faces.contains_key(place)) {
+            if let Some((points, body)) = self.features[*place].named_by().filter(|_| !self.faces.contains_key(place) && !self.held_by_point(*place)) {
                 asked = points.len();
                 if let Some(names) = names::face_names(points, body, told).and_then(placed) {
                     out.faces.insert(*place, names);
@@ -1490,10 +1517,19 @@ impl History {
                 }
             }
             if let (Feature::Plane { how: How::Angle { axis, edge: true, .. }, .. }, false) = (&self.features[*place], self.axles.contains_key(place)) {
-                if let Some((at, name)) = dimensions::edge_along(axis, told).and_then(|(at, n)| Some((at, dimensions::placed(&n, first)?))) {
-                    out.axles.insert(*place, (at, name));
+                if let Some(edge) = dimensions::edge_along(axis, told).and_then(|e| Some(Axle { name: dimensions::placed(&e.name, first)?, ..e })) {
+                    out.axles.insert(*place, edge);
                     any = true;
                 }
+            }
+            if let Some(axle) = self.axle_in(*place, told).and_then(|a| Some(Axle { name: dimensions::placed(&a.name, first)?, ..a })) {
+                out.axles.insert(*place, axle);
+                any = true;
+            }
+            let grips = self.grips_in(*place, told).and_then(|all| all.into_iter().map(|a| Some(Axle { name: dimensions::placed(&a.name, first)?, ..a })).collect());
+            if let Some(grips) = grips {
+                out.grips.insert(*place, grips);
+                any = true;
             }
         }
         out.tell_rests();
@@ -1960,6 +1996,17 @@ impl History {
                 *name = given.clone();
             }
         }
+        for reach in self.reaches.values_mut().flatten().flatten() {
+            reach.past = swapped(&reach.past);
+        }
+        for seat in self.seats.values_mut() {
+            if let Seat::Edges(all) = seat {
+                all.iter_mut().for_each(|(_, size)| *size = swapped(size));
+            }
+        }
+        for size in self.steers.values_mut().flat_map(Steer::expressions) {
+            *size = swapped(size);
+        }
         for f in &mut self.features {
             match f {
                 Feature::Extrude { distance, offset, more, .. } => {
@@ -2039,7 +2086,7 @@ impl History {
                 }
                 Feature::Draft { angle, .. } => *angle = swapped(angle),
                 Feature::Plane { how: How::Offset { distance: size, .. } | How::Angle { angle: size, .. }, .. } => *size = swapped(size),
-                Feature::Plane { .. } => {}
+                Feature::Plane { .. } | Feature::Axis { .. } => {}
                 Feature::Stitch { tolerance, .. } => *tolerance = swapped(tolerance),
                 Feature::Sheet { from: SheetFrom::Curves(_, distance, _), .. } => *distance = swapped(distance),
                 Feature::Flange { height, angle, .. } => {
@@ -2428,6 +2475,7 @@ impl History {
                     feature
                 }
                 Feature::Plane { name, plane, how } => json!({ "type": "construction_plane", "id": id, "name": name, "plane": self.plane_written(k, plane, how, first, component), "component": component }),
+                Feature::Axis { name, line } => json!({ "type": "construction_axis", "id": id, "name": name, "def": self.axis_written(k, line, first, component), "component": component }),
                 Feature::Remove { name, body } => json!({ "type": "remove", "id": id, "name": name, "bodies": [body], "component": component }),
                 // as SolidCraft saves a mirror of bodies: the copies named, or joined
                 Feature::Mirror { name, features, bodies, made, plane, origin } => {
@@ -2484,9 +2532,14 @@ impl History {
                 }
                 // as SolidCraft saves a circular pattern; a left-out instance is the
                 // placement so many steps behind the original
-                Feature::Circular { name, features, bodies, made, origin, direction, count, angle, skip } => {
+                Feature::Circular { name, features, bodies, made, origin, direction, count, angle, skip, centred } => {
                     let features: Vec<u64> = features.iter().map(|k| first + *k as u64).collect();
                     let mut pattern = json!({ "type": "circular", "origin": origin, "axis": direction, "count": count, "angle": angle });
+                    if *centred {
+                        pattern["alignment"] = json!("center");
+                        // the last of an even count stands on the side against the angle
+                        pattern["reversed"] = json!(true);
+                    }
                     if !skip.is_empty() {
                         pattern["skip"] = json!(skip.iter().map(|key| [[0, key - 1, 0]]).collect::<Vec<_>>());
                     }
@@ -2643,6 +2696,20 @@ impl History {
             out[*place]["face_names"] = names.iter().map(|n| dimensions::numbered(n, first)).collect();
         }
         self.write_hung(&mut out, first, component);
+        for (place, f) in self.features.iter().enumerate() {
+            let Feature::Move { name, .. } = f else { continue };
+            match self.steers.get(name) {
+                Some(Steer::Shift(parts)) => out[place]["translate"] = json!(parts),
+                Some(Steer::Turn([at, axis], angle)) => {
+                    out[place]["origin"] = json!(at.map(|x| format!("{x} mm")));
+                    (out[place]["rotate_axis"], out[place]["angle"]) = (json!(axis), json!(angle));
+                    out[place]["translate"] = json!(["0 mm", "0 mm", "0 mm"]);
+                }
+                None => {}
+            }
+        }
+        self.write_axles(&mut out, first);
+        self.write_seats(&mut out, first);
         if self.turns.is_empty() {
             return out;
         }
@@ -5473,8 +5540,8 @@ fn turn(settings: &[u8], along: f64, against: Option<f64>) -> Result<Turn, (&'st
     let unknown = ("revolve-kind", "a setting not known", "has a setting that is not understood");
     let sides = match settings {
         [0, 1, 1, 0, 0] | [1, 1, 1, 0, 0] | [0, 0, 1, 0, 0] | [0, 1, 0, 0] => Turn::One,
-        [0, 1, 1, 1, 0] => Turn::Symmetric,
-        [0, 1, 1, 0, 1] => Turn::Two,
+        [0, 0 | 1, 1, 1, 0] => Turn::Symmetric,
+        [0, 0 | 1, 1, 0, 1] => Turn::Two,
         [_, _, 0, _, _] | [_, 0, _, _] => return Err(("revolve-kind", "a surface body", "has the setting of a surface body")),
         _ => return Err(unknown),
     };
@@ -5484,8 +5551,8 @@ fn turn(settings: &[u8], along: f64, against: Option<f64>) -> Result<Turn, (&'st
     }
     match (sides, against) {
         (Turn::One, None) => {
-            // seen in full turns only: what these settings do to an angle is not known
-            if (settings[0] == 1 || settings.len() == 5 && settings[1] == 0) && !full(along.abs()) {
+            // seen in full turns only: what this setting does to an angle is not known
+            if settings[0] == 1 && !full(along.abs()) {
                 return Err(unknown);
             }
             Ok(Turn::One)
@@ -5500,6 +5567,8 @@ fn turn(settings: &[u8], along: f64, against: Option<f64>) -> Result<Turn, (&'st
         (Turn::Symmetric, _) if full(along) => Ok(Turn::One),
         (_, Some(against)) if against < 1e-9 => Err(no_angle),
         (_, Some(against)) if along + against > TAU + 1e-9 => Err(("revolve-extent", "more than a full turn", "turns to both sides by more than a full turn")),
+        // of a revolve the API made each side keeps an angle parameter of its own
+        (Turn::Symmetric, _) if settings[1] == 0 => Ok(Turn::Two),
         (sides, _) => Ok(sides),
     }
 }
@@ -7235,9 +7304,10 @@ fn draft_record(design: &Design, id: u64) -> Option<DraftRecord> {
         1 if c.u32()? == 0 => {}
         _ => return None,
     }
-    let late = match design.class_version(id) {
+    let version = design.class_version(id);
+    let late = match version {
         2 => false,
-        5 if c.u32()? == 3 && c.u32()? == 1 => true,
+        5 | 6 if c.u32()? == 3 && c.u32()? == 1 => true,
         _ => return None,
     };
     let flip = match c.u8()? {
@@ -7245,7 +7315,7 @@ fn draft_record(design: &Design, id: u64) -> Option<DraftRecord> {
         1 => true,
         _ => return None,
     };
-    // 1 in all but one: what it says is not known
+    // whether faces tangent to those picked turn with them
     if c.u8()? > 1 {
         return None;
     }
@@ -7254,7 +7324,12 @@ fn draft_record(design: &Design, id: u64) -> Option<DraftRecord> {
     let (angle, _second) = (refers(&mut c, ITEM)?, refers(&mut c, ITEM)?);
     // two numbers that are not understood
     c.take(16)?;
-    if c.take(if late { 2 } else { 1 })?.iter().any(|b| *b != 0) {
+    let between = match version {
+        6 => c.u8()? == 0 && c.u8()? <= 1 && c.u32()? == 0,
+        5 => c.take(2)? == [0, 0],
+        _ => c.u8()? == 0,
+    };
+    if !between {
         return None;
     }
     let plane = refers(&mut c, PROFILE)?;
@@ -8770,7 +8845,9 @@ struct MoveRecord {
     /// The holder of the selections of its bodies.
     holder: u64,
     /// The parameter items that place it.
-    parameters: usize,
+    parameters: Vec<u64>,
+    /// The lines it runs along or turns about.
+    lines: Vec<u64>,
 }
 
 fn move_record(design: &Design, id: u64) -> Option<MoveRecord> {
@@ -8803,8 +8880,8 @@ fn move_record(design: &Design, id: u64) -> Option<MoveRecord> {
     if (kind == 4) != (design.group(id) == ALIGN) || !matches!(kind, 0 | 1 | 2 | 4 | 5) || design.group(id) == MOVE_BODY && kind != 5 {
         return None;
     }
-    let parameters = design.refs_of(transform, ITEM).len();
-    Some(MoveRecord { kind, matrix, holder, parameters })
+    let parameters = design.refs_of(transform, ITEM);
+    Some(MoveRecord { kind, matrix, holder, parameters, lines: design.refs_of(transform, DIRECTION) })
 }
 
 /// A Scale's record (docs/fusion/FORMAT.md "Scale").
@@ -9219,6 +9296,8 @@ struct CircularRecord {
     objects: Option<u64>,
     /// The keys of the instances left out.
     suppressed: Vec<u32>,
+    /// Whether the copies stand on both sides of the original.
+    symmetric: bool,
 }
 
 fn circular_record(design: &Design, id: u64) -> Option<CircularRecord> {
@@ -9234,9 +9313,10 @@ fn circular_definition(design: &Design, id: u64, definition: u64, gap: usize, la
     let d = design.bytes(definition);
     let mut c = Cursor { d, p: structure::header(d, definition)?.1 };
     let of = |c: &mut Cursor, group: &str| design.reference(c)?.id().filter(|r| design.group(*r) == group);
-    if c.take(3)? != [0; 3] {
-        return None;
-    }
+    let symmetric = match c.take(3)? {
+        [0, 0, side @ (0 | 1)] => *side == 1,
+        _ => return None,
+    };
     let angle = of(&mut c, ITEM)?;
     let axis = of(&mut c, DIRECTION)?;
     // the bodies a pattern of features changes; a null one was seen
@@ -9274,7 +9354,7 @@ fn circular_definition(design: &Design, id: u64, definition: u64, gap: usize, la
     for _ in 0..c.count(4)? {
         suppressed.push(c.u32()?);
     }
-    (c.p == d.len()).then(|| CircularRecord { made: made.to_vec(), count, angle, axis, kind, option, keys, objects, suppressed })
+    (c.p == d.len()).then(|| CircularRecord { made: made.to_vec(), count, angle, axis, kind, option, keys, objects, suppressed, symmetric })
 }
 
 /// The line a circular pattern turns about, from its axis object: a point in cm and a unit
@@ -13780,6 +13860,10 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     let mut swapped: Vec<usize> = Vec::new();
     // (the feature, SolidCraft's key of a hole's size, its parameter)
     let mut hole_sizes: Vec<(usize, &'static str, &Parameter)> = Vec::new();
+    // the distances from its edges of each hole so placed
+    // the parameters of each Move that follows them, and the ways its lengths run
+    let mut steer_values: Vec<(String, Vec<&Parameter>, Vec<[f64; 3]>)> = Vec::new();
+    let mut seat_values: Vec<(String, [Option<&Parameter>; 2])> = Vec::new();
     // the cosmetic threads written, and those left out
     let (mut threads, mut threads_left) = (0, 0);
     let mut thread_left: Option<String> = None;
@@ -13867,7 +13951,6 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     // (the feature, whether its second direction, the count, the distance, whether the
     // distance is written without its sign)
     let mut pattern_values: Vec<(usize, bool, &Parameter, &Parameter, bool)> = Vec::new();
-    let mut circulars = 0;
     // the drill holes of a board
     let mut holes_in_openings = 0;
     // the profiles of the extrudes that add material, each with its sketch's place: what a
@@ -13907,18 +13990,39 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             }
         };
     }
-    // the construction planes, each where the timeline has it
+    // the construction planes and axes, each where the timeline has it
     let when = |f: u64| shared.order[1].get(&f).copied();
-    let mut work_planes: Vec<(usize, u64)> = design.of(planes::WORK_PLANE).into_iter().filter_map(|p| Some((when(p)?, p))).collect();
+    let mut work_planes: Vec<(usize, u64)> = design.of(planes::WORK_PLANE).into_iter().chain(design.of(axes::WORK_AXIS)).filter_map(|p| Some((when(p)?, p))).collect();
     let theirs = components_of(design, &work_planes.iter().map(|w| w.1).collect::<Vec<u64>>());
     let mut theirs = theirs.iter();
     work_planes.retain(|_| theirs.next() == Some(&Some(component)));
     work_planes.sort_unstable();
     let mut planes = planes::Planes::default();
+    let mut axes = axes::Axes::default();
     let mut plane_values: Vec<(usize, Vec<&Parameter>, bool)> = Vec::new();
+    // a sketch curve by its sketch's object and its number: the sketch's name, the curve's id
+    macro_rules! drawn {
+        () => {
+            &|object: u64, number: u64| {
+                let sketch = sketches.get(&object)?;
+                let sketch = std::iter::once(sketch).chain(&sketch.others).find(|s| s.holds(number))?;
+                let Feature::Sketch { name, .. } = &out.features[sketch.place] else { return None };
+                let ids = curve_ids(&out.features[sketch.place]);
+                let at = sketch.curves.iter().position(|c| c.primary == Some(number)).filter(|_| ids.len() == sketch.curves.len())?;
+                Some((name.clone(), ids[at].clone()))
+            }
+        };
+    }
     macro_rules! write_plane {
         ($at:expr, $p:expr) => {
-            if let Some(read) = planes.read(design, shared, component, $p, &by_item) {
+            if design.group($p) == axes::WORK_AXIS {
+                if let Some((line, rod)) = axes.read(design, shared, component, $p, &planes, drawn!()) {
+                    let name = unique(named(design.bytes($p), "Axis", $at));
+                    axes.written(design, $p, &name);
+                    out.rods.extend(rod.map(|r| (name.clone(), r)));
+                    out.features.push(Feature::Axis { name, line });
+                }
+            } else if let Some(read) = planes.read(design, shared, component, $p, &by_item) {
                 let name = unique(named(design.bytes($p), "Plane", $at));
                 planes.written(design, $p, &name);
                 for &size in &read.sizes {
@@ -14220,9 +14324,30 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 bodies.push(body(record));
             }
             aligns += usize::from(word == "Align");
-            moves_by_parameters += usize::from(m.parameters > 0);
-            move_parameters += m.parameters;
-            out.features.push(Feature::Move { name: unique(named(d, word, place)), bodies, axis, angle, translate });
+            let name = unique(named(d, word, place));
+            let given: Option<Vec<&Parameter>> = m.parameters.iter().map(|i| by_item.get(i).copied()).collect();
+            let steered = given.and_then(|given| Some((holes::steer(design, &m, &given)?, given)));
+            match steered {
+                Some(((steer, ways), given)) => {
+                    for p in &given {
+                        if !wanted.iter().any(|w| std::ptr::eq(*w, *p)) {
+                            wanted.push(p);
+                        }
+                    }
+                    if let Steer::Turn(..) = steer {
+                        let seat = design.refs(m.lines[0]).into_iter().find(|r| [FACES_PROFILE, PLANE_SELECTION].contains(&design.group(*r)));
+                        let rod = seat.map_or(Some(Rod::Fixed), |s| axes.rod(design, shared, s, drawn!()));
+                        out.rods.extend(rod.map(|r| (name.clone(), r)));
+                    }
+                    out.steers.insert(name.clone(), steer);
+                    steer_values.push((name.clone(), given, ways));
+                }
+                None => {
+                    moves_by_parameters += usize::from(!m.parameters.is_empty());
+                    move_parameters += m.parameters.len();
+                }
+            }
+            out.features.push(Feature::Move { name, bodies, axis, angle, translate });
             continue;
         }
         if design.group(f) == SCALE {
@@ -14492,8 +14617,9 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 if !wanted.iter().any(|w| std::ptr::eq(*w, distance)) {
                     wanted.push(distance);
                 }
-                if n < 2.0 {
-                    // a direction of one instance: its distance moves nothing
+                if n < 2.0 || k == 1 && distance.value.abs() * MM <= 1e-7 {
+                    // a direction of one instance: its distance moves nothing; and a second one
+                    // without a distance, whose rows all lie on the first
                     continue;
                 }
                 instances *= n as usize;
@@ -14640,10 +14766,10 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 return no("circular-kind", "count and instances differ", &format!("holds {} instances for its count {n}", p.keys.len() + 1));
             };
             let copies = n as usize - 1 - skip.len();
-            // of two instances the second stands the whole angle on, as in SolidCraft
-            if (angle.value.abs() - TAU).abs() > 1e-9 && n != 2 {
-                return no("circular-kind", "part of a turn", "has more than two instances and does not go all the way round: how it spreads them over an angle is not proved");
+            if p.symmetric && !skip.is_empty() {
+                return no("circular-kind", "symmetric with instances left out", "stands on both sides of its original with instances left out: which they are is not known");
             }
+            // short of a whole turn the last instance stands the whole angle on, as in SolidCraft
             let Some((origin, direction)) = circular_axis(design, p.axis) else {
                 return no("circular-axis", "axis not read", "has an axis that is not read");
             };
@@ -14705,10 +14831,16 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 }
                 patterned.extend(p.made.iter().copied());
             }
-            circulars += 1;
             circular_values.push((out.features.len(), count, angle));
+            let name = unique(named(d, "C-Pattern", place));
+            let seat = design.refs(p.axis).into_iter().find(|r| [FACES_PROFILE, PLANE_SELECTION].contains(&design.group(*r)));
+            let rod = match seat.filter(|_| direction_transform(design, p.axis).is_some_and(|t| alike(&t, &IDENTITY))) {
+                Some(s) => axes.rod(design, shared, s, drawn!()),
+                None => Some(Rod::Fixed),
+            };
+            out.rods.extend(rod.map(|r| (name.clone(), r)));
             out.features.push(Feature::Circular {
-                name: unique(named(d, "C-Pattern", place)),
+                name,
                 features,
                 bodies,
                 made,
@@ -14717,6 +14849,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 count: String::new(),
                 angle: String::new(),
                 skip,
+                centred: p.symmetric,
             });
             continue;
         }
@@ -14957,7 +15090,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         }
         if design.group(f) == MOVE_FACE {
             let me = |what: &str| format!("the MoveFace {} (object {f}) {what}", named(d, "MoveFace", place));
-            let Some((m, matrix)) = move_record(design, f).filter(|_| design.class_version(f) == 0).map(|m| ((m.parameters, m.holder), m.matrix)) else {
+            let Some((m, matrix)) = move_record(design, f).filter(|_| design.class_version(f) == 0).map(|m| ((m.parameters.len(), m.holder), m.matrix)) else {
                 return Err(refusal("move-faces", "record not read", me("has a record that is not read")));
             };
             let Some(matrix) = matrix else {
@@ -15989,12 +16122,33 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     wanted.push(p);
                 }
             }
+            let lengths = [0, 1].map(|k| h.distances[k].and_then(|i| by_item.get(&i).copied()));
+            let mark = |object: u64, number: u64| {
+                let Feature::Sketch { name, .. } = &out.features[sketches.get(&object)?.place] else { return None };
+                let sized = &sized_sketches.iter().find(|s| s.0 == *name)?.2;
+                sized.marks.iter().find(|m| m.0 == number).map(|(_, id, at)| Seat::Point { sketch: name.clone(), id: id.clone(), at: *at })
+            };
+            let stands = holes::seats(design, &h, lengths, &mark);
+            if stands.iter().any(|s| matches!(s, Some(Seat::Edges(_)))) {
+                for p in lengths.into_iter().flatten() {
+                    if !wanted.iter().any(|w| std::ptr::eq(*w, p)) {
+                        wanted.push(p);
+                    }
+                }
+            }
             let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
             let bodies = known.drilled(design, h.bodies, &mut out.features);
             // without a depth it ends at the face it names, else it goes through all
             let end = h.end.filter(|_| h.depth.is_none()).and_then(|end| hole_end(design, shared, component, end));
-            for (point, past) in points.into_iter().zip(past) {
+            for ((point, past), stand) in points.into_iter().zip(past).zip(stands) {
                 let at = out.features.len();
+                let name = unique(named(d, "Hole", place));
+                if let Some(stand) = stand {
+                    if matches!(stand, Seat::Edges(_)) {
+                        seat_values.push((name.clone(), lengths));
+                    }
+                    out.seats.insert(name.clone(), stand);
+                }
                 let to_face = end.as_ref().and_then(|end| depth_to(end.point, end.normal, point.map(|c| c * MM), if h.along { normal } else { normal.map(|c| -c) }));
                 holes_to_faces += to_face.is_some() as usize;
                 if tapped.is_none() {
@@ -16003,7 +16157,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 hole_sizes.extend(depth.filter(|_| !past).map(|p| (at, "depth", p)));
                 hole_sizes.extend(sizes.iter().filter(|(key, _)| !past || *key != "tip_angle").map(|(key, p)| (at, *key, *p)));
                 out.features.push(Feature::Hole {
-                    name: unique(named(d, "Hole", place)),
+                    name,
                     position: point.map(|c| num(c * MM)),
                     direction: normal.map(|c| num(if h.along { c } else { -c })),
                     diameter: tapped.map_or(String::new(), |minor| format!("{} mm", num(minor * MM))),
@@ -16344,8 +16498,12 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             }
             let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
             let bodies = known.acted(design, f, false, &mut out.features);
+            let name = unique(named(d, "Revolve", place));
+            let seat = held(design, axis).filter(|l| l.len() == 1 && transform(design, axis).is_none_or(|t| alike(&t, &IDENTITY)));
+            let rod = seat.map_or(Some(Rod::Fixed), |l| axes.rod(design, shared, l[0], drawn!()));
+            out.rods.extend(rod.map(|r| (name.clone(), r)));
             out.features.push(Feature::Revolve {
-                name: unique(named(d, "Revolve", place)),
+                name,
                 sketch: sketch.place,
                 points,
                 origin: start.map(|c| num(c * MM)),
@@ -17659,7 +17817,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             Feature::Fillet { radius, .. } => *radius = length,
             Feature::Chamfer { distance, .. } => *distance = length,
             Feature::Surface { sheet: Sheet::Extrude { distance, .. }, .. } => *distance = length,
-            Feature::Surface { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Rib { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Move { .. } | Feature::Scale { .. } | Feature::Split { .. } | Feature::Plane { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::MoveFace { .. } | Feature::Shell { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Draft { .. } | Feature::Thicken { .. } | Feature::Sheet { .. } | Feature::Flange { .. } => {}
+            Feature::Surface { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Rib { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Move { .. } | Feature::Scale { .. } | Feature::Split { .. } | Feature::Plane { .. } | Feature::Axis { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::MoveFace { .. } | Feature::Shell { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Draft { .. } | Feature::Thicken { .. } | Feature::Sheet { .. } | Feature::Flange { .. } => {}
         }
     }
     for (k, was) in &resized {
@@ -17886,6 +18044,18 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         let size = |p: &Parameter| if written.contains(p.name.as_str()) { p.name.clone() } else { value_of(p).0 };
         (*count, *angle) = (size(n), size(turn));
     }
+    for (name, given, ways) in steer_values {
+        let given: Vec<String> = given.iter().map(|p| if written.contains(p.name.as_str()) { p.name.clone() } else { value_of(p).0 }).collect();
+        if let Some(steer) = out.steers.get_mut(&name) {
+            steer.take(&given, &ways);
+        }
+    }
+    for (name, lengths) in seat_values {
+        let Some(Seat::Edges(all)) = out.seats.get_mut(&name) else { continue };
+        for ((_, size), p) in all.iter_mut().zip(lengths.into_iter().flatten()) {
+            *size = if written.contains(p.name.as_str()) { p.name.clone() } else { value_of(p).0 };
+        }
+    }
     for (k, key, p) in hole_sizes {
         let size = if written.contains(p.name.as_str()) { p.name.clone() } else { value_of(p).0 };
         if let Feature::Hole { diameter, depth, sizes, .. } = &mut out.features[k] {
@@ -17922,7 +18092,6 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     let sketches = out.sketches();
     let own = all.iter().filter(|p| p.item.is_some_and(|i| shared.item_components.get(&i) == Some(&component))).count();
     let unread_parameters = if rest.is_some() { shared.unread_parameters } else { 0 };
-    let revolves = out.features.iter().filter(|f| matches!(f, Feature::Revolve { .. })).count();
     let sweeps = out.features.iter().filter(|f| matches!(f, Feature::Sweep { .. })).count();
     let converted = out.converted.len();
     let mut lose = |code: &'static str, count: usize, message: &str| {
@@ -17942,7 +18111,6 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     lose("extrude-of-faces-and-sketch", beside_sketches, "an extrude whose profile is faces of a body and regions of a sketch stands here as one extrude of the faces and one of the sketch");
     lose("join-new-body", joins_of_none, "an extrude is a join in the file and found no body to join there: it makes a new body, as it did in Fusion, and stays one where a body is brought to it");
     lose("extrude-from-face", from_faces, "an extrude from a face starts where the file has that start, in the face's plane or at its offset from it: it no longer follows the face, nor the offset's parameter");
-    lose("revolve-axis-fixed", revolves, "a revolve turns about its axis as a line where the file has it: it no longer follows the sketch line, the axis, the edge or the face it was picked as");
     lose("sweep-along-edge", sweep_edges, "a sweep along an edge of a body runs along an arc drawn where the file has that edge, as far as the file's distances say: it no longer follows the body");
     lose("sweep-fixed", sweeps, "a sweep runs the whole of its path with its profile square to it, as the file has it: its distances along the path, its taper and its twist are no longer parameters");
     lose("pipe-fixed", piped, "a pipe runs the whole of its path, as the file has it: its distances along the path are no longer parameters");
@@ -17978,7 +18146,6 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     lose("hole-tapped-fixed", tapped_holes, "a tapped hole is drilled to its thread's minor diameter as the file has it: it no longer follows the hole's own diameter or the thread's size");
     lose("hole-through", holes_past, "a hole whose wall the file has longer than the hole's depth goes through all: it no longer follows its depth");
     lose("pattern-fixed", patterns, "a pattern runs along its directions as the file has them: it no longer follows the edges or axes they were taken from");
-    lose("circular-pattern-fixed", circulars, "a circular pattern turns about its axis as the file has it: it no longer follows the axis, edge or face it was taken from");
     lose("parameters-of-sketches", own.saturating_sub(features + move_parameters + zero_offsets + sweep_parameters), "the parameters of sketch dimensions and the taper angles of 0 degrees are not imported: nothing in the design would follow them");
     lose("parameters-unread", unread_parameters, "parameter objects of a layout that is not read");
     lose("sketch-curves-without-length", degenerate, "sketch curves without a length are left out");
@@ -17996,8 +18163,13 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     lose("sketch-conics", conics, "a conic is drawn as the same curve, a spline with weights, and no longer follows its corner and its rho");
     lose("sketch-ellipse-pieces", elliptic, "a piece of an ellipse is drawn as the same curve, a spline: SolidCraft's sketch has no ellipse with ends");
     let planes_written = out.features.iter().filter(|f| matches!(f, Feature::Plane { .. })).count();
+    let axes_written = out.features.iter().filter(|f| matches!(f, Feature::Axis { .. })).count();
     for (n, (group, code)) in NEUTRAL.iter().enumerate() {
-        let left = neutral[n].saturating_sub(if *group == planes::WORK_PLANE { planes_written } else { 0 });
+        let left = neutral[n].saturating_sub(match *group {
+            planes::WORK_PLANE => planes_written,
+            axes::WORK_AXIS => axes_written,
+            _ => 0,
+        });
         if left == 0 {
             continue;
         }
@@ -18006,7 +18178,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         let message = match *code {
             "position-snapshots" => "the timeline's position snapshots are not imported: every occurrence stands where the file places it now",
             "timeline-groups" => "the timeline's groups are not imported: their features come in the timeline's order, not grouped",
-            "work-geometry" => "the timeline's construction axes and points, and the planes that are not read, are not imported: a feature made with one has it where the file does",
+            "work-geometry" => "the timeline's construction points, and the planes and axes that are not read, are not imported: a feature made with one has it where the file does",
             "canvases" => "the timeline's canvases (pictures on a plane) are not imported",
             "joint-origins" => "the timeline's joint origins are not imported",
             "component-copies" => "the timeline's patterns and mirrors of components are not imported: each copy they made is placed where the file has it, and no longer follows them",
@@ -20740,10 +20912,11 @@ mod tests {
         assert_eq!(read(&one, -235.0, None), Ok(Turn::One));
         assert_eq!(read(&[0, 1, 0, 0], 30.0, None), Ok(Turn::One));
         // settings seen in full turns only
-        for full in [[1, 1, 1, 0, 0], [0, 0, 1, 0, 0]] {
-            assert_eq!(read(&full, 360.0, None), Ok(Turn::One));
-            assert_eq!(why(&full, 90.0, None), "a setting not known");
-        }
+        assert_eq!(read(&[1, 1, 1, 0, 0], 360.0, None), Ok(Turn::One));
+        assert_eq!(why(&[1, 1, 1, 0, 0], 90.0, None), "a setting not known");
+        // as the API writes them; its symmetric turn has a parameter for each side
+        assert_eq!(read(&[0, 0, 1, 0, 0], 90.0, None), Ok(Turn::One));
+        assert_eq!(read(&[0, 0, 1, 1, 0], 50.0, Some(50.0)), Ok(Turn::Two));
         assert_eq!(read(&symmetric, 30.0, Some(30.0)), Ok(Turn::Symmetric));
         assert_eq!(read(&symmetric, 180.0, Some(180.0)), Ok(Turn::Symmetric));
         assert_eq!(read(&symmetric, 360.0, Some(360.0)), Ok(Turn::One));
@@ -24219,6 +24392,7 @@ mod tests {
             keys: vec![2, 3, 4],
             objects: Some(14),
             suppressed: suppressed.to_vec(),
+            symmetric: false,
         };
         // the oldest layout, and the later ones with four zero bytes or eight
         assert_eq!(read(0, 2, &[]), Some((Some(vec![34]), None, record(2, &[]))));
@@ -24246,6 +24420,7 @@ mod tests {
             count: "n".into(),
             angle: "360 deg".into(),
             skip: skip.to_vec(),
+            centred: false,
         };
         let base = |body| Feature::Base { name: "BaseFeature1".into(), body, kept: None, step: String::new(), named: None, surfaces: [0; 2] };
         let mut h = History { features: vec![base(7), base(8), pattern(&[1], &[], &[], &[]), pattern(&[], &["Body 34"], &["Body 35", "", "Body 36"], &[3])], ..History::default() };
@@ -24340,7 +24515,7 @@ mod tests {
             );
             let meta = structure::meta(&meta).unwrap();
             let design = Design::new(&meta, &bulk).unwrap();
-            let read = |kind, matrix| Some(MoveRecord { kind, matrix, holder: 30, parameters: 0 });
+            let read = |kind, matrix| Some(MoveRecord { kind, matrix, holder: 30, parameters: Vec::new(), lines: Vec::new() });
             // the holder of an Align's bodies is its first
             assert_eq!(move_record(&design, 10), read(4, Some(shift)));
             assert_eq!([11, 13].map(|id| move_record(&design, id)), [read(4, None), read(5, None)]);

@@ -593,8 +593,8 @@ component stays its solids):
   component), decals (`decals`), conversions to
   sheet metal (the design's loss `sheet-metal-rules`, not said again), position snapshots (loss `position-snapshots`),
   timeline groups (`timeline-groups`: their members are read in the list's order as if
-  not grouped), work axes, work points and the work planes that are not read (`work-geometry`; the others are
-  features, "Construction planes"), canvases (`canvases`), joint origins
+  not grouped), work points and the work planes and axes that are not read (`work-geometry`; the others are
+  features, "Construction planes" and "Axes"), canvases (`canvases`), joint origins
   (`joint-origins`: a place for a joint, no body), what brings a mesh in or changes one
   (`meshes`; the mesh bodies are the design's loss `body-mesh`; a Convert Mesh makes a solid
   and is imported, below) and the Derive features ExternalDerived
@@ -1318,9 +1318,8 @@ component stays its solids):
   `2 * (NAME)`, SolidCraft's angle being the whole turn; a full turn to each side is a plain
   `NAME`. Two angles: `angle2` the AgainstAngle parameter's name, to the other side. A positive
   angle turns the profile to the side the sketch's normal points to in the file as in SolidCraft, whichever way the axis
-  points (FORMAT.md "Revolve", "The side of the angle"). The axis no longer follows the
-  sketch line, the axis, the edge or the face it was picked as: loss `revolve-axis-fixed`
-  (degraded), counted by revolves. Body names as for an extrude.
+  points (FORMAT.md "Revolve", "The side of the angle"). The axis follows the
+  sketch line, the axis, the edge or the face it was picked as ("Axes", below). Body names as for an extrude.
 - **Sweep** → `solid.sweep` as SolidCraft saves it: `sketch` and `profiles` the profile
   as an extrude's (the region's points, or the sketch `NAME (face)`), `path_sketch` the path's sketch and `path` the
   ids its curves have there, in the file's order, `operation` `new_body` or `join`; the
@@ -1731,9 +1730,10 @@ component stays its solids):
   10); SolidCraft's document takes no matrix. A body is named as for a Combine: the
   extrude that made it gets `body_names`, and so does the import feature of a base
   feature's body (its record names the timeline's body, the import feature holds the own
-  body that names it). A Move given by distances or by an angle no longer follows its
-  parameters (loss `move-fixed`, degraded; its parameters are not written and not counted
-  as `parameters-of-sketches`). A Move without a stored motion moves nothing and is written
+  body that names it). A Move given by distances, along a line by a distance or by an angle about a line has its
+  parameters in `translate` (shared among the axes by the line's direction) or `angle`, with `origin` on the line, when they
+  give the stored motion (`history::holes::steer`); one whose items say another, and one from point to point, stays
+  as far as the file says (loss `move-fixed`, degraded, when it has parameters). A Move without a stored motion moves nothing and is written
   so. A **MoveBody** is a Move. An **Align** is written the same way under its own name, and no longer follows what it
   laid on each other (loss `align-fixed`, degraded). Refused: a record that is not read, a
   matrix that is no rotation with a translation, and selections that
@@ -1951,24 +1951,23 @@ component stays its solids):
   more, and where the file has no such cavity the volumes differ. The features are named (losses `joined-later`,
   `closed-cavities`; `selfcheck::pieces_apart`, `hollows`). Confirmed: `case bottom v6`
   (Extrude36, 38 and 39).
-- **CircularPattern** of whole bodies or of features over a full turn, or of two instances over any angle → `pattern` (FORMAT.md
+- **CircularPattern** of whole bodies or of features over any angle → `pattern` (FORMAT.md
   "CircularPattern"), in its place, as SolidCraft saves `solid.pattern.circular`: `bodies` the
   names of the bodies its selections name (as for a rectangular pattern) and `body_names`, body
   by body and instance by instance, an empty name for one left out; or `features` the
   features written for those it selects. `pattern`: `{"type": "circular", "origin", "axis",
-  "count", "angle"}`, the axis the stored line (cm × 10, a unit vector; loss
-  `circular-pattern-fixed`, degraded: it no longer follows the axis, edge or face), count and
+  "count", "angle"}`, the axis the stored line (cm × 10, a unit vector) with what it was picked as ("Axes", below), count and
   angle the parameters' names (the value when a parameter is not written), and `skip`:
   `[[[0, k - 1, 0]], ...]` for the suppressed keys k within the count. Refused: `circular-kind` with
   `record not read`, `parameters not read`, `count not read`, `count and instances differ`
-  (fewer keys than instances, or other keys), `part of a turn` (three instances or more; of two the second stands the
-  whole angle on, in SolidCraft too), `of faces`, `of selections that
+  (fewer keys than instances, or other keys), `symmetric with instances left out`, `of faces`, `of selections that
   are not read`; `circular-axis` with `axis not read`; `circular-feature` with `feature not
   found`, `of another component`, `copies of whole bodies`, or the kind when a feature is none
   that a Mirror takes (above); `circular-body` with `another number of bodies made than copies` and a body as a
   rectangular pattern refuses it. A later Combine, Move or Mirror of a body that a pattern of
   features made is refused (`body made by CircularPattern`) unless the copies have names
-  (Mirror, above). The option is not understood and
+  (Mirror, above). A symmetric one has `alignment` `center` and `reversed`, which puts
+  the extra copy of an even count on Fusion's side. The option is not understood and
   not refused, and an axis taken from another component can be in that component's coordinates:
   the check decides.
 - **Hole** → one hole for each of its points (FORMAT.md "Hole"), in the hole's place,
@@ -2646,7 +2645,7 @@ face the design keeps no copy of alone or more copies of than faces picked (`pro
 dimensions that "Dimensions and constraints of a sketch" does not name, points of class version 10, the forms of "More forms of fillets and chamfers" below, a Move of faces, sketch objects or components, of a body another kind made or
 without a stored motion, a Split by a body that is no flat sheet, a curved face, curves that do not join or curves and planes together, a Mirror of patterns or of a feature kind not named above, a rectangular
 pattern of an imported body's faces or with directions that are not proved, a
-circular pattern of three instances or more over a part of a turn or of a feature kind not named above,
+circular pattern of a feature kind not named above,
 every other feature kind, and
 a design whose own structure holds several components (the features of an assembly made in
 one design).
@@ -2767,9 +2766,29 @@ told, by the only face that lies in the sketch's plane and looks its way.
 - A history SolidCraft does not take with them is asked once more with every plane `custom`
   (`with_planes_fixed`). What stays fixed for want of a name: loss `planes-fixed`, by feature name.
 
-Measured on 49 plain designs with faces and planes, command line and plugin alike: 298 of 356 changes
-of one parameter give Fusion's volume and centre. The others are patterns, revolves, moves, drafts
-and holes that follow nothing yet, and a sketch on a plane at an angle, when the angle or the base changes, slides in Fusion and not here
+**Axes** (`history::axes`). What a revolve, a circular pattern or a Move by an angle turns about is named beside the
+stored line: a sketch line (`sketch_line`, `sketch_curve`), a straight or round edge or a round face by name
+(`axis_ref`, `rotate_about`), or the construction axis (`axis_feature`). A construction axis is a feature `construction_axis`:
+`edge`, `through_face`, `two_planes`, else `two_points` where the file has it.
+
+- An edge, face or sketch line has no sense in SolidCraft: it turns about the way whose longest part is more
+  than 0. Where the stored line runs the other way the angle gets a minus; where two parts are alike long
+  the line stays as stored.
+- The edge or face is the one whose place, radius and direction are the stored line's, and whose name is its alone.
+
+**Where a hole stands** (`history::holes`), beside its stored place: on a sketch point (`points` with
+`single`: along the hole's own direction, its depth from the face at the point); at its distances from one or
+two edges (`references` with `edge_names`); at the centre of a round edge (the same with `circle`). SolidCraft takes
+`references` without `measure_from` only. A sketch of points alone is written for the holes on it.
+
+What is not named so stays where the file has it: loss `planes-fixed`, as for a plane.
+
+Measured on 157 plain designs with faces, planes, axes, holes and moves, those of the sketches among them, command
+line and plugin alike: 1062 of 1172 changes of one parameter give Fusion's volume and centre, 30 more its volume. The others are
+splines and other curves held as they are, sketches with open degrees of freedom, a Move from point to point,
+patterned copies that stand apart from their body (pieces of one body in SolidCraft, bodies in Fusion: such a design
+opens as its exact solids), a revolve about an axis that leaves its sketch's plane (SolidCraft
+refuses it), and a sketch on a plane at an angle, which slides in Fusion when the angle or the base changes and not here
 (FORMAT.md). Open: planes through edges, points and along a path (SolidCraft has each, with other axes).
 
 **The check decides** (`selfcheck::decide`): the history with these sketches

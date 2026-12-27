@@ -66,8 +66,39 @@ struct CliHost<'a> {
 /// The file the bodies' design is staged in.
 const STAGED: &str = "bodies.check.json";
 
+/// [`replies`], with nothing for each `inspect.measure` SolidCraft refuses, such as one of a face
+/// where the body has none: a refusal ends its script, which goes on behind it.
+fn replies_or_none(folder: &Path, input: &str, commands: &[Value]) -> (Result<Vec<Value>, Value>, bool) {
+    let mut out: Vec<Value> = Vec::with_capacity(commands.len());
+    for _ in 0..=REFUSED_QUESTIONS {
+        // where the rest starts: the timeline stands there again
+        let rolled = commands[..out.len()].iter().rfind(|c| c["command"] == "timeline.roll_to");
+        let script: Vec<Value> = rolled.into_iter().chain(&commands[out.len()..]).cloned().collect();
+        let again = usize::from(rolled.is_some());
+        let told = match replies(folder, input, &json!(script)) {
+            (Ok(r), ran) => {
+                out.extend(r.into_iter().skip(again));
+                return (Ok(out), ran);
+            }
+            (Err(told), true) => told,
+            (Err(told), false) => return (Err(told), false),
+        };
+        let before = told["results"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let refused = script.get(before.len()).is_some_and(|c| c["command"] == "inspect.measure");
+        if !refused || before.len() < again {
+            return (Err(told), true);
+        }
+        out.extend(before[again..].iter().cloned());
+        out.push(Value::Null);
+    }
+    (Err(json!({ "error": "too many questions refused" })), true)
+}
+
+/// How many questions of one script SolidCraft may refuse.
+const REFUSED_QUESTIONS: usize = 40;
+
 /// What SolidCraft replies to each of the commands `commands` on the design `input` in `folder`
-/// (`Err`: what it says instead), and whether it ran to its end.
+/// (`Err`: what it says instead, with the replies in front of it), and whether it ran to its end.
 fn replies(folder: &Path, input: &str, commands: &Value) -> (Result<Vec<Value>, Value>, bool) {
     let (script, out) = (format!("{input}.look.json"), format!("{input}.look.out.json"));
     if let Err(e) = std::fs::write(folder.join(&script), commands.to_string()) {
@@ -96,7 +127,7 @@ fn replies(folder: &Path, input: &str, commands: &Value) -> (Result<Vec<Value>, 
     let ran = run.status.code().is_some();
     match replies {
         Some(Value::Array(r)) if Some(r.len()) == commands.as_array().map(Vec::len) => (Ok(r), ran),
-        _ => (Err(json!({ "error": crate::failure(&run.stderr, &run.stdout) })), ran),
+        told => (Err(json!({ "error": crate::failure(&run.stderr, &run.stdout), "results": told.map(|mut t| t["results"].take()) })), ran),
     }
 }
 
@@ -134,7 +165,7 @@ fn around_once(folder: &Path, input: &str, asked: &[Around]) -> (Value, bool) {
         commands.push(roll(one));
         commands.extend(bodies.iter().flat_map(|b| one.commands(b)).map(|(_, command, params)| json!({ "command": command, "params": params })));
     }
-    match replies(folder, input, &json!(commands)) {
+    match replies_or_none(folder, input, &commands) {
         (Ok(r), ran) => {
             let mut r = r.into_iter();
             let each = asked.iter().zip(&bodies).map(|(one, bodies)| {

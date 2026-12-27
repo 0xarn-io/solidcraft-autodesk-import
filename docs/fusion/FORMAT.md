@@ -1153,8 +1153,22 @@ Seen in plain designs made for it (`plshift.f3d`, `plang.f3d`, `plmid.f3d`, `too
   on a plane that turns about a line beside the origin a sketch slides a little.
 - **A sketch feature `8DA771B7` begins its references with what it stands on**: a plane selection
   or a face selection `5662F619`, then the placement `7B6C3C2D`; the projections' holders follow.
-- **WorkAxis `803DEC43`**: its axis object `19031004` (behind `uint64` and 8 bytes a point and a direction,
-  3 f64 each), the placement `F2A7590D`, the selections it was made from (two planes seen).
+- **WorkAxis `803DEC43`**: 2 bytes, a u32 0, a u32, how it was made; its axis object `19031004` (behind
+  `uint64` and 8 bytes a point and a direction, 3 f64 each, cm); the placement `F2A7590D`, or the two points
+  `69EE2FA7`; the selections it was made from. Seen in plain designs made for it, one for each kind
+  (`xtwo.f3d` of `tests/fixtures/fusion/dimensions/` has 2):
+
+  | u32 | through | selections |
+  |---|---|---|
+  | 0 | the axis of a round face | `5662F619`, the face |
+  | 1 | a point, normal to a face | the face and the point |
+  | 2 | two planes, where they meet | two of `5A1BF548` or `5662F619` |
+  | 3 | two points | two of `5662F619`, vertices |
+  | 4 | an edge | `5662F619`, the edge |
+- **What a pattern, a revolve or a Move turns about** is a `F2A7590D`: a u32 8 or 16, a point, a vector (cm),
+  and its selection. A `5662F619` keeps a copy of what was picked: `C46D3EEB` a face, `50AEE8B4` a straight
+  edge, `B0B3FA59` a round edge (centre, normal, the direction of its start, radius, from 0 to 2π). A
+  `5A1BF548` has a name object, `90055C05` for a construction or origin axis and `E2CEFD18` for a sketch line.
 
 #### A feature's message
 
@@ -2860,7 +2874,9 @@ tool/`), the four of `Design 10 v1.f3d` and object 267 of `Design 18 v1.f3d`
      b0, b2, b3 and b4 by the look (each of its two values then fits). Version 2:
      `00 01 01 00 00` 289, `01 01 01 00 00` 34, `00 00 01 00 00` 22, `00 01 01 01 00` 16,
      `00 01 00 00 00` 2, `00 01 01 00 01` 1; version 1: `00 01 00 00` 58, `00 00 01 00` 1.
-       Outside the corpus `00 01 00 00 01` (`private-a.f3d` 995, below).
+       Outside the corpus `00 01 00 00 01` (`private-a.f3d` 995, below). The program's API writes b0 and b1
+       as 0 (`00 00 01 00 00` for a part of a turn too, `00 00 01 01 00`, `00 00 01 00 01`), and its symmetric
+       turn has a parameter for each side, which change alone (`rvsym.f3d`).
      - **b4 = 1: two angles**; **b3 = 1: symmetric** (both below).
      - **b2 = 0: a surface body** ("A profile of single curves" below).
      - b1 = 0 changes nothing the solids show: a full turn like any other in the 22 there
@@ -4995,6 +5011,16 @@ to b2, no texts (the u32 1 is followed by the shape) and no thread reference: fi
 between the bodies changed and the tip angle. Whether a hole of version 3 is tapped is not
 said; one of version 4 has the thread. All five end at their depths in the stored solid.
 
+**What a hole is placed by** (plain designs made for it; `hpts.f3d`, `hbore.f3d` and `hedgecb.f3d` of
+`tests/fixtures/fusion/dimensions/`):
+
+- placement 0, a sketch point: the selection of the point `69EE2FA7` refers to a pick `D95DBAC0`: 2 zero bytes, a
+  u64 the sketch object, a u64 the number the point has there (its attribute `pt_tag`, on `C2CEDAE7`).
+- placement 1, the centre of a round edge: the selection of the second point keeps the edge as `B0B3FA59`.
+- placement 2, one or two edges: each holder `2CA5A1CD` lists a selection with a copy `50AEE8B4`; `RefDim1` and
+  `RefDim2` are the distances from them. With one edge the hole also keeps a place along it that is
+  not the stored point's: after a change of the plate it stands a little beside. Not worked out.
+
 **The point `69EE2FA7`** is laid out by its own class version: three f64, a point in the
 component's coordinates (cm), at byte 37 in version 0, 38 in version 1, 42 in versions 2 and
 3, and right behind them a u32, its **kind**. In version 1 two f64 stand before it, at 21 and
@@ -5681,7 +5707,8 @@ band).f3d`, Move 1844 at place 23 of the timeline.
 - **The kinds**, each matrix a rotation with a translation (3×3 orthonormal within 1e-9,
   determinant +1, last row 0 0 0 1; 2504 of 2504 that hold one):
   - 0, by distances along X, Y, Z (three parameter items `D91D429C`): 47;
-    `Teaching+Wall+IND (1).f3z` object 6012.
+    `Teaching+Wall+IND (1).f3z` object 6012. With one item and a direction `F2A7590D` in place of the
+    three: along an edge or axis by that distance (`mvalong.f3d` of `tests/fixtures/fusion/dimensions/`).
   - 1, a rotation by an angle about an axis (one parameter item and a plane/axis
     `F2A7590D`): 96; `EnderWire-Open-Initial.f3z` object 1154.
   - 2, point to point (placements): 760, and 8 without a matrix; `Spur Gear -
@@ -6497,7 +6524,7 @@ wall under open sketch curves, filled to the body. After the header:
 
 #### Draft
 
-A feature `F4163A07` (class version 2 in stream versions 3 and 4, 5 in 4, 5 and 8) turns
+A feature `F4163A07` (class version 2 in stream versions 3 and 4, 5 in 4, 5 and 8, 6 in new files) turns
 picked faces by an angle about the lines they meet a plane in. Read in the files up to 60 MB:
 71 records in 31 designs of 24 files (class version 5: 54, 2: 17), all to the end.
 
@@ -6510,6 +6537,8 @@ picked faces by an angle about the lines they meet a plane in. Read in the files
   a u32 1 and a reference to the **holder of the faces**; an s16 GUID (zeros in all 71);
   `00 00 00`; a u32 count and the parts (exactly the two holders, their selections and the
   two items); a u32 (not understood); the name and the common end.
+- **Class version 6** (`drafts.f3d` of `tests/fixtures/fusion/dimensions/`) has a u8 0, a u8 and a u32 0 behind the two
+  f64, in place of version 5's two zero bytes: the u8 is 1 where the faces that run on smoothly from the picked ones turn along.
 - **The angles**: the items' parameters have the role `Angle1` and `Angle2` (66) or both
   `Draft` (5, class version 2: `Turbine.f3d`, 737; `3-8 Sample File.f3d`), unit deg. The
   first is 1° to 70° or negative (−1°, −15°, −30°, −45°, −75°; 8 records); the second is
@@ -6868,8 +6897,9 @@ object 641 (a cut), `PrintNC V4 Metalcutter V4.0.38.f3d` objects 1475764 and 150
   u32 count and the references to the **body records of the bodies it made**; eight zero
   bytes; an s16 GUID of zeros; the parts; the name; the common end.
 - **The definition** `7493A99D` (class version 0):
-  - three zero bytes (no sample says what they are: "symmetric" may be one of them, no sample
-    is symmetric);
+  - three bytes, zero in all 327; **the third is 1 when the pattern is symmetric** (`xsym.f3d` of
+    `tests/fixtures/fusion/dimensions/`): the angle is spread evenly about the original, the extra copy of an
+    even count on the side against the axis;
   - a reference to the **angle** (an item `D91D429C`, the parameter's role `TotalAngle`,
     unit deg, the value in radians) and one to the **axis** (`F2A7590D`, below);
   - a u32 count and references to the body records of the bodies a pattern of features
@@ -6933,8 +6963,9 @@ object 641 (a cut), `PrintNC V4 Metalcutter V4.0.38.f3d` objects 1475764 and 150
   rebuilds exactly. `Hexagon Regular Nut DIN EN ISO 4032 - M5` (a member of `New assembly.f3z`; a
   cut, count 6, about the origin's Z axis) built alone gives the stored 189.06 mm3 and
   261.78 mm2.
-- Open: the option (0, 1, 2); the byte 1 and the three zero bytes (spacing, symmetric); a part
-  of a turn with more than two instances; an axis its transform moves
+- **A part of a turn** is spread over the instances: the step is the angle by (n - 1), by n for a full turn
+  (plain designs of 3 and 4 instances, compared after changes of the angle and the count).
+- Open: the option (0, 1, 2); the byte 1 and the first two zero bytes (spacing); an axis its transform moves
   ("The direction's transform": no such pattern confirmed by its bodies yet); type 11.
 
 

@@ -280,8 +280,8 @@ pub(super) fn edge_names(picked: &[[f64; 3]], body: Option<&str>, edges: &Value)
 }
 
 /// The one straight edge along the line `axis` (a point, its direction), the longest of several:
-/// its middle and its name, when no other edge there has it.
-pub(super) fn edge_along(axis: &[[f64; 3]; 2], edges: &Value) -> Option<([f64; 3], String)> {
+/// the edge, when no other there has its name.
+pub(super) fn edge_along(axis: &[[f64; 3]; 2], edges: &Value) -> Option<Axle> {
     let edges = named_edges(edges);
     let off = |p: [f64; 3]| {
         let d = super::cross([0, 1, 2].map(|k| p[k] - axis[0][k]), axis[1]);
@@ -289,7 +289,18 @@ pub(super) fn edge_along(axis: &[[f64; 3]; 2], edges: &Value) -> Option<([f64; 3
     };
     let on = edges.iter().filter(|n| n.at.iter().all(|p| off(*p) <= SAME_EDGE) && edges.iter().filter(|o| o.name == n.name).count() == 1 && !n.name.is_empty());
     let one = on.max_by(|a, b| apart(a.at[0], a.at[2]).total_cmp(&apart(b.at[0], b.at[2])))?;
-    Some((one.at[1], one.name.to_string()))
+    let way = super::unit([0, 1, 2].map(|k| one.at[2][k] - one.at[0][k]));
+    Some(Axle { at: one.at[1], name: one.name.to_string(), way })
+}
+
+/// The one round edge of the radius `radius` about the line `axis`, in the plane across it
+/// through its point, when no other edge has its name.
+pub(super) fn edge_about(axis: &[[f64; 3]; 2], radius: f64, edges: &Value) -> Option<Axle> {
+    let edges = named_edges(edges);
+    let round = |p: [f64; 3]| (apart(p, axis[0]) - radius).abs() <= SAME_EDGE && super::dot([0, 1, 2].map(|k| p[k] - axis[0][k]), axis[1]).abs() <= SAME_EDGE;
+    let mut found = edges.iter().filter(|n| n.at.iter().all(|p| round(*p)) && edges.iter().filter(|o| o.name == n.name).count() == 1 && !n.name.is_empty());
+    let one = found.next().filter(|_| found.next().is_none())?;
+    Some(Axle { at: one.at[1], name: one.name.to_string(), way: axis[1] })
 }
 
 /// The edges a host gives for one place of the timeline: `[{"body", "edges": [...]}]`.
@@ -450,6 +461,8 @@ pub(super) struct Dimensioned {
     pub(super) regions: Followed,
     /// Its projections ([`Rest::taken`]).
     pub(super) taken: Vec<Taken>,
+    /// The points holes are put on: the number in the file's sketch, the id and the place here.
+    pub(super) marks: Vec<(u64, String, V2)>,
 }
 
 /// The regions of a sketch, by which a profile is named by its curves and so follows them.
@@ -807,11 +820,11 @@ const HELD: u64 = 0;
 impl<'a> Drawing<'a> {
     /// The tables `plain` with a point for each of the file's that may move by itself, and
     /// everything free that the file holds by its relations alone, but for `held`.
-    fn new(design: &'a Design<'a>, curves: &'a [Curve], plain: &Value, params: &'a HashMap<u64, &'a Parameter>, relations: &[Relation], measured: &[&Dimension], held: &BTreeSet<u64>, sources: &'a Sources) -> Option<Drawing<'a>> {
+    fn new(design: &'a Design<'a>, curves: &'a [Curve], plain: &Value, params: &'a HashMap<u64, &'a Parameter>, relations: &[Relation], measured: &[&Dimension], held: &BTreeSet<u64>, sources: &'a Sources, marks: &[(u64, u64)]) -> Option<Drawing<'a>> {
         let places = plain["points"].as_array()?.iter().map(|p| Some([p["pos"][0].as_f64()?, p["pos"][1].as_f64()?])).collect::<Option<_>>()?;
         let index = curves.iter().enumerate().map(|(k, c)| (c.object, k)).collect();
         let mut to = Drawing { design, curves, sketch: plain.clone(), places, index, at: HashMap::new(), items: Vec::new(), params, offsets: Vec::new(), stiff: BTreeSet::new(), sources, taken: Vec::new() };
-        to.points(relations, measured, held)?;
+        to.points(relations, measured, held, marks)?;
         Some(to)
     }
 
@@ -844,7 +857,7 @@ impl<'a> Drawing<'a> {
     /// place come apart in Fusion: they are one in the tables when they are one object, or a
     /// coincidence, a common centre or an axis they are mirrored on ties them, or when the
     /// file holds both.
-    fn points(&mut self, relations: &[Relation], measured: &[&Dimension], held: &BTreeSet<u64>) -> Option<()> {
+    fn points(&mut self, relations: &[Relation], measured: &[&Dimension], held: &BTreeSet<u64>, marks: &[(u64, u64)]) -> Option<()> {
         let design = self.design;
         // the control points of the splines whose control polygon is the file's
         let mut polygons: HashMap<u64, Vec<u64>> = HashMap::new();
@@ -906,14 +919,14 @@ impl<'a> Drawing<'a> {
                 }
             }
         }
-        // the points only a relation or a dimension names, in the file's order
+        // the points only a relation, a dimension or a hole names, in the file's order
         let mut lone: Vec<u64> = Vec::new();
         let named = relations.iter().flat_map(|r| match r {
             Relation::Constraint(c) => c.of.clone(),
             Relation::Circular { centre, .. } => vec![*centre],
             _ => Vec::new(),
         });
-        for id in named.chain(measured.iter().flat_map(|d| d.of.iter().copied())).filter(|id| design.group(*id) == POINT) {
+        for id in named.chain(measured.iter().flat_map(|d| d.of.iter().copied())).chain(marks.iter().map(|m| m.1)).filter(|id| design.group(*id) == POINT) {
             if !place.contains_key(&id) {
                 place.insert(id, point(design, id)?);
                 lone.push(id);
@@ -2003,9 +2016,16 @@ pub(super) fn uses(written: &[Value], id: u64) -> (Vec<Vec<V2>>, bool) {
 /// places do not hold, stays fixed. None: nothing of it could follow anything.
 /// `around` says where it stands; without it every projection stays fixed.
 pub(super) fn dimensioned(design: &Design, object: u64, curves: &[Curve], plain: &Value, params: &HashMap<u64, &Parameter>, around: Option<&Around>) -> Option<Dimensioned> {
-    if design.version != 8 || !(1..=MOST).contains(&curves.len()) {
+    let numbers = holes::marked(design, object);
+    if design.version != 8 || curves.len() > MOST || curves.is_empty() && numbers.is_empty() {
         return None;
     }
+    // the number and the object of each point a hole is put on
+    let own = |p: &u64| design.refs_of(*p, SKETCH).contains(&object);
+    let marks: Vec<(u64, u64)> = match numbers.is_empty() {
+        true => Vec::new(),
+        false => design.of(POINT).into_iter().filter(own).filter_map(|p| Some((attribute(design.bytes(p), b"pt_tag").filter(|n| numbers.contains(n))?, p))).collect(),
+    };
     let [relations, dimensions] = listed_in(design, object)?;
     let relations: Vec<Relation> = relations.into_iter().map(|id| relation(design, id)).collect();
     let dimensions: Vec<(u64, Option<Dimension>)> = dimensions.into_iter().map(|id| (id, dimension(design, id))).collect();
@@ -2014,7 +2034,7 @@ pub(super) fn dimensioned(design: &Design, object: u64, curves: &[Curve], plain:
     let mut held: BTreeSet<u64> = BTreeSet::new();
     // what is not read is known after the first time
     for _ in 0..4 {
-        let mut to = Drawing::new(design, curves, plain, params, &relations, &measured, &held, &sources)?;
+        let mut to = Drawing::new(design, curves, plain, params, &relations, &measured, &held, &sources, &marks)?;
         let mut unread: BTreeMap<&'static str, Vec<u64>> = BTreeMap::new();
         for ellipse in to.axis_lines() {
             unread.entry("an ellipse without its axes").or_default().push(ellipse);
@@ -2050,7 +2070,9 @@ pub(super) fn dimensioned(design: &Design, object: u64, curves: &[Curve], plain:
             let regions = Followed::of(curves, plain);
             let free = |p: &Value| p["fixed"] == false;
             let moves = to.sketch["points"].as_array()?.iter().any(free) || !to.items.is_empty() || !to.taken.is_empty();
-            return moves.then(|| Dimensioned { sketch: to.sketch, items: to.items, unread: unread.into_keys().collect(), regions, taken: to.taken });
+            let place = |k: usize| Some((to.sketch["points"][k]["id"].as_str()?.to_string(), to.places[k]));
+            let marks = marks.iter().filter_map(|(n, p)| to.at.get(p).and_then(|k| place(*k)).map(|(id, at)| (*n, id, at))).collect();
+            return moves.then(|| Dimensioned { marks, sketch: to.sketch, items: to.items, unread: unread.into_keys().collect(), regions, taken: to.taken });
         }
         held.extend(more);
     }
@@ -2459,7 +2481,7 @@ mod tests {
         let wrong = sketches("plate", |design, s, curves, plain, params| {
             let [constraints, _] = listed_in(design, s).unwrap();
             let none = Sources::new();
-            let mut to = Drawing::new(design, curves, plain, params, &[], &[], &BTreeSet::new(), &none).unwrap();
+            let mut to = Drawing::new(design, curves, plain, params, &[], &[], &BTreeSet::new(), &none, &[]).unwrap();
             let mut turned: Vec<Constraint> = constraints.iter().map(|c| constraint(design, *c).unwrap()).collect();
             // the first line runs across: not up
             assert_eq!(turned[0].kind, HORIZONTAL);

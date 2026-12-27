@@ -601,6 +601,21 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   point alone fails: "selected emboss face has no persistent identity"; another name: "no
   longer exists as it was picked; reselect it". An extrude from a face takes the point.
 
+- **A circular pattern's `axis_ref`** (face, edge, sketch curve) wins over `axis`, and turns about the direction whose
+  longest part is more than 0; `axis_feature` keeps the construction axis's own: `two_planes` normal a × normal b,
+  `two_points` from a to b, `edge` from its start to its end, `through_face` the cylinder's `axis`. A negative
+  angle turns the other way. `alignment: "center"` puts copies at 0, +1, −1, +2, ...; `reversed` changes the sides;
+  `skip` counts in that order (1 is +1, 2 is −1).
+- **A rectangular pattern's directions** are plain vectors: they follow nothing.
+- **A revolve's axis** must lie in the sketch's plane ("the revolve axis does not lie in the sketch plane"), and
+  its angle at most a full turn, where Fusion cuts a larger one off.
+- **A hole's `points`** without `single` drill against the sketch's normal whatever `direction` says; with it
+  along `direction`, the depth from the face at the point, `position` not looked at. `references` do not go
+  with `measure_from`; `circle` takes a round edge at any height.
+- **`inspect.measure` of a face at a point the body does not reach** ends a script ("no face of 'Body1' at the
+  picked point"): the command line asks the rest again behind it (`replies_or_none`), as the plugin goes on.
+- Copies of a pattern that join nothing stay pieces of the one body; Fusion makes bodies of them.
+
 ### Bodies
 
 - **Bodies by name.** `body_name` on `solid.extrude`, `solid.revolve`, `solid.sweep`,
