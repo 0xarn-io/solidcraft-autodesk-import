@@ -6571,11 +6571,12 @@ versions 8: 1313, 5: 742, 3: 121, 4: 59, 7: 1), 2207 in a feature list, 29 in a 
 #### ReplaceFace
 
 `8BD31492`, class version 1 (`SocketForLegProsthesis.f3d` 4524, 4547, 4570, 4593; `Robotito v3.f3z`
-28379; `BiomechanicalLegProsthesisWithSocket.f3d` 1816). Not built yet. After the header: three
-bytes 0; u32 1 and the reference to the holder of the **target**; u32 1 and the holder of
+28379; `BiomechanicalLegProsthesisWithSocket.f3d` 1816). After the header: two bytes 0; a byte 0; u32 1 and the reference to the holder of the **target**; u32 1 and the holder of
 the **faces replaced** (both `2CA5A1CD` with `5662F619` selections); an s16 GUID of zeros; u32 n and
 the parts (the holders and their selections); u32; the name.
 
+- `replaceface.f3d` (`tests/fixtures/fusion/features/`): the top of a box replaced by a construction
+  plane 27 mm up; the target's holder names it as a Draft's plane is named (`5A1BF548`).
 - The order of the two holders is read from the shapes: in Robotito the first is one plane
   y = −3, the second two planes up to 0.04° off it, which become that plane.
 - In the Socket a face z = −20 is replaced by a plane y = −32 or y = 24, square to it. SolidCraft's
@@ -6583,28 +6584,54 @@ the parts (the holders and their selections); u32; the name.
   the face ("breakthrough winding", a block's top). In the Biomechanical one the target is a
   spline surface. So only Robotito's `Body1` could come from it.
 
+#### SurfaceOffset
+
+`1589BC73`: a surface body of faces moved along their outward normals (`offsetsurface.f3d` of
+`tests/fixtures/fusion/features/`). After the header: u8 0, u8 properties; two bytes, `00 01`; ref the item
+of the distance (role `offset`, cm, with its sign; 0 lies on the faces); u32 0, u32 1 and ref the
+body record made; u32 0, u32 1 and ref the holder of the faces (`5662F619` selections); an s16
+GUID; the parts; the name. That the second byte says whether smoothly joined faces come along is
+a guess: it is 1 in our samples, made with and without.
+
+#### SurfaceRuled, SurfaceExtend, SurfaceTrim (not read)
+
+- **SurfaceRuled** `BB4EDD5D`: ref the item of the angle (`ruledAngle`), ref that of the distance
+  (`ruledDistance`), u32 **kind** (0 normal, 1 tangent), u32 1 and ref the holder of the edges;
+  u32 0, u32 1 and ref the body record made; u32 0, u32 1 and ref a second holder of edges. On the
+  front top edge of a 40 × 30 × 20 mm box (y = 0, z = 20), 10 mm: normal lies at z = 20, y −10 to 0;
+  tangent at y = 0, z 20 to 30; normal with 30° ends at y −8.66, z 25. So the angle counts from
+  the front face's normal; **which of the edge's two faces it is, no byte found says**.
+- **SurfaceExtend** `D2BCAE08` changes its body in place: the item `extendDistance` and a holder of
+  edges. **SurfaceTrim** `FF1741AE` keeps its cells in `DA2BF3FE`: not worked out.
+
 #### Rib
 
-`3ADC8F37`, class version 4 in all 9 Ribs of the corpus (5 in design 4 of `CNC-Router v34.f3z`:
+`3ADC8F37`, class version 5 in new files with the same layout, 4 in all 9 Ribs of the corpus (5 in design 4 of `CNC-Router v34.f3z`:
 20827, 20865, 21054, 21092, 22268; 4 in `Micro Class Drone.f3d`: 65424, 67574, 69712, 71969): a
 wall under open sketch curves, filled to the body. After the header:
 
     u8 0; u8 properties (then their list)
     u32 n; n times (u64 id of the sketch line DCA267ED, u8 1)
-    u32 1; ref the holder of the curves (2CA5A1CD -> 5A1BF548 -> the pick E2CEFD18 with
+    u32 k; k times ref a holder of curves, 1 but in a Web of two lines (2CA5A1CD -> 5A1BF548 -> the pick E2CEFD18 with
       the copy of its edge 50AEE8B4)
-    bytes 0, F, 0, 1, 0, 0
+    bytes 0, F, 0, S, 0
+    ref Depth, or none (a byte 0)
     ref DraftAngle; ref FilletRadius; ref Thickness
-    u32 0; u32 1; ref the holder of the body (2CA5A1CD -> 9716F783)
+    u32 0, or 1 with a Depth; u32 1; ref the holder of the body (2CA5A1CD -> 9716F783)
     s16 GUID of zeros; ...; u32 7 and the seven objects named above once more
 
 - **Half the thickness lies on each side of the sketch's plane**, and the wall runs from the
   curve to the next face of the body, on the side the body is on: the stored walls of the
   router's ribs lie 2.5 mm to each side for a thickness of 5 mm. The curve may run on into
   the body: the line of 21054 goes on below the top of the base, and the wall ends there.
-- **F is not explained**: 0 on 20827 and 20865, 1 on 21054, 21092 and 22268. It is not the side:
-  two ribs that face each other share one value, and both values are centred and run to the
-  next face.
+- **F is Fusion's `isFlipped`**: 0 on 20827 and 20865, 1 on 21054, 21092 and 22268. It says the
+  side against the way the curve was drawn, so two ribs that face each other may share one value.
+  A rib on the side the body is not on fills a block round the whole body (our own sample).
+- **S is `isSymmetric`**: 1 half the thickness to each side, 0 (one Web of ours) all to one side.
+- **Web** `0D9CECE3`, class version 2 (`web.f3d` of `tests/fixtures/fusion/features/`): the same record
+  with one more u8 behind the properties, `isExtended` (1: the curves run on to the walls). The wall
+  stands across the sketch's plane, the thickness beside the curves, and grows down to the body
+  or by the Depth; with F the other way, without a depth as far as the body reaches.
 - DraftAngle and FilletRadius are 0 in all nine: no sample shows which way they count.
 - **Confirmed**: SolidCraft builds exactly the stored solids of `PLA-spacer 1 Y` (two ribs,
   106996.83 mm³) and `PLA-spacer 2 Y` (one, 94769.62 mm³) of the router from it.
@@ -6968,6 +6995,32 @@ the `Storage Bin` files (symmetric), `spool_holder` object 732 (a negative spaci
   what an extent spans when symmetric with an even count (the features a pattern selects are read as a circular
   one's, "CircularPattern": `Lego.f3d` and the `Side` and `Front` of `Storage Bin.f3d` rebuild
   exactly so); 55 records whose first references a first survey misread.
+
+#### PathPattern
+
+`B0B3D9E5`, class version 0 (`pathpattern.f3d` of `tests/fixtures/fusion/features/`; what each number
+means was told by samples that differ in it alone). The feature's record is a RectangularPattern's:
+the definition `BE1FB171`, the objects `8DB90DAE`, the list of body records it made (of bodies), the
+GUID, the parts, the name. The definition, after the header:
+
+    u8 1; u32 2; ref the item of the count (countU); u32 0; ref that of the distance
+      (PathPatternDelta); u8 0; u32 0
+    3 f64 the middle of what it repeats (cm)
+    u8 1; u8 0; u8 1 when the copies turn along the path, 0 when they stay parallel; u8 0
+    ref the holder of the path (2CA5A1CD); f64 the step (cm); ref the item of the distance
+    ref the start point (69EE2FA7); f64 the start as a share of the path
+    u32 n; n refs the bodies it acts on (1 of a feature, 0 of a body)
+    8 bytes 0; u32 2; u32 kind (1 features, 2 bodies); i32 -1
+    u8 1: the distance is the whole way (extent), 0: the step
+    u32 n; n times (u64 number, u64 operation) of each copy
+    u32 n; n refs AD719C1A, the instances
+    ref the item of the count; ref the feature; ref the holder of the objects; u32 0
+
+- With a start within the path the extent counts from the path's start: the step is
+  (distance − start · length) / (count − 1).
+- **Confirmed** on a line and on a line with an arc behind it: SolidCraft's path pattern gives
+  Fusion's solids over an extent, by a step, turned along the path, parallel, and of a body.
+- Symmetric, against the path and with instances left out: no sample.
 
 #### CircularPattern
 

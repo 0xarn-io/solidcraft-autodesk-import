@@ -926,7 +926,8 @@ component stays its solids):
     `00 01 01`, `sweep-flags` with the bytes for another) and a = `01 00 00`
     (`sweep-orientation` for `00 00 00`, which the bytes do not explain; `sweep-flags`
     else). K is not asked.
-  - No taper: its item null or 0 (`sweep-taper`). A twist is SolidCraft's `twist`, the parameter
+  - A taper, which SolidCraft's sweep has not: along one line square to the profile the sweep is
+    an extrude of the line's length with that taper, a parameter; else `sweep-taper`. A twist is SolidCraft's `twist`, the parameter
     (`sweep-twist` with `not read` when the item is none).
   - The profile, as an extrude's regions, of one sketch that is written
     (`profile-sketch` with `sketch not named`, `single sketch curves`, `no profile`, `of
@@ -1043,7 +1044,7 @@ component stays its solids):
   of the volume, `tolerance_mm` 0.01935). No file reaches the check with a join yet.
 
   Every other surface but those of the next item is refused by the feature that made it
-  (`thicken-surface` with `body made by KIND`: SurfaceOffset 11, Extrude 2, Revolve and
+  (`thicken-surface` with `body made by KIND`: Extrude 2, Revolve and
   SurfaceStitch 1 each), so
   that the list of blockers counts it as following where that feature is not read. In front
   of it, each by its own name: a record that is not read (`thicken-header` with its class
@@ -1125,6 +1126,9 @@ component stays its solids):
     of each, `profiles` `all`; on sketch curves: `sketch` and `profiles` `{type: curves, loops}`.
     Refused (`patch`): any record but the ones seen, one edge that is not a whole circle. A Split by it is a Split by a flat sheet ("Split"): at its plane, so a
     body the plane meets elsewhere too comes out in more pieces and fails the check.
+  - **SurfaceOffset** → `surface_offset`: a point on each face, the distance with its sign, a
+    parameter, `corners` `extended`. Of a solid's faces only (`surface-offset` with `of a surface`):
+    of a surface body its outward side is not told, and nothing would show the wrong one.
   - Confirmed by SolidCraft on designs of our own: the chain of a revolve, two ReverseNormals,
     an Unstitch, a Stitch and a Thicken (within the tolerance, 0.0097 mm), and a tube split by a
     Patch with one piece removed (exactly, 71779.11 mm³).
@@ -2010,6 +2014,13 @@ component stays its solids):
   more, and where the file has no such cavity the volumes differ. The features are named (losses `joined-later`,
   `closed-cavities`; `selfcheck::pieces_apart`, `hollows`). Confirmed: `case bottom v6`
   (Extrude36, 38 and 39).
+- **PathPattern** (FORMAT.md) of features or bodies → `pattern` of the type `path`: `path_sketch`, `path`,
+  `count` and `spacing` as parameters, `extent`, `orient` when the copies turn, `follow_frame` and
+  `from_seed`. It follows its path's sketch. Refused (`path-pattern`): `start within the path`,
+  `against the path`, `of faces`, a path that is no sketch's (as a sweep's), `record not read` (also
+  with instances left out).
+- **ReplaceFace** → `replace_face`: a point on each face and the target as a `custom` plane, as the
+  file has it. Refused (`replace-face`) onto anything but a plane, which SolidCraft does not take.
 - **CircularPattern** of whole bodies or of features over any angle → `pattern` (FORMAT.md
   "CircularPattern"), in its place, as SolidCraft saves `solid.pattern.circular`: `bodies` the
   names of the bodies its selections name (as for a rectangular pattern) and `body_names`, body
@@ -2286,8 +2297,10 @@ component stays its solids):
     `face not stored`, `moved on its face` (a distance or an angle that is not 0: no sample),
     `of several bodies`, `record not read`.
 - **Rib** (FORMAT.md "Rib") → `rib`: the sketch, its `curves` in the file's order, the thickness
-  as a parameter, `whole_curves`. SolidCraft too puts half to each side of the sketch and fills
-  to the next face on the body's side; `flip` is not written.
+  as a parameter, `whole_curves`, `depth` when it has one. SolidCraft too puts half to each side of
+  the sketch and fills to the next face on the body's side; `flip` is not written. A **Web** is the
+  same with `web` and `normal`. One turned away from the body, and a Web whose curves run on to a
+  wall, are built otherwise: `history-differs`.
   - Refused (`rib`): `drafted or rounded` (an angle or a radius that is not 0), `sketch curve
     not read`, `record not read`; a sketch that is not read is `profile-sketch`.
   - SolidCraft 0.68.0 ends a rib at the faces of other components' bodies too, each taken in its

@@ -51,4 +51,9 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/features/sweeptwist.f3d` | a square swept along a line with a twist |
 | `fusion/features/combine.f3d` | two boxes combined to what they have in common |
 | `fusion/features/patch.f3d`, `stitch.f3d` | a circle's patch thickened; a circle extruded as a surface, two patches on its ends, sewn to a solid |
+| `fusion/features/pathpattern.f3d` | a peg repeated along a line and an arc, turned along them |
+| `fusion/features/offsetsurface.f3d` | the top of a box offset as a surface, then thickened |
+| `fusion/features/replaceface.f3d` | the top of a box replaced by a construction plane above it |
+| `fusion/features/web.f3d` | a web of 5 mm depth across an open box |
+| `fusion/features/sweeptaper.f3d` | a rectangle swept along a line with a taper |
 | `fusion/Plant Platform.f3d` | an extrude of two bodies, a join that makes them one, a cut, a chamfer, a circular pattern and a Combine of its copies |
