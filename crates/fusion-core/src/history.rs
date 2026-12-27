@@ -456,6 +456,16 @@ pub struct Sides {
     pub thin: Option<Thin>,
 }
 
+/// The part of its face a thread covers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThreadPart {
+    /// A point of the face at the end the thread is measured from, mm.
+    pub from: [f64; 3],
+    /// Its length and how far in from that end it starts, as expressions.
+    pub length: String,
+    pub offset: Option<String>,
+}
+
 /// The wall of a thin extrude (docs/fusion/MAPPING.md "History", "A thin extrude"): it stands
 /// along curves of the sketch instead of filling the regions they bound.
 #[derive(Clone, Debug, PartialEq)]
@@ -850,8 +860,8 @@ pub enum Feature {
         /// A unit vector along every face.
         pull: [f64; 3],
     },
-    /// A cosmetic thread on one cylindrical face, over the face's whole length: a thread
-    /// of the file on several faces is one of these for each.
+    /// A cosmetic thread on one cylindrical face: a thread of the file on several faces is one
+    /// of these for each.
     Thread {
         name: String,
         /// As an offset's.
@@ -864,9 +874,11 @@ pub enum Feature {
         class: String,
         /// SolidCraft's key of the designation's series (`iso_metric_coarse`, `unc`).
         series: &'static str,
+        left: bool,
+        /// What it covers of the face; none: all of it.
+        part: Option<ThreadPart>,
     },
-    /// The groove of a modelled thread: the profile of a sketch cut along a right-handed
-    /// helix.
+    /// The groove of a modelled thread: the profile of a sketch along a helix.
     Coil {
         name: String,
         /// The body it makes.
@@ -880,6 +892,7 @@ pub enum Feature {
         /// mm.
         pitch: f64,
         turns: f64,
+        left: bool,
     },
     /// One body of a base feature or of a Form, as the feature made it: an import feature
     /// of exactly that solid (docs/fusion/FORMAT.md "Base features", "Form").
@@ -2179,6 +2192,10 @@ impl History {
                     round.sizes().into_iter().for_each(|size| *size = swapped(size));
                 }
                 Feature::Sweep { twist: Some(twist), .. } => *twist = swapped(twist),
+                Feature::Thread { part: Some(part), .. } => {
+                    part.length = swapped(&part.length);
+                    part.offset = part.offset.as_deref().map(&swapped);
+                }
                 Feature::Chamfer { distance, second, .. } => {
                     *distance = swapped(distance);
                     if let Some((_, size)) = second {
@@ -2888,7 +2905,7 @@ impl History {
                 }
                 // as SolidCraft saves a cosmetic thread: without an extent it runs over the
                 // whole face
-                Feature::Thread { name, body, face, designation, class, series } => {
+                Feature::Thread { name, body, face, designation, class, series, left, part } => {
                     let mut feature = json!({
                         "type": "thread", "id": id, "name": name, "face": face, "designation": designation, "series": series, "class": class,
                         "continuous_flanks": true, "cone_tip": true, "component": component,
@@ -2896,12 +2913,28 @@ impl History {
                     if let Some(body) = body {
                         feature["target_bodies"] = json!([body]);
                     }
+                    if *left {
+                        feature["hand"] = json!("left");
+                    }
+                    if let Some(ThreadPart { from, length, offset }) = part {
+                        feature["from"] = json!(from);
+                        feature["length"] = json!(length);
+                        if let Some(offset) = offset {
+                            feature["offset"] = json!(offset);
+                        }
+                    }
                     feature
                 }
-                Feature::Coil { name, body, sketch, base, axis, pitch, turns } => json!({
-                    "type": "coil", "id": id, "name": name, "sketch": first + *sketch as u64, "base": base, "axis": axis,
-                    "pitch": pitch.to_string(), "turns": turns.to_string(), "section": "circular", "operation": "new_body", "body_names": [body], "component": component,
-                }),
+                Feature::Coil { name, body, sketch, base, axis, pitch, turns, left } => {
+                    let mut feature = json!({
+                        "type": "coil", "id": id, "name": name, "sketch": first + *sketch as u64, "base": base, "axis": axis,
+                        "pitch": pitch.to_string(), "turns": turns.to_string(), "section": "circular", "operation": "new_body", "body_names": [body], "component": component,
+                    });
+                    if *left {
+                        feature["clockwise"] = json!(true);
+                    }
+                    feature
+                }
             });
         }
         dimensions::write_profiles(&mut out, first);
@@ -11769,11 +11802,15 @@ struct ThreadRecord {
     hole: Option<u64>,
     /// A part of the length is at the end its face's axis points to, not at the start.
     far: bool,
+    left: bool,
     /// The items of its length and its offset.
     items: [Option<u64>; 2],
     /// The holders of its faces: each lists one selection of a face.
     faces: Vec<u64>,
 }
+
+/// The roles of a thread's length, the second in a tapped hole.
+const THREAD_LENGTH: &[&str] = &["ThreadLength", "ThreadDepth"];
 
 /// The fields of the thread `id`, of class version 2 to 5.
 fn thread_record(design: &Design, id: u64) -> Option<ThreadRecord> {
@@ -11814,7 +11851,8 @@ fn thread_record(design: &Design, id: u64) -> Option<ThreadRecord> {
     let (major, minor, modelled, pitch, middle) = (c.f64()?, c.f64()?, c.u8()?, c.f64()?, c.f64()?);
     let next = |c: &mut Cursor| -> Option<Option<u64>> { Some(design.reference(c)?.id()) };
     let (hole, items) = (next(&mut c)?, [next(&mut c)?, next(&mut c)?]);
-    if c.u8()? != 1 || c.take(40)?.iter().any(|b| *b != 0) {
+    let right_handed = c.u8()?;
+    if right_handed > 1 || c.take(40)?.iter().any(|b| *b != 0) {
         return None;
     }
     let n = c.count(11)?;
@@ -11831,7 +11869,7 @@ fn thread_record(design: &Design, id: u64) -> Option<ThreadRecord> {
         && items.iter().all(|i| is(*i, ITEM))
         && !faces.is_empty()
         && faces.iter().all(|f| design.group(*f) == PROFILE);
-    right.then_some(ThreadRecord { external: external == 1, entries, class, designation, full: full == 1, major, minor, modelled: modelled == 1, pitch, middle, hole, far: number == 1, items, faces })
+    right.then_some(ThreadRecord { external: external == 1, entries, class, designation, full: full == 1, major, minor, modelled: modelled == 1, pitch, middle, hole, far: number == 1, left: right_handed == 0, items, faces })
 }
 
 /// The pitches of the ISO metric coarse series (ISO 261), by diameter, mm: every other
@@ -12154,7 +12192,8 @@ fn thread_groove(t: &ThreadRecord, turn: &ThreadTurn, length: f64) -> ([[f64; 3]
 /// Where the groove of the modelled thread `t` is at the start of its face, away from the
 /// axis.
 fn thread_out(t: &ThreadRecord, turn: &ThreadTurn) -> [f64; 3] {
-    if t.external { turn.ahead.map(|c| -c) } else { turn.ahead }
+    // a left-handed one starts on the other side
+    if t.external != t.left { turn.ahead.map(|c| -c) } else { turn.ahead }
 }
 
 /// The ring around the modelled thread `t`, between whose ends its groove lies: the plane
@@ -12171,9 +12210,6 @@ fn thread_ring(t: &ThreadRecord, turn: &ThreadTurn, from: f64) -> ([[f64; 3]; 3]
 /// The designation and series SolidCraft has for the cosmetic thread `t`, when it can be
 /// written as SolidCraft's thread over whole faces. Else what stands in the way.
 fn thread_of(t: &ThreadRecord) -> Result<(String, &'static str), &'static str> {
-    if !t.full {
-        return Err("not over the whole length");
-    }
     if t.entries != 0 {
         return Err("a list that is not understood");
     }
@@ -14217,6 +14253,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     let mut sized: Vec<(u64, usize)> = Vec::new();
     // (the revolve, its angle, its angle to the other side)
     let mut angles: Vec<(usize, &Parameter, Option<&Parameter>)> = Vec::new();
+    let mut thread_parts: Vec<(usize, &Parameter, &Parameter)> = Vec::new();
     // the boxes and cylinders, and the offsets of boxes that are a plain zero
     let mut primitives: Vec<Standing> = Vec::new();
     let mut zero_offsets = 0;
@@ -16446,11 +16483,10 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 // the face is set to the thread's size and the groove cut along it
                 // (docs/fusion/MAPPING.md "Thread")
                 let no = |what: &str| refusal("thread-modelled", what, me(&format!("is modelled, and its groove is not carried over ({what})")));
-                let size = |k: usize, role: &str| t.items[k].and_then(|i| by_item.get(&i)).filter(|p| p.role == role && p.value.is_finite()).map(|p| p.value * MM);
-                let covered = match (t.full, size(0, "ThreadLength"), size(1, "ThreadOffset")) {
+                let size = |k: usize, roles: &[&str]| t.items[k].and_then(|i| by_item.get(&i)).filter(|p| roles.contains(&p.role.as_str()) && p.value.is_finite()).map(|p| p.value * MM);
+                let covered = match (t.full, size(0, THREAD_LENGTH), size(1, &["ThreadOffset"])) {
                     (true, ..) => None,
-                    (false, Some(length), Some(offset)) if length > 1e-6 && offset.abs() < 1e-9 => Some(length),
-                    (false, Some(_), Some(_)) => return Err(no("not from the end of its face")),
+                    (false, Some(length), Some(offset)) if length > 1e-6 && offset > -1e-9 => Some((length, offset.max(0.0))),
                     _ => return Err(no("length not read")),
                 };
                 let name = named(d, "Thread", place);
@@ -16465,13 +16501,17 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                         resized.extend(was.map(|w| (out.features.len(), w)));
                         out.features.push(Feature::Offset { name: unique(format!("{name} (size)")), body: Some(body.clone()), faces: vec![face], distance: format!("{} mm", num(distance)) });
                     }
-                    let length = covered.map_or(turn.length, |l| l.min(turn.length));
-                    let from = if t.far { turn.length - length } else { 0.0 };
+                    // the offset is from the end the length is measured from
+                    let (length, inset) = covered.map_or((turn.length, 0.0), |(l, o)| (l.min(turn.length - o), o));
+                    if length <= 1e-6 {
+                        return Err(no("beyond the end of its face"));
+                    }
+                    let from = if t.far { turn.length - inset - length } else { inset };
                     let (plane, sketch, turns) = thread_groove(&t, &turn, from + length);
                     let groove = unique(format!("{name} groove"));
                     out.features.push(Feature::Sketch { name: unique(format!("{name} (section)")), plane: Some(plane), sketch });
                     let sketch = out.features.len() - 1;
-                    out.features.push(Feature::Coil { name: groove.clone(), body: groove.clone(), sketch, base: turn.start.map(num), axis: turn.axis.map(num), pitch: num(t.pitch * MM), turns });
+                    out.features.push(Feature::Coil { name: groove.clone(), body: groove.clone(), sketch, base: turn.start.map(num), axis: turn.axis.map(num), pitch: num(t.pitch * MM), turns, left: t.left });
                     let (plane, sketch, point) = thread_ring(&t, &turn, from);
                     let ring = unique(format!("{name} length"));
                     out.features.push(Feature::Sketch { name: unique(format!("{name} (ring)")), plane: Some(plane), sketch });
@@ -16502,12 +16542,20 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             let name = named(d, "Thread", place);
             // a tapped hole is drilled to that size already
             let sizes = sets_the_size(t.hole, &bored);
+            // the length and the offset of one over a part of its faces
+            let item = |k: usize, roles: &[&str]| t.items[k].and_then(|i| by_item.get(&i).copied()).filter(|p| roles.contains(&p.role.as_str()) && p.value.is_finite());
+            let covers = match (t.full, item(0, THREAD_LENGTH), item(1, &["ThreadOffset"])) {
+                (true, ..) => Ok(None),
+                (false, Some(length), Some(offset)) if length.value * MM > 1e-6 && offset.value * MM > -1e-9 => Ok(Some((length, offset))),
+                _ => Err("over a part whose length is not read"),
+            };
             let (faces, own) = match thread_faces(&design, shared, component, only, &list[..place], &t) {
-                Ok(faces) => (faces, thread_of(&t)),
+                Ok(faces) if covers.is_ok_and(|c| c.is_some()) && faces.iter().any(|f| f.turn.is_none()) => (faces, Err("over a part of a face stored in several ways")),
+                Ok(faces) => (faces, thread_of(&t).and_then(|own| Ok((own, covers?)))),
                 Err(why) => (Vec::new(), Err(why)),
             };
             let known = Known { before: &list[..place], gone: &gone, makers: &makers, records: &records, mirrored: &mirrored, patterned: &patterned, taken: &taken, told: &told };
-            for ThreadFace { before, at, bodies, was, maker, .. } in faces {
+            for ThreadFace { before, at, bodies, was, maker, turn } in faces {
                 // SolidCraft looks for a point among the bodies of every component
                 let body = known.named(&design, &bodies, &mut out.features).ok().filter(|names| names.len() == 1).and_then(|mut names| names.pop());
                 if let Some((face, distance)) = before.filter(|_| sizes) {
@@ -16515,9 +16563,20 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     sized.extend(maker.map(|m| (m, out.features.len())));
                     out.features.push(Feature::Offset { name: unique(format!("{name} (size)")), body: body.clone(), faces: vec![face], distance: format!("{} mm", num(distance)) });
                 }
-                if let Ok((designation, series)) = &own {
+                if let Ok(((designation, series), covers)) = &own {
                     sized.extend(maker.map(|m| (m, out.features.len())));
-                    out.features.push(Feature::Thread { name: unique(name.clone()), body, face: at, designation: designation.clone(), class: t.class.clone(), series });
+                    // one that reaches the other end covers the face
+                    let part = covers.zip(turn).filter(|((length, offset), turn)| (length.value + offset.value) * MM < turn.length - 1e-6).map(|((length, offset), turn)| {
+                        for p in [length, offset] {
+                            if !wanted.iter().any(|w| std::ptr::eq(*w, p)) {
+                                wanted.push(p);
+                            }
+                        }
+                        thread_parts.push((out.features.len(), length, offset));
+                        let up = if t.far { turn.length } else { 0.0 } - dot([0, 1, 2].map(|k| at[k] - turn.start[k]), turn.axis);
+                        ThreadPart { from: [0, 1, 2].map(|k| num(at[k] + up * turn.axis[k])), length: String::new(), offset: None }
+                    });
+                    out.features.push(Feature::Thread { name: unique(name.clone()), body, face: at, designation: designation.clone(), class: t.class.clone(), series, left: t.left, part });
                 }
             }
             match own {
@@ -18790,6 +18849,12 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             _ => more.second_taper = Some(value),
         }
     }
+    for (k, long, inset) in thread_parts {
+        let value = |p: &Parameter| if written.contains(p.name.as_str()) { p.name.clone() } else { value_of(p).0 };
+        if let Feature::Thread { part: Some(part), .. } = &mut out.features[k] {
+            (part.length, part.offset) = (value(long), Some(value(inset)));
+        }
+    }
     for (k, along, against) in angles {
         // the file's angle is positive to the side the sketch's normal points to, as SolidCraft's
         let value = |p: &Parameter| if written.contains(p.name.as_str()) { p.name.clone() } else { value_of(p).0 };
@@ -19029,8 +19094,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     lose("faces-cut-again", holes_cut, "a pattern or a Mirror repeats the faces of a hole that no feature made, as in an imported body: a cut of the hole's shape is added at it, which removes nothing there, and that cut is repeated");
     lose("pattern-of-one", of_one.len(), &format!("a pattern of one instance makes no copy and is left out ({})", of_one.join(", ")));
     lose("mirror-fixed", mirrors_fixed, "a Mirror about a construction plane or a face mirrors about that plane as the file has it: it no longer follows the plane or the face");
-    lose("thread-fixed", threads, "a cosmetic thread is right-handed (where the file keeps a thread's hand is not known), and a face it set to its size is moved as far as the file has it: it no longer follows the thread's size");
-    lose("threads-left-out", threads_left, &format!("cosmetic threads that are not over the whole length of whole cylinders, or of a size SolidCraft does not read, are left out, the size they give their faces kept where it is read (the first: {})", thread_left.unwrap_or_default()));
+    lose("thread-fixed", threads, "a face a cosmetic thread set to its size is moved as far as the file has it: it no longer follows the thread's size");
+    lose("threads-left-out", threads_left, &format!("cosmetic threads that are not on whole cylinders, or of a size SolidCraft does not read, are left out, the size they give their faces kept where it is read (the first: {})", thread_left.unwrap_or_default()));
     lose("thread-groove", grooves, "a modelled thread is its groove cut out along its axis, right-handed and with the sizes the file has: it carries no designation and no longer follows the thread's size or length");
     lose("hole-tapped-fixed", tapped_holes, "a tapped hole is drilled to its thread's minor diameter as the file has it: it no longer follows the hole's own diameter or the thread's size");
     lose("hole-through", holes_past, "a hole whose wall the file has longer than the hole's depth goes through all: it no longer follows its depth");
@@ -20242,7 +20307,7 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_of_a_part_of_its_length_is_left_out_and_keeps_its_faces() {
+    fn a_thread_solidcraft_does_not_read_is_left_out_and_keeps_its_faces() {
         let read = |full: bool, designation: &str| {
             let (meta, bulk) = thread_streams(false, false, full, designation);
             let meta = structure::meta(&meta).unwrap();
@@ -20250,9 +20315,8 @@ mod tests {
         };
         assert_eq!(thread_of(&read(true, "M6x1")), Ok(("M6x1".to_string(), "iso_metric_coarse")));
         // the faces are named all the same: they are set to the size over their whole length
-        let part = read(false, "M6x1");
-        assert_eq!((thread_of(&part), &part.faces), (Err("not over the whole length"), &vec![12, 13]));
-        assert_eq!(thread_of(&read(true, "1/2-14 NPT")), Err("a designation SolidCraft does not take"));
+        let pipe = read(false, "1/2-14 NPT");
+        assert_eq!((thread_of(&pipe), &pipe.faces), (Err("a designation SolidCraft does not take"), &vec![12, 13]));
         assert_eq!(thread_of(&ThreadRecord { entries: 1, ..read(true, "M6x1") }), Err("a list that is not understood"));
     }
 
@@ -20418,7 +20482,7 @@ mod tests {
         };
         assert_eq!(h.written(7, 2)[0], json!({ "type": "offset_face", "id": 7, "name": "Thread1 (size)", "faces": [[10.0, 22.5, 5.0]], "distance": "0.5 mm", "component": 2 }));
         let h = History {
-            features: vec![Feature::Thread { name: "Thread1".into(), body: None, face: [10.0, 22.5, 5.0], designation: "M6x1".into(), class: "6H".into(), series: "iso_metric_coarse" }],
+            features: vec![Feature::Thread { name: "Thread1".into(), body: None, face: [10.0, 22.5, 5.0], designation: "M6x1".into(), class: "6H".into(), series: "iso_metric_coarse", left: false, part: None }],
             ..History::default()
         };
         assert_eq!(h.written(7, 2)[0], json!({
@@ -20430,7 +20494,7 @@ mod tests {
         let h = History {
             features: vec![
                 Feature::Offset { name: "Thread1 (size)".into(), body: body.clone(), faces: vec![[10.0, 22.5, 5.0]], distance: "0.5 mm".into() },
-                Feature::Thread { name: "Thread1".into(), body, face: [10.0, 22.0, 5.0], designation: "M5x0.8".into(), class: "6H".into(), series: "iso_metric_coarse" },
+                Feature::Thread { name: "Thread1".into(), body, face: [10.0, 22.0, 5.0], designation: "M5x0.8".into(), class: "6H".into(), series: "iso_metric_coarse", left: false, part: None },
             ],
             ..History::default()
         };
@@ -20459,7 +20523,7 @@ mod tests {
         let kept = [stored(20.0), stored(40.0), band("a", 30.0, 2.5, Some(vec![circle(2.0, 2.5), circle(8.0, 2.5)]))];
         let kept: Vec<&StoredFace> = kept.iter().collect();
         let size = || Feature::Offset { name: String::new(), body: None, faces: Vec::new(), distance: String::new() };
-        let thread = Feature::Thread { name: String::new(), body: None, face: [0.0; 3], designation: String::new(), class: String::new(), series: "unc" };
+        let thread = Feature::Thread { name: String::new(), body: None, face: [0.0; 3], designation: String::new(), class: String::new(), series: "unc", left: false, part: None };
         let written = [size(), thread, size(), size()];
         let far = Resized { base: [100.0, 20.0, 0.0], ..was.clone() };
         let steps = [([1, 0], [10.0, 0.0, 0.0]), ([2, 0], [20.0, 0.0, 0.0]), ([3, 0], [30.0, 0.0, 0.0])];
@@ -20615,6 +20679,7 @@ mod tests {
             modelled: false,
             pitch: 0.127,
             middle: 0.55245,
+            left: false,
             far: false, hole: Some(616),
             items: [None, None],
             faces: vec![1],
@@ -21091,6 +21156,25 @@ mod tests {
         assert_eq!(part_of_path(&path, [5.0, 5.0], 0.5), None);
         assert_eq!((one_share(0.0, 0.5), one_share(0.5, 0.5), one_share(0.5, 0.0)), (Some(0.5), Some(0.5), Some(0.5)));
         assert_eq!((one_share(0.0, 1.0), one_share(0.25, 0.5), one_share(0.0, 0.0)), (None, None, None));
+    }
+
+    #[test]
+    fn a_thread_over_a_part_of_its_face_keeps_its_length_and_offset() {
+        let thread = features_of("threadpart").pop().unwrap();
+        assert_eq!((&thread["from"], thread.get("hand")), (&json!([4.925, 0.0, 30.0]), None));
+        assert_eq!((&thread["length"], &thread["offset"]), (&json!("d4"), &json!("d3")));
+    }
+
+    #[test]
+    fn a_left_handed_groove_turns_the_other_way_and_starts_on_the_other_side() {
+        let groove = features_of("threadleft").into_iter().find(|f| f["type"] == "coil").unwrap();
+        assert_eq!(groove["clockwise"], json!(true));
+        let (meta, bulk) = thread_streams(true, true, false, "M10x1.5");
+        let meta = structure::meta(&meta).unwrap();
+        let right = thread_record(&Design::new(&meta, &bulk).unwrap(), 10).unwrap();
+        let turn = ThreadTurn { start: [0.0; 3], axis: [0.0, 0.0, 1.0], ahead: [0.0, 1.0, 0.0], length: 8.0 };
+        assert_eq!((right.left, thread_out(&right, &turn)[1]), (false, -1.0));
+        assert_eq!(thread_out(&ThreadRecord { left: true, ..right }, &turn)[1], 1.0);
     }
 
     #[test]

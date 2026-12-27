@@ -66,5 +66,7 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/features/pipepart.f3d`, `pipesquare.f3d`, `pipetriangle.f3d` | a pipe over 0.8 of its path; a square tube round a corner; a triangular bar |
 | `fusion/features/boundaryfill.f3d`, `boundaryfillremoved.f3d` | two cells of a block and a cylinder parted by a plane, filled; one cell of two blocks that go with it |
 | `fusion/features/chamfercorner.f3d`, `chamfermitre.f3d` | a box, the three edges of one corner chamfered by 3 mm: a flat face across the corner; the planes meet in a point |
+| `fusion/features/threadpart.f3d` | a cosmetic thread of 12 mm, 2 mm in from the top of a shaft of 10 × 30 mm |
+| `fusion/features/threadleft.f3d` | a left-handed modelled thread of 5 mm at the top of a shaft of 10 × 8 mm |
 | `fusion/features/drafttwo.f3d` | two faces drafted by 5° and 8° on the two sides of a plane |
 | `fusion/Plant Platform.f3d` | an extrude of two bodies, a join that makes them one, a cut, a chamfer, a circular pattern and a Combine of its copies |

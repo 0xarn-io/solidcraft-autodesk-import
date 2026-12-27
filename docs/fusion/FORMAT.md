@@ -5347,9 +5347,10 @@ byte 19:
   0.15875 (1/16 in), 0.854964. The diameters are the class's limits, not the nominal size:
   `M6x1` `6H` has 0.6147 and 0.5035, `M6x1` `6g` 0.5884 and 0.47435.
 - a reference to the tapped hole `1C037A07` (68; null in the others), two references to
-  items `D91D429C`: the parameters with the roles `ThreadLength` and `ThreadOffset` (cm; the
-  offset is 0 in every modelled thread looked at).
-- u8 1 and 40 zero bytes (all 401).
+  items `D91D429C`: the parameters with the roles `ThreadLength` (a tapped hole's: `ThreadDepth`) and
+  `ThreadOffset` (cm; how far in from the end the length is measured from the thread starts).
+- u8 the **hand**, 1 right (all 401), 0 left (our own samples, the same shaft with either:
+  nothing else differs), and 40 zero bytes.
 - u32 count and that many references to holders `2CA5A1CD`, one for each **face**: 1 in
   158, 2 in 73, 4 in 65, 6 in 44, 5 in 30, 7 in 12, 9 in 12, 14 in 6, 3 in 1. A holder
   lists one selection `5662F619`, which names a recipe `7ACC2A03` ("The face a selection
@@ -5413,15 +5414,19 @@ Most files keep no copy of the face at that size, only the one before the thread
 A thread over a part of the face covers `ThreadLength` at the end the u32 names: with 2
 `bolt` of `nut+bolt v1.f3d`, 0 to 30 of 70 mm; with 1 `Thread2` of `butane torch v2.f3z`
 (object 1955), 36 to 40 of 40 mm, and `M3x40 SHCS`. The groove's angle follows from the
-face's start in both cases, not from the end the thread is at.
+face's start in both cases, not from the end the thread is at. With an offset of 2 mm and a length
+of 12 mm on a shaft from 0 to 30 mm (our own samples) the groove runs from 16 to 28 mm with 1, from 2
+to 14 mm with 2, and from -28 to -16 mm with 1 on a shaft drawn down to -30 mm.
+**A left-handed groove** starts on the other side of the axis: +(axis × major) on a shaft. Told by the
+centre of mass of a thread of 5 mm with a pitch of 1.5 mm (whole turns do not tell): (-0.0192, -0.0111)
+mm off the axis, right-handed (-0.0186, 0.0106).
 **The groove ends flat**, on a plane across the axis, at both ends of what the thread covers,
 also where the solid goes on: the screw `M3x8 SHCS` of `Prusawire.2026.R1_Modeled_Belts.f3z`
 has helix ends on z 0 (under the head) and z 7.7365, where its tip's chamfer begins, and the
 chamfer's cone is whole; `M3x40 SHCS` there has them at 21.7365 and 39.7365 for a length of
 18 mm.
 
-**Not found**: the hand (no field that differs was seen: the corpus may hold no
-left-handed thread), the u32 1 / 2, the 16-byte entries, the roles of the two items.
+**Not found**: the 16-byte entries.
 
 #### Combine
 

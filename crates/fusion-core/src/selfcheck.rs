@@ -2168,7 +2168,7 @@ fn history_title(code: &str) -> (&'static str, &'static str, &'static str) {
         "chamfers-made-again" => ("MoveFace with its chamfer made again", "move_face", "degraded"),
         "mirror-fixed" => ("Mirror about a fixed plane", "mirror", "degraded"),
         "pattern-fixed" => ("Pattern along fixed directions", "pattern", "degraded"),
-        "thread-fixed" => ("Cosmetic thread without its hand and link", "thread", "degraded"),
+        "thread-fixed" => ("Cosmetic thread whose face does not follow its size", "thread", "degraded"),
         "threads-left-out" => ("Cosmetic thread left out", "thread", "dropped"),
         "derived-base-features" => ("Derived base feature as its stored body", "feature", "degraded"),
         "base-feature-empty" => ("Base feature without a body left out", "feature", "dropped"),

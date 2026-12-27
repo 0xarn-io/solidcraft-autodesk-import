@@ -2410,14 +2410,16 @@ component stays its solids):
   under the thread's name.
   The face's ends are those of a stored copy of the thread's size, else those before the
   thread, each moved along a stored cone it borders on (a chamfer) to the new radius.
+  A left-handed groove is a `coil` with `clockwise`, its section on the other side of the axis.
   The section reaches a twentieth of the pitch out of the material. Numbers, no designation
   (loss `thread-groove`). The screws of `Prusawire.2026.R1_Modeled_Belts.f3z` hold alone, but
   the file's design is over SolidCraft's 256 MB limit and stays its solids. Not SolidCraft's
   own modelled thread (`thread` with `modeled`): its groove is 0.7 to 1.6 % of the pitch
   narrower at the pitch diameter than the file's.
 - **Thread**, cosmetic (FORMAT.md "Thread") → for each of its faces SolidCraft's cosmetic
-  thread (`thread`: `face` a point on the cylinder, `designation`, `series`, `class`; no
-  extent: the whole face), under the thread's name (made unique). Fusion sets the face to
+  thread (`thread`: `face` a point on the cylinder, `designation`, `series`, `class`; `hand`
+  `left` for a left-handed one; over a part of the face `from`, a point of the face at the end it is
+  measured from, `length` and `offset`, the parameters' names, else the whole face), under the thread's name (made unique). Fusion sets the face to
   the thread's size and SolidCraft's cosmetic thread leaves it: where the file keeps the
   face with another radius too, an `offset_face` named `NAME (size)` stands in front of the
   thread, on the face as it was, by the difference of the radii (a bore's outward normal
@@ -2436,7 +2438,7 @@ component stays its solids):
   point may lie: `XRoller Bottom` of the same file, a hole through a hollow profile) are whole bands on one axis,
   circles at both ends and at most a seam, of the thread's radius (half the minor diameter
   in a bore, half the major on a shaft, within 0.001 mm) or of one other radius. The thread
-  itself is written only when it also runs over the whole length, its list of 16-byte
+  itself is written only when its list of 16-byte
   entries is empty and its designation is `M<d>x<p>` or `<size>-<turns> UNC|UNF|UNEF`;
   otherwise it is left out (loss `threads-left-out`, with the first and why) and refuses
   nothing, but the size of its faces is written: Fusion sets the whole face also for a
