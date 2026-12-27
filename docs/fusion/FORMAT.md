@@ -229,6 +229,24 @@ not closed (faces without a partner edge: sketch profiles or surfaces, most of o
 4 blobs hold only such bodies. No record was refused as malformed; the one kind not carried
 over is `spline-surface (VBL_SURF)`, as in Inventor.
 
+**`VBL_SURF`**, the patch across a corner of rounds (a fillet whose corner is no rolling ball, a
+chamfer's blend); three designs of our own, a box corner with rounds of 5 mm, of 3, 5 and 7 mm, and
+with tapered sides. The record: the kind, 23100, u32 n (6) and n sides; then u32 9 and a length
+(0.0025 cm), by the look the grid and the fit of the net Fusion makes of it, which is not stored.
+A side: the kind of the surface it runs into (`plane`, `circle` for a round cylinder, `pcurve`), a
+flag, three zeros, two flags, 1 (the fullness, by the look); for `plane` and `circle` a direction (the
+normal, the axis), for `plane` its two parameters, for `circle` the ellipse, a 0, the parameters
+and a flag; for `pcurve` the plane and a 2D B-spline of degree 5 on it. The sides are closed as the
+patch is walked round.
+What the surface is, asked of Fusion's own evaluator: its parameters are a regular hexagon of
+inradius 1 (corners at (±1, ±0.57735) and (0, ±1.1547)); on each side it follows the side's curve
+with the angle running evenly, and across it the derivative has a part along the side that falls
+linearly from corner to corner beside a round. The inside is **not found**: the patch of Charrot and
+Gregory (sums over corners or over sides; feet by the normal, by the ratio of the distances and by
+the neighbours' meeting point; weights of power 1 to 4) stays 0.5 mm off at 5 mm, with free twists at
+the corners 0.15 mm, a polynomial of least bending 0.25 mm and more. A body that holds one is left
+out by name.
+
 The tags alone: `python3 -I tools/fusion_solids.py FILE.f3d` walks every blob (both widths, the
 `.smbh` too); all 31 end exactly at their end marker with no tag outside Inventor's table.
 
@@ -4765,8 +4783,9 @@ holders `2CA5A1CD`; s16 GUID (36 characters, all zero in most); a list of parts;
 `Chamfer`, the number (the name as for an extrude), ...
 
 **Class versions 2 and 3**, from byte 19: u8 0, u8 flag, with the flag 1 a u32 0; u32
-(1; 2 in 4 and 3 in 3 chamfers; the rest is laid out as with 1; the kind of corner by the look, "A
-face at a corner" below; only 1 is read); only in version 3 one more
+the kind of corner where three picked edges meet (1 a flat face across them, Fusion's default; 2 a
+mitre: the planes meet in a point; 3 a blend; the rest is laid out alike; "A face at a corner"
+below; 2 in 4 and 3 in 3 chamfers); only in version 3 one more
 byte (0 in all 331); u8 B; u32 n and n picks of 10 bytes (u64 pick number, u16 the number
 of its set, from 1); u32 count and references to the sets `0D383DB2` (1 set in 2483
 chamfers, 2 in 78, 3 in 11, 4 in 2); u32 count and references to the holders (every
@@ -4844,11 +4863,13 @@ set version 0 and in part of version 2); two bytes (`00 00` or `01 00` up to str
   each chamfer's face is √2 · d² / 4 smaller at each such end than where the three planes meet
   in a point; `Soft Jaw.f3d` and `XRail` lack the volume of such corners, d³ / 12 each
   (REFUSALS.md "Builds, and is not the stored solid").
-  **3 is likely a blend**: 16469 of `Case` (design `3de4d23f-...` there, sets of 0.4, 0.2 and 3 mm) has it, the
+  Told by three designs of our own, the same corner of a box of 60 × 40 × 20 mm chamfered by 3 mm
+  with each kind: 1 leaves 47478.0 mm³ (d³ / 12 less than the mitre), 2 47480.25, 3 47433.012
+  (`chamfercorner.f3d` and `chamfermitre.f3d` among the fixtures).
+  **3 is a blend**: 16469 of `Case` (design `3de4d23f-...` there, sets of 0.4, 0.2 and 3 mm) has it, the
   design holds no fillet, and its stored body has a `VBL_SURF`, a surface that blends a corner,
   which the reader of stored solids does not carry over; bodies 1 and 2 of 67284's design in `Direct
-  Mount Mod v12.f3z` have it too; 19678 of `Raspberry Pi 5 Case.f3z` (1 mm) shows none. **2 is not told**
-  (a mitre, the planes meeting in a point, is the guess): 65419 and 91980 of
+  Mount Mod v12.f3z` have it too; 19678 of `Raspberry Pi 5 Case.f3z` (1 mm) shows none. **2, the mitre**: 65419 and 91980 of
   `y_motor_bracket_16T_Pulley` (designs `83e8e032-...` and `f402ba37-...` of
   `Prusawire.2026.R1_Modeled_Belts.f3z`) follow flat outlines, no corner of three edges.
 - **The second holder** names the faces picked (841 copies `C46D3EEB`; "A face picked for a

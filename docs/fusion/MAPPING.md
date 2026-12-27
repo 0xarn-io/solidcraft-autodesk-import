@@ -1748,7 +1748,9 @@ component stays its solids):
 - **Chamfer** → one chamfer for each set, seldom more (below) (FORMAT.md "Chamfer"), placed and named as a
   fillet's sets are: `edges` and `body` as for a fillet, `distance` as the parameter's name (a length
   in mm when the parameter is not written), the tangent chain SolidCraft's default. Kind 2 adds
-  `distance2`, kind 3 `angle`. No face is needed when the two distances are equal, and at 45°
+  `distance2`, kind 3 `angle`. The header's kind of corner: 1 is `corner: "chamfer"`, which SolidCraft
+  makes between chamfers of one distance only; 2 is a mitre, SolidCraft's own way, with no key. A
+  blend (3) has no counterpart: it is written as 1 and the stored solid decides. No face is needed when the two distances are equal, and at 45°
   when the two faces of every edge are at right angles: loss `chamfer-either-face` (degraded: another
   size may come out on the other face). Otherwise the first distance is on the face to the left
   of the edge, on the other one where the set's byte X is 1 (FORMAT.md "Chamfer").
@@ -2978,6 +2980,6 @@ What SolidCraft 0.68.0 can take of them (own blocks and stadiums; how each is wr
   varying edge alone. The law between two `MidParams` is not known, and the one component it alone
   holds back (`Flip Chip` of `Motorcycle Suspension Linkage.f3d`, three copies of the file) has a
   Split in front of it that SolidCraft does not make.
-- **A chamfer's header of 2 or 3:** `solid.chamfer` has no choice of corner. `Case` of
-  `EnderWire-Open-Initial.f3z` is the one component 3 alone holds back; its stored body has a
+- **A chamfer whose corner is a blend** (header 3): `solid.chamfer` has no such corner. `Case` of
+  `EnderWire-Open-Initial.f3z` is the one component it alone holds back; its stored body has a
   surface that is not carried over, so nothing would confirm its history.

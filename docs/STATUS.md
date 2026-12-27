@@ -18,10 +18,7 @@ component and pasted into another comes in at both places: 158 bodies in 28 file
 Kept current at all times: what is open to the owner, and the choices taken that the owner may
 undo. An item leaves when it is answered.
 
-- May the importer write small sketches and cuts the designer never made, where SolidCraft builds a chamfer's corner
-  otherwise than Fusion? Example: eight cuts in place of the corners of Chamfer1 would free the three `Soft Jaw.f3d`,
-  and may help `110mm_Y_alignment_spacer_x2.f3d` and the PrintNC rails. Recommendation: no, the history would no longer
-  be the designer's. Until then these files open as their exact solids.
+- Nothing at present.
 
 Taken, and can be undone:
 

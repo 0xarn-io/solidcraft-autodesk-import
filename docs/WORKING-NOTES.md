@@ -380,7 +380,8 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   histories compares such a body by `check_assembly.history_limits`, not as the stored solid.
 - **Chamfers at a corner.** Where three chamfered edges meet SolidCraft lets the three planes
   meet in a point; Inventor adds a corner face and removes d³ / 12 more at a right corner
-  (`kloc.ipt`: -40.25 against -40.333 mm³), and Fusion does the same. No option of `solid.chamfer` changes it. Repro:
+  (`kloc.ipt`: -40.25 against -40.333 mm³), and Fusion does the same. `corner: "chamfer"` (0.73.0) makes that face, between chamfers of one distance only
+  (with two distances or an angle SolidCraft refuses it); Fusion's chamfers are written with it, Inventor's not yet. Repro:
   `differs-nothing-lost/chamfer-three-edges-at-a-corner.json`.
 - **Patterns can leave copies out** since 0.62.0: `solid.pattern.circular {skip: [k]}`, k from 1,
   the original. Saved, a circular pattern holds `"skip": [[[0, k - 1, 0]], ...]` and, for

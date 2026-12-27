@@ -763,6 +763,9 @@ pub enum Feature {
         second: Option<(&'static str, String)>,
         /// The distance is on the face SolidCraft would not take by itself.
         flip: bool,
+        /// Where three of its edges meet a flat face stands across them, and not the point
+        /// its planes meet in.
+        cornered: bool,
         /// As a fillet's.
         body: Option<String>,
     },
@@ -2774,7 +2777,7 @@ impl History {
                     }
                     feature
                 }
-                Feature::Chamfer { name, edges, distance, second, flip, body } => {
+                Feature::Chamfer { name, edges, distance, second, flip, cornered, body } => {
                     let mut feature = json!({
                         "type": "chamfer", "id": id, "name": name, "edges": edges, "distance": distance, "component": component,
                     });
@@ -2783,6 +2786,9 @@ impl History {
                     }
                     if *flip {
                         feature["flip"] = json!(true);
+                    }
+                    if *cornered {
+                        feature["corner"] = json!("chamfer");
                     }
                     if let Some(body) = body {
                         feature["body"] = json!(body);
@@ -11331,7 +11337,7 @@ fn chamfer_sets(design: &Design, id: u64) -> Option<(u8, Vec<ChamferSet>)> {
             (chain, vec![ChamferSet { kind, distance, second, angle, marked: false, lead: None, edges: None, faces: None, others: false }])
         }
         2 | 3 => {
-            if c.u32()? != 1 || (version == 3 && c.u8()? != 0) {
+            if !(1..=3).contains(&c.u32()?) || (version == 3 && c.u8()? != 0) {
                 return None;
             }
             let chain = c.u8()?;
@@ -11360,6 +11366,21 @@ fn chamfer_sets(design: &Design, id: u64) -> Option<(u8, Vec<ChamferSet>)> {
         }
     }
     (!sets.is_empty()).then_some((chain, sets))
+}
+
+/// Whether the chamfer `id` ends in the point its planes meet in where three of its edges do
+/// (the 2 of its header, a mitre). A blend there (3) has no counterpart: with it, and in the
+/// layout that says nothing, the corner is the flat face Fusion makes by itself.
+fn chamfer_mitred(design: &Design, id: u64) -> bool {
+    let read = || {
+        let d = design.bytes(id);
+        let mut c = Cursor { d, p: structure::header(d, id)?.1 };
+        if c.take(2)?[1] == 1 {
+            c.u32()?;
+        }
+        c.u32()
+    };
+    design.class_version(id) >= 2 && read() == Some(2)
 }
 
 /// The set `id` of a chamfer of class version 2 or 3.
@@ -15454,6 +15475,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             let Some((chain, sets)) = chamfer_sets(&design, f) else {
                 return Err(refusal("chamfer-header", "", me("has a header or a set that is not read")));
             };
+            let mitred = chamfer_mitred(&design, f);
             for set in sets {
                 let sizes = match (set.kind, set.second, set.angle) {
                     (1, None, None) if !set.marked => None,
@@ -15495,6 +15517,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     continue;
                 }
                 by_faces += usize::from(set.faces.is_some());
+                // SolidCraft makes the flat corner between chamfers of one distance only
+                let second_key = second.map(|x| x.0);
                 // the edges by how SolidCraft is asked for them: a feature for each way
                 let mut groups: Vec<(Asked, Vec<[f64; 3]>)> = Vec::new();
                 match second {
@@ -15534,7 +15558,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     if no_chain {
                         out.unchained.insert(name.clone());
                     }
-                    out.features.push(Feature::Chamfer { name, edges, distance: String::new(), second: None, flip: way == Asked::Flipped, body });
+                    out.features.push(Feature::Chamfer { name, edges, distance: String::new(), second: None, flip: way == Asked::Flipped, cornered: !mitred && second_key.is_none(), body });
                 }
             }
             continue;
@@ -15585,7 +15609,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     FaceStep::Move(moved) => Feature::MoveFace { name, body, moved },
                     FaceStep::Chamfer { edges, distance, second } => {
                         let second = second.map(|s| ("distance2", format!("{s} mm")));
-                        Feature::Chamfer { name, edges, distance: format!("{distance} mm"), second, flip: false, body: Some(body) }
+                        Feature::Chamfer { name, edges, distance: format!("{distance} mm"), second, flip: false, cornered: false, body: Some(body) }
                     }
                 });
             }
@@ -19942,7 +19966,7 @@ mod tests {
     #[test]
     fn a_chamfer_is_written_with_a_point_on_each_edge_and_its_distance() {
         let h = History {
-            features: vec![Feature::Chamfer { name: "Chamfer1".into(), edges: vec![[4.0, 0.0, 0.0], [4.0, 0.0, 320.0]], distance: "d4".into(), second: None, flip: false, body: None }],
+            features: vec![Feature::Chamfer { name: "Chamfer1".into(), edges: vec![[4.0, 0.0, 0.0], [4.0, 0.0, 320.0]], distance: "d4".into(), second: None, flip: false, cornered: false, body: None }],
             ..History::default()
         };
         assert_eq!(h.written(5, 2), vec![json!({ "type": "chamfer", "id": 5, "name": "Chamfer1", "component": 2,
@@ -21051,6 +21075,14 @@ mod tests {
         assert_eq!(part_of_path(&path, [5.0, 5.0], 0.5), None);
         assert_eq!((one_share(0.0, 0.5), one_share(0.5, 0.5), one_share(0.5, 0.0)), (Some(0.5), Some(0.5), Some(0.5)));
         assert_eq!((one_share(0.0, 1.0), one_share(0.25, 0.5), one_share(0.0, 0.0)), (None, None, None));
+    }
+
+    #[test]
+    fn a_chamfers_corner_is_a_flat_face_unless_the_file_says_a_mitre() {
+        for (file, corner) in [("chamfercorner", Some("chamfer")), ("chamfermitre", None)] {
+            let chamfer = features_of(file).pop().unwrap();
+            assert_eq!((chamfer["type"].as_str(), chamfer["corner"].as_str()), (Some("chamfer"), corner), "{file}");
+        }
     }
 
     #[test]
@@ -23303,7 +23335,7 @@ mod tests {
     fn bodies_of_two_histories_have_names_of_their_own_and_one_alone_has_none() {
         let extrude = |bodies: &[&str]| Feature::Extrude { name: "Extrude1".into(), sketch: 0, points: vec![[1.0, 2.0]], distance: "5 mm".into(), positive: true, operation: "new_body", symmetric: None, all: false, offset: None, from: None, bodies: bodies.iter().map(|b| b.to_string()).collect(), face: false, more: Sides::default() };
         let fillet = |body: &str| Feature::Fillet { name: "Fillet1".into(), edges: vec![[0.0; 3]], radius: "1 mm".into(), body: Some(body.into()), round: Round::Plain };
-        let chamfer = |body: &str| Feature::Chamfer { name: "Chamfer1".into(), edges: vec![[0.0; 3]], distance: "1 mm".into(), second: None, flip: false, body: Some(body.into()) };
+        let chamfer = |body: &str| Feature::Chamfer { name: "Chamfer1".into(), edges: vec![[0.0; 3]], distance: "1 mm".into(), second: None, flip: false, cornered: false, body: Some(body.into()) };
         let history = |features| History { features, ..History::default() };
         let one = history(vec![extrude(&["Body 3"]), fillet("Body 3"), chamfer("Body 3")]);
         let written = one.written(1, 2);

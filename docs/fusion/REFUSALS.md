@@ -225,7 +225,9 @@ Features SolidCraft 0.68.0 builds without a word whose solid is another than the
 component keeps its exact solid (`history-differs`), but for the case below the table, which
 the importer writes another way. Every feature before it equals the solid
 the file keeps of that step, and size and edges are the file's. No design of our own yet but
-for the first (Inventor's repro in `docs/WORKING-NOTES.md`, "Chamfers at a corner").
+for the first (Inventor's repro in `docs/WORKING-NOTES.md`, "Chamfers at a corner"). The first three
+rows are chamfers whose corner is now written as the file has it (`corner: "chamfer"`); the next
+full run says whether they are gone.
 
 | File, feature | SolidCraft / stored | What differs |
 |---|---|---|
