@@ -374,7 +374,7 @@ def _open_design(row, path, folder, checker, clock):
     totals = rep['totals']
     if rep.get('history'): row['history'] = history_of(rep['history'])
     row.update(root=rep.get('root') or '', write_s=round(seconds, 1), document_bytes=rep['document']['bytes'],
-               totals={k: totals.get(k) for k in ('designs', 'components', 'occurrences', 'placed', 'bodies', 'bodies_placed', 'not_solids', 'step_bytes')},
+               totals={k: totals.get(k) for k in ('designs', 'components', 'occurrences', 'placed', 'bodies', 'bodies_placed', 'not_solids', 'surfaces', 'step_bytes')},
                left_out=dict(totals.get('left_out') or {}), refused=dict(totals.get('bodies_refused') or {}),
                not_confirmed=dict(totals.get('bodies_not_confirmed') or {}),
                loss_codes={l['code']: l['count'] for l in rep.get('loss', [])})
@@ -413,6 +413,17 @@ def _open_design(row, path, folder, checker, clock):
     if 'error' in got:
         row.update(result='DESIGN DIFFERS', differences=['SolidCraft did not open or measure the design: ' + got['error']]); return
     world = got['replies'][0]['bodies']
+    nets = len((rep.get('meshes') or {}).get('written') or [])
+    if totals.get('surfaces') or nets:
+        # the surface and mesh bodies stand beside the solids: counted, and no solids of the comparison
+        every = checker.design([{'command': 'inspect.measure', 'params': {}}], document, clock, folder)
+        if 'error' in every:
+            row.update(result='DESIGN DIFFERS', differences=['SolidCraft did not open or measure the design: ' + every['error']]); return
+        sheets = {b['name'] for b in every['replies'][0]['bodies'] if b.get('closed') is False}
+        if len(sheets) != totals.get('surfaces_stored_placed'): diffs.append('%d surface bodies in the design, %d expected' % (len(sheets), totals.get('surfaces_stored_placed') or 0))
+        # (a design whose history is kept has its meshes in that document, not in this one)
+        nets = {b['name'] for b in every['replies'][0]['bodies'] if b.get('measured_by') == 'mesh'}
+        world = [b for b in world if b['name'] not in sheets | nets]
     # the names as SolidCraft gave them (check_assembly._check): one with a path is that placement's,
     # the plain one the placement of its definition that no other name has
     paths = {(e['definition'], e['path']) for e in known}
@@ -664,8 +675,8 @@ def named_joined(g, named):
 
 
 def slim(b):
-    """check_assembly.slim, with whether the body is closed: a surface body is not."""
-    return dict(check_assembly.slim(b), closed=b.get('closed'))
+    """check_assembly.slim, with whether the body is closed (a surface body is not) and whether it is a mesh."""
+    return dict(check_assembly.slim(b), closed=b.get('closed'), mesh=b.get('measured_by') == 'mesh')
 
 
 def plugin_judged(told, count, measured, expected, line_left_out=None, line_proved=()):
@@ -682,7 +693,10 @@ def plugin_judged(told, count, measured, expected, line_left_out=None, line_prov
     codes = [i.get('code') for i in told.get('items') or []]
     left_out = dict(totals.get('left_out') or {})
     placed = totals.get('bodies_placed') or 0
-    # the surface bodies the histories hold (no volume): counted, and no solids of either route
+    # the mesh bodies: counted, and no solids of either route
+    nets = [g for g in measured if g.get('mesh')]
+    measured, count = [g for g in measured if not g.get('mesh')], count - len(nets)
+    # the surface bodies (no volume): the same
     open_bodies, held = [g for g in measured if g.get('closed') is False], totals.get('surfaces_placed') or 0
     measured, count = [g for g in measured if g.get('closed') is not False], count - len(open_bodies)
     # a body of several separate pieces is a body for each in SolidCraft: the report says how many the design shows
@@ -694,6 +708,9 @@ def plugin_judged(told, count, measured, expected, line_left_out=None, line_prov
     if details.get('history'): row['history'] = history_of(details['history'])
     built = history_built(details.get('history'))
     if held: row['bodies']['surfaces'] = held
+    if nets: row['bodies']['meshes'] = len(nets)
+    if len(nets) != (details.get('meshes') or 0):
+        row.update(result='PLUGIN DIFFERS', differences=['%d mesh bodies in the design, the report says %d' % (len(nets), details.get('meshes') or 0)]); return row
     if len(open_bodies) != held:
         row.update(result='PLUGIN DIFFERS', differences=['%d surface bodies in the design, the report says %d' % (len(open_bodies), held)]); return row
     if UNCHECKED in codes and not row['unchecked']:

@@ -832,11 +832,15 @@ def expect(rep, folder, doc, checker, clock, memo=None):
     # A part SolidCraft does not measure alone (a body without a volume) still takes its names in
     # that order: its names are kept with the error (`names`), and it is never compared
     alone = lambda k: [b['name'] for b in parts[k]['bodies']] if 'bodies' in parts.get(k, {}) else parts.get(k, {}).get('names')
-    imports = []
+    # an import feature that names its body (`body_names`: a Fusion body's own name) has that name as BASE
+    def based(k, f):
+        names, base = alone(k), (f.get('body_names') or [None])[0]
+        return names if not base else [base + n[len(names[0]):] if n.startswith(names[0]) else n for n in names]
+    imports = {}
     for f in doc.get('features', []):
         k = by_step.get(f.get('file'))
-        if k is not None and alone(k) and k not in imports: imports.append(k)
-    defs = dict(zip(imports, design_names([alone(k) for k in imports])))
+        if k is not None and alone(k) and k not in imports: imports[k] = based(k, f)
+    defs = dict(zip(imports, design_names(list(imports.values()))))
     expected, no_ref = [], collections.Counter()
     other_bodies = 0
     for ins in placements(rep):
