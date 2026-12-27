@@ -22,7 +22,9 @@ use crate::closed::{closed_as_told, closed_now, Side};
 use crate::structure::{self, Cursor, Loss, Meta, Ref};
 
 pub(crate) mod dimensions;
+mod names;
 mod text;
+pub use names::Around;
 
 const FEATURES: &str = "2F4C1849";
 const PARAMETER: &str = "7A6A3D31";
@@ -1042,6 +1044,20 @@ impl Feature {
 }
 
 impl Feature {
+    /// The points on faces of bodies built before it that say which faces it is about, and the
+    /// body where one is told: those SolidCraft takes a name of (docs/fusion/MAPPING.md "Faces by
+    /// name"). A MoveFace that turns has its point for the turn too.
+    fn named_by(&self) -> Option<(&[[f64; 3]], Option<&str>)> {
+        let (points, body) = match self {
+            Feature::Shell { faces, body, .. } | Feature::Delete { faces, body, .. } | Feature::SplitFace { faces, body, .. } | Feature::Draft { faces, body, .. } | Feature::Offset { faces, body, .. } => (faces.as_slice(), body.as_deref()),
+            Feature::Thread { face, body, .. } => (std::slice::from_ref(face), body.as_deref()),
+            Feature::MoveFace { body, moved, .. } if moved.angle == 0.0 => (std::slice::from_ref(&moved.face), Some(body.as_str())),
+            Feature::Hole { position, .. } => (std::slice::from_ref(position), None),
+            _ => return None,
+        };
+        (!points.is_empty()).then_some((points, body))
+    }
+
     /// The points by which it picks faces of bodies built before it. Not those a MoveFace turns
     /// about.
     fn face_points(&mut self) -> &mut [[f64; 3]] {
@@ -1192,6 +1208,13 @@ pub struct History {
     /// By the place of a fillet or chamfer SolidCraft's names of its edges, in their order, with
     /// the places of the features they speak of ([`History::with_links`]).
     pub picks: BTreeMap<usize, Vec<String>>,
+    /// The same of the faces a feature picks.
+    pub faces: BTreeMap<usize, Vec<String>>,
+    /// The sketches that stand on a face of a body, by name: a point inside it, where the file
+    /// tells one.
+    pub seats: BTreeMap<String, Option<[f64; 3]>>,
+    /// By the place of such a sketch the face: a point of it and SolidCraft's name.
+    pub stands: BTreeMap<usize, ([f64; 3], String)>,
 }
 
 /// What a history has besides when its sketches follow their dimensions
@@ -1376,26 +1399,68 @@ impl History {
         self.features.iter().enumerate().filter_map(is).collect()
     }
 
+    /// What [`History::with_links`] has to be told, by the place of the feature it is about: of
+    /// the bodies in front of it.
+    pub fn asks(&self) -> BTreeMap<usize, Around> {
+        let mut out: BTreeMap<usize, Around> = BTreeMap::new();
+        for place in self.projecting().into_iter().chain(self.blends()) {
+            out.entry(place).or_default().edges = true;
+        }
+        for (place, feature) in self.features.iter().enumerate() {
+            let points = match feature {
+                Feature::Sketch { name, .. } if !self.stands.contains_key(&place) => self.seats.get(name).map(|at| at.iter().copied().collect()),
+                _ if self.faces.contains_key(&place) => None,
+                _ => feature.named_by().map(|(points, _)| points.to_vec()),
+            };
+            if let Some(points) = points {
+                let asked = out.entry(place).or_default();
+                (asked.faces, asked.points) = (true, points);
+            }
+        }
+        out
+    }
+
     /// The history with the projected curves of its sketches linked to the edges, corners and
-    /// curves they are taken from (docs/fusion/MAPPING.md "Projected curves") and the edges of
-    /// its fillets and chamfers named (there, "The edges of a fillet or chamfer by name"), but for
-    /// the features at the places `but`. `edges`: by a feature's place the edges SolidCraft has in
-    /// front of it, `[{"body", "edges": [...]}]`, in a design where the history's first feature
+    /// curves they are taken from (docs/fusion/MAPPING.md "Projected curves"), the edges of
+    /// its fillets and chamfers named (there, "The edges of a fillet or chamfer by name"), and the
+    /// faces its features pick and its sketches stand on (there, "Faces by name"), but for
+    /// the features at the places `but`. `around`: by a feature's place what [`History::asks`]
+    /// asks of the bodies in front of it, in a design where the history's first feature
     /// has the id `first`. None: nothing can be linked or named.
-    pub fn with_links(&self, edges: &BTreeMap<usize, Value>, first: u64, but: &BTreeSet<usize>) -> Option<History> {
+    pub fn with_links(&self, around: &BTreeMap<usize, Value>, first: u64, but: &BTreeSet<usize>) -> Option<History> {
         let mut out = self.clone();
         let mut any = false;
+        let placed = |names: Vec<String>| names.iter().map(|n| dimensions::placed(n, first)).collect::<Option<Vec<String>>>();
         for rest in out.rests.iter_mut().filter(|r| !r.taken.is_empty() && !but.contains(&r.sketch)) {
             let Some(Feature::Sketch { sketch, .. }) = out.features.get_mut(rest.sketch) else { continue };
-            any |= dimensions::link(sketch, rest, edges.get(&rest.sketch).unwrap_or(&Value::Null), &|name| dimensions::placed(name, first));
+            any |= dimensions::link(sketch, rest, around.get(&rest.sketch).unwrap_or(&Value::Null), &|name| dimensions::placed(name, first));
         }
         for place in self.blends().into_iter().filter(|p| !but.contains(p)) {
             let (Feature::Fillet { edges: picked, body, .. } | Feature::Chamfer { edges: picked, body, .. }) = &self.features[place] else { continue };
-            let names = edges.get(&place).and_then(|e| dimensions::edge_names(picked, body.as_deref(), e));
-            let names = names.and_then(|n| n.iter().map(|n| dimensions::placed(n, first)).collect::<Option<Vec<String>>>());
-            if let Some(names) = names {
+            let names = around.get(&place).and_then(|e| dimensions::edge_names(picked, body.as_deref(), e));
+            if let Some(names) = names.and_then(placed) {
                 out.picks.insert(place, names);
                 any = true;
+            }
+        }
+        for (place, told) in around.iter().filter(|(p, _)| !but.contains(p)) {
+            match &self.features[*place] {
+                Feature::Sketch { name, plane, .. } if !self.stands.contains_key(place) => {
+                    let Some(at) = self.seats.get(name) else { continue };
+                    let plane = plane.unwrap_or([[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+                    let Some((at, name)) = names::seat(plane, *at, told) else { continue };
+                    let Some(name) = dimensions::placed(&name, first) else { continue };
+                    out.stands.insert(*place, (at, name));
+                    any = true;
+                }
+                f if !self.faces.contains_key(place) => {
+                    let Some((points, body)) = f.named_by() else { continue };
+                    if let Some(names) = names::face_names(points, body, told).and_then(placed) {
+                        out.faces.insert(*place, names);
+                        any = true;
+                    }
+                }
+                _ => {}
             }
         }
         out.tell_rests();
@@ -2537,6 +2602,14 @@ impl History {
         out.iter_mut().filter_map(|f| f.get_mut("sketch")).filter(|s| s.is_object()).for_each(|s| dimensions::write_links(s, first));
         for (place, names) in &self.picks {
             out[*place]["edge_names"] = names.iter().map(|n| dimensions::numbered(n, first)).collect();
+        }
+        for (place, names) in &self.faces {
+            out[*place]["face_names"] = names.iter().map(|n| dimensions::numbered(n, first)).collect();
+        }
+        for (place, (at, name)) in &self.stands {
+            let Feature::Sketch { plane, .. } = &self.features[*place] else { continue };
+            let [o, x, y] = plane.unwrap_or([[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+            out[*place]["plane"] = json!({ "type": "face", "plane": { "origin": o, "x_dir": x, "y_dir": y }, "at": at, "name": dimensions::numbered(name, first) });
         }
         if self.turns.is_empty() {
             return out;
@@ -14565,6 +14638,9 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 Some(t) => Some(product(t, &frame)),
                 None => (frame != IDENTITY).then_some(frame),
             };
+            // what it stands on is the first selection its feature names
+            let on = design.refs(f).into_iter().find(|r| [FACES_PROFILE, PLANE_SELECTION].contains(&design.group(*r))).filter(|_| moved.is_none());
+            let seat = on.filter(|s| design.group(*s) == FACES_PROFILE).map(|s| picked_face(design, shared, component, s).ok().map(|p| p.0));
             let tilted = shared.tilted.get(&object).cloned().unwrap_or_default();
             let ids = |c: &Curve| (c.primary.unwrap_or(0), c.secondary.unwrap_or(0));
             let all: Vec<(f64, (u64, u64))> = own.iter().map(|c| (c.height, ids(c))).collect();
@@ -14587,6 +14663,9 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                     plane: plane.map(|p| p.map(|v| v.map(num))),
                     sketch: tables(&own),
                 });
+                if let (Some(seat), 0.0, Some(Feature::Sketch { name, .. })) = (seat, height, out.features.last()) {
+                    out.seats.insert(name.clone(), seat);
+                }
                 let elsewhere = all.iter().filter(|a| (a.0 - height).abs() > FLAT * MM).map(|a| a.1);
                 read.push(Sketch {
                     place: out.features.len() - 1,

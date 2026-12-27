@@ -6,6 +6,7 @@
 
 use std::io::Write;
 
+use fusion_core::history::Around;
 use fusion_core::selfcheck::{self, Route};
 use serde_json::{json, Value};
 
@@ -38,22 +39,23 @@ impl selfcheck::Host for Evaluate {
         control::cancelled()
     }
 
-    fn edges(
+    fn around(
         &mut self,
         design: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
-        at: &[usize],
+        asked: &[Around],
     ) -> Result<Vec<Value>, String> {
         evaluate::reset();
         let mut pieces = Pieces::new(|piece| evaluate::stage(piece).map_err(|e| format!("{e:?}")));
         design(&mut pieces).map_err(|e| e.to_string())?;
         pieces.end()?;
-        let mut out = Vec::with_capacity(at.len());
-        for position in at {
-            run("timeline.roll_to", &json!({ "position": position }).to_string())?;
+        let mut out = Vec::with_capacity(asked.len());
+        for one in asked {
+            run("timeline.roll_to", &json!({ "position": one.at }).to_string())?;
             let names = run("document.inspect", r#"{"bodies":"names","timeline":false,"sketches":false}"#)?;
             let bodies = names["bodies"].as_array().into_iter().flatten();
-            // a body whose edges are more than one reply holds gives none
-            out.push(bodies.filter_map(|b| run("model.edges", &json!({ "body": b }).to_string()).ok()).collect());
+            // what is more than one reply holds, or refused, is not told
+            let of = |b: &Value| one.told(b, one.commands(b).into_iter().map(|(_, command, params)| run(command, &params.to_string()).unwrap_or_default()));
+            out.push(bodies.map(of).collect());
         }
         Ok(out)
     }

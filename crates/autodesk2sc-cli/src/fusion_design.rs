@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
+use fusion_core::history::Around;
 use fusion_core::import;
 use fusion_core::selfcheck::{self, Route};
 use inventor_core::oracle::Measure;
@@ -118,25 +119,28 @@ fn look_once(folder: &Path, input: &str) -> (Value, bool) {
     }
 }
 
-/// The edges of the bodies of the design `input` at each of the places `at` of its timeline, as
-/// the plugin asks them: the bodies' names first.
-fn edges_once(folder: &Path, input: &str, at: &[usize]) -> (Value, bool) {
-    let roll = |position: &usize| json!({ "command": "timeline.roll_to", "params": { "position": position } });
+/// What `asked` asks of the bodies of the design `input` at each place of its timeline, as
+/// the plugin asks it: the bodies' names first.
+fn around_once(folder: &Path, input: &str, asked: &[Around]) -> (Value, bool) {
+    let roll = |one: &Around| json!({ "command": "timeline.roll_to", "params": { "position": one.at } });
     let names = json!({ "command": "document.inspect", "params": { "bodies": "names", "timeline": false, "sketches": false } });
-    let commands: Vec<Value> = at.iter().flat_map(|p| [roll(p), names.clone()]).collect();
+    let commands: Vec<Value> = asked.iter().flat_map(|p| [roll(p), names.clone()]).collect();
     let bodies: Vec<Vec<Value>> = match replies(folder, input, &json!(commands)) {
         (Ok(r), _) => r.iter().skip(1).step_by(2).map(|r| r["bodies"].as_array().cloned().unwrap_or_default()).collect(),
         (Err(why), ran) => return (why, ran),
     };
     let mut commands = Vec::new();
-    for (position, bodies) in at.iter().zip(&bodies) {
-        commands.push(roll(position));
-        commands.extend(bodies.iter().map(|b| json!({ "command": "model.edges", "params": { "body": b } })));
+    for (one, bodies) in asked.iter().zip(&bodies) {
+        commands.push(roll(one));
+        commands.extend(bodies.iter().flat_map(|b| one.commands(b)).map(|(_, command, params)| json!({ "command": command, "params": params })));
     }
     match replies(folder, input, &json!(commands)) {
         (Ok(r), ran) => {
             let mut r = r.into_iter();
-            let each = bodies.iter().map(|b| r.by_ref().skip(1).take(b.len()).collect::<Vec<Value>>());
+            let each = asked.iter().zip(&bodies).map(|(one, bodies)| {
+                r.next();
+                bodies.iter().map(|b| one.told(b, r.by_ref().take(one.commands(b).len()).collect::<Vec<Value>>())).collect::<Vec<Value>>()
+            });
             (json!({ "reply": each.collect::<Vec<_>>() }), ran)
         }
         (Err(why), ran) => (why, ran),
@@ -177,18 +181,18 @@ impl selfcheck::Host for CliHost<'_> {
         }
     }
 
-    fn edges(
+    fn around(
         &mut self,
         design: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
-        at: &[usize],
+        wanted: &[Around],
     ) -> Result<Vec<Value>, String> {
         let mut bytes = Vec::new();
         design(&mut bytes).map_err(|e| e.to_string())?;
         std::fs::write(self.folder.join(STAGED), &bytes).map_err(|e| format!("{STAGED}: {e}"))?;
         let folder = self.folder;
         let started = Instant::now();
-        let mut answer = asked(self.cache, folder, &format!("fusion edges at {at:?}"), &bytes, || {
-            edges_once(folder, STAGED, at)
+        let mut answer = asked(self.cache, folder, &format!("fusion bodies around {wanted:?}"), &bytes, || {
+            around_once(folder, STAGED, wanted)
         });
         self.seconds += started.elapsed().as_secs_f64();
         let _ = std::fs::remove_file(folder.join(STAGED));
