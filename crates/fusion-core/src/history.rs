@@ -6274,6 +6274,18 @@ fn more_sides<'a>(h: &ExtrudeHeader, at: impl Fn(Option<u64>, &str) -> Result<Op
     Ok(out)
 }
 
+/// The taper angles of 0 of an extrude that runs by distances, by the name of their place:
+/// SolidCraft builds the same with them, and they can be changed there.
+fn level_tapers<'a>(h: &ExtrudeHeader, more: &MoreSides, taper: Option<&'a Parameter>, second: Option<&'a Parameter>) -> Vec<(&'static str, &'a Parameter)> {
+    let by_distances = h.extent == 1 && h.start != 2 && !more.tapered && !more.values.iter().any(|v| v.0 == "taper");
+    let run = |key: &str| more.values.iter().find(|v| v.0 == key).map(|v| v.1.value);
+    match (taper, second, run("distance"), run("distance2")) {
+        (Some(t), _, _, _) if by_distances && !more.two => vec![("taper", t)],
+        (Some(t), Some(s), Some(a), Some(b)) if by_distances && a * b > 0.0 => vec![("taper", t), ("taper2", s)],
+        _ => Vec::new(),
+    }
+}
+
 /// The tags of the face the recipe `id` names (docs/fusion/FORMAT.md "The face a selection
 /// names"): its first entry, when the recipe is a face's and laid out as read.
 fn recipe_face(design: &Design, id: u64) -> Option<Vec<(String, Vec<i32>)>> {
@@ -15150,7 +15162,9 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 }
                 patterned.extend(p.made.iter().copied());
             }
-            patterns += 1;
+            // an origin axis goes nowhere: along it a direction as numbers loses nothing
+            let rooted = |object: u64| matches!(design.refs_of(object, PLANE_SELECTION)[..], [s] if axes::world(design, s).is_some());
+            patterns += usize::from(![Some(p.directions.0), p.directions.1].into_iter().flatten().all(rooted));
             let mut later = Vec::new();
             if features.iter().any(|at| resized.iter().any(|r| r.0 == *at)) {
                 let step = |k: usize, i: u32| {
@@ -17975,6 +17989,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         if wall.is_some() && more.values.iter().any(|v| v.0.starts_with("taper")) {
             return Err(refusal("extrude-thin", "with a taper angle", me("is thin and has a taper angle")));
         }
+        // angles of 0 by distances alone: they change nothing and stay parameters
+        let untapered = if wall.is_none() && !curved && !second_curved { level_tapers(&header, &more, taper, if more.two { at(header.second_taper, "Side2TaperAngle")? } else { None }) } else { Vec::new() };
         // a start at an offset from a face: along the face's outward normal
         let (offset, from_past) = match (offset, from) {
             (Some(o), Some(goal)) if !goal.outward() && o.value.abs() * MM > 1e-7 => return Err(refusal("extrude-start", "from an object: with an offset, face not kept as picked", me("starts at an offset from a face the design keeps no copy of as it was picked"))),
@@ -18124,7 +18140,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             ];
             from_faces += usize::from(from.is_some() && reached[0].is_none());
             to_faces += usize::from(length.is_some() && reached[1].is_none() || second_length.is_some() && reached[2].is_none());
-            for p in distance.into_iter().chain(offset).chain(more.values.iter().map(|v| v.1)) {
+            for p in distance.into_iter().chain(offset).chain(more.values.iter().chain(&untapered).map(|v| v.1)) {
                 if !wanted.iter().any(|w| std::ptr::eq(*w, p)) {
                     wanted.push(p);
                 }
@@ -18139,7 +18155,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             if let Some(distance) = distance.filter(|_| !more.two) {
                 distances.push((out.features.len(), distance));
             }
-            side_values.extend(more.values.iter().map(|(key, p)| (out.features.len(), *key, *p)));
+            side_values.extend(more.values.iter().chain(&untapered).map(|(key, p)| (out.features.len(), *key, *p)));
             if let Some(offset) = offset {
                 offsets.push((out.features.len(), offset));
             }
@@ -18412,7 +18428,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 let loops: Result<Vec<_>, _> = picked.iter().map(|q| profile_loops(design, *q, sketch)).collect();
                 outlines_made.push((sketch.place, loops?.concat()));
             }
-            for p in distance.into_iter().chain(offset).chain(more.values.iter().map(|v| v.1)) {
+            for p in distance.into_iter().chain(offset).chain(more.values.iter().chain(&untapered).map(|v| v.1)) {
                 if !wanted.iter().any(|w| std::ptr::eq(*w, p)) {
                     wanted.push(p);
                 }
@@ -18420,7 +18436,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             if let Some(distance) = distance.filter(|_| !more.two) {
                 distances.push((out.features.len(), distance));
             }
-            side_values.extend(more.values.iter().filter(|_| !split).map(|(key, p)| (out.features.len(), *key, *p)));
+            side_values.extend(more.values.iter().chain(&untapered).filter(|_| !split).map(|(key, p)| (out.features.len(), *key, *p)));
             if let Some(offset) = offset.filter(|_| !split) {
                 offsets.push((out.features.len(), offset));
             }
@@ -19019,7 +19035,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     lose("hole-tapped-fixed", tapped_holes, "a tapped hole is drilled to its thread's minor diameter as the file has it: it no longer follows the hole's own diameter or the thread's size");
     lose("hole-through", holes_past, "a hole whose wall the file has longer than the hole's depth goes through all: it no longer follows its depth");
     lose("pattern-fixed", patterns, "a pattern runs along its directions as the file has them: it no longer follows the edges or axes they were taken from");
-    lose("parameters-of-sketches", own.saturating_sub(features + move_parameters + zero_offsets + sweep_parameters), "the parameters of sketch dimensions and the taper angles of 0 degrees are not imported: nothing in the design would follow them");
+    lose("parameters-of-sketches", own.saturating_sub(features + move_parameters + zero_offsets + sweep_parameters), "the parameters of sketch dimensions, and those that change nothing here (a fillet's tangency weight of 1, a thin extrude's taper of 0, a flat hole's tip angle), are not imported: nothing in the design would follow them");
     lose("parameters-unread", unread_parameters, "parameter objects of a layout that is not read");
     lose("sketch-curves-without-length", degenerate, "sketch curves without a length are left out");
     lose("sketch-helper-lines", helpers, "the handles and control polygons of splines, the axis lines of ellipses (but where the sketch follows its dimensions) and the boxes of texts are left out: they shape a curve or a text and are no geometry of the sketch");
@@ -21075,6 +21091,12 @@ mod tests {
         assert_eq!(part_of_path(&path, [5.0, 5.0], 0.5), None);
         assert_eq!((one_share(0.0, 0.5), one_share(0.5, 0.5), one_share(0.5, 0.0)), (Some(0.5), Some(0.5), Some(0.5)));
         assert_eq!((one_share(0.0, 1.0), one_share(0.25, 0.5), one_share(0.0, 0.0)), (None, None, None));
+    }
+
+    #[test]
+    fn a_taper_angle_of_0_stays_a_parameter() {
+        let extrude = features_of("chamfercorner").into_iter().find(|f| f["type"] == "extrude").unwrap();
+        assert_eq!(extrude["extent"], json!({ "distance": "d1", "taper": "d2", "convention": "total_distance", "direction": "positive" }));
     }
 
     #[test]

@@ -1360,8 +1360,8 @@ component stays its solids):
   that is neither a length nor an angle (`parameter-unit`), a name that is not letters,
   digits and `_`, stands for a unit or function, or is taken (`parameter-name`), a parameter
   object of a layout not read (`parameters-unread`), and the parameters of the sketch
-  dimensions that are not written and the taper angles of 0 (`parameters-of-sketches`: nothing
-  written follows them).
+  dimensions that are not written and those that change nothing in SolidCraft (`parameters-of-sketches`:
+  a tangency weight of 1, a thin extrude's taper of 0, a flat hole's tip angle, a mirror's stitch tolerance).
 - **Sketch** → a sketch feature on the plane of its frame, never of its feature's placement
   (FORMAT.md "A sketch stands on its frame"; `sketch-frame` when it is not read) (`origin`, `x_dir`,
   `y_dir`, lengths × 10; the identity: the origin's XY), with its lines, circles and arcs
@@ -1538,7 +1538,8 @@ component stays its solids):
   - Taper angles: `taper`, and for two sides `taper2` (both or none: SolidCraft gives the
     second side the first one's angle when it is missing), the parameters' names. The sign
     is the file's: a positive angle widens the way the side runs in both. An angle of 0 is
-    not written. SolidCraft refuses a taper on two sides that end on one side of the start
+    written where the extrude runs by distances alone and is not thin, so that it can be changed
+    as in Fusion (`level_tapers`); elsewhere it is left out. SolidCraft refuses a taper on two sides that end on one side of the start
     ("not supported yet") and with a second side through all;
   - a start offset: `start_offset`, the ProfileOffset parameter's name (a length in mm
     when it is not written). SolidCraft measures it along the sketch's normal whatever the
@@ -1978,7 +1979,7 @@ component stays its solids):
   with an even count one more on the side of the direction, in both. Fusion's symmetric extent is
   that of one side, SolidCraft's the whole: `2 * (extent)`. A count that is not whole is
   `round(count)`: SolidCraft refuses a part of an instance. The directions are numbers (loss `pattern-fixed`, degraded:
-  they no longer follow the edge or axis). The copies stay bodies of their own; nothing
+  they no longer follow the edge or axis; not for origin axes, which stay where they are). The copies stay bodies of their own; nothing
   in the file joins them. Refused: `pattern-kind` with `record not read`, `of faces`, `of selections that are not read`, `of a body that is not found`,
   `no copy left`, `parameters not read`, `count not read`, `symmetric with an extent and an even
   count` (no sample says what the extent spans), `no distance`; `pattern-direction` with `direction not read`, `no
