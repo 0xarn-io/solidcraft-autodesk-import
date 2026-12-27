@@ -493,7 +493,7 @@ counts (870 of the 874 follow from the timeline's items), "The display scene" th
 witness (the scene has the placement of 1705 of 1768 listed occurrences and of none of 43
 unlisted ones). The list is not cut short by its layout: an emptied list keeps its count
 field with 0 (`Shifter_Cover v6.f3d`, list 1843: `00`, u32 1, `00 00`, u32 0, the
-component). Visibility (the light bulb) was not looked for; the feature Ground `21E03EC1` is in
+component). Visibility: "Light bulbs"; the feature Ground `21E03EC1` is in
 "Entries that make no geometry".
 
 ### The timeline
@@ -5501,7 +5501,7 @@ or null, a u64 number); then lists (u32 count, references) up to an s16 GUID; th
   kept: `01 01` 6812 of 6812; tools kept `00 01` 277, `01 01` 82, `00 00` 31, `01 00` 14;
   targets `00 01` 630, `01 01` 539, `00 00` 46, `01 00` 32 (a kept tool or a target with 1:
   used up or removed by a later feature, not checked one by one). The second byte is not
-  understood (visibility is a lead).
+  understood.
 - **A Combine that is not in effect uses up nothing**; its own flags say so ("Suppressed and
   rolled back"), not the byte of its tools. 23 of 346 Combines of the 78 files with a feature
   not in effect, read in 7 files:
@@ -7321,7 +7321,20 @@ The chain is body object, blob object, container, component:
 - **Name**: a body the user named has the name as s16 near the end, after two references
   and in front of four f32 (`Body1 (Context1)` in the 2026 file). Default names (`Body1`) are
   not stored: `Lego.f3d` holds no text `Body`. Where the number of a default name is, and a
-  reader of the name's place, are open. Visibility was not found.
+  reader of the name's place, are open.
+- **Light bulbs** (own samples, one thing switched at a time; 1 shown, 0 hidden). Nothing else in a
+  file changes with them:
+  - Solid body `D3937028`: the byte in front of its four f64 −1 (behind the material's texts, u32
+    number, u32 1, `00 a0 69 23`, `00 01`). Hiding a body in one placement hides it in all. A mesh body:
+    "Mesh bodies".
+  - Folder of bodies `CD57BC48`: the byte behind its list of bodies. Folder of sketches
+    `5275CBA4`: behind its list and a u32. Folder of construction items `A8635B5F`: behind its list and
+    16 bytes. Each is followed by a reference. The items keep their own bulbs beside it.
+  - Sketch `44A64366`: the byte in front of its reference to `5275CBA4`, behind u32 number, u8 0.
+  - Construction plane `8D424E29`, axis `19031004`, point `0E18EEF2`: behind the name and four zero bytes.
+  - Occurrence: `F9CB8717` lists an object `2BB3BB69` for each hidden one (none: all are shown): u32
+    count, then a reference to an occurrence `CE2913AA` and a u32 each, from the root down.
+  - Folder of the origin `2972A3B8`: byte 21.
 - `BodiesRoot` lists body objects, of either kind of blob; it is absent in 399 designs and
   empty in `Lego.f3d`, so it is not the list of a design's bodies.
 
@@ -7575,15 +7588,14 @@ were not read. Nothing of Inventor's `container`, `nodes` or `convert` applies.
    whether a box is M times the body, the inverse or neither; the 1332 boxes apart with no
    matrix and the 310 with one that fits no way (derived and pasted bodies first); the 134
    bodies the scene has twice. Open beside it: blobs outside `FusionAssetName[Active]`,
-   hidden bodies (`VisibilityAttribute` of the display scene is a lead), what the first f64
-   of a `.smbh` counts (section 2).
+   what the first f64 of a `.smbh` counts (section 2).
 1a. Whether every `t_spl_sur` face is carried over (the tag `09` is read; three bodies
    are, section 2 at the tag `09`).
 2. A reference to compare with: a design whose volume is known (a hand-calculated one, as
    Inventor's `seitenteil`).
 3. The design streams, what is left of the structure (section 3 has each with its
    numbers): which occurrences and bodies are in the design as the user sees it
-   (visibility; the two exceptions of "The timeline"; the 97 unread occurrences no list names); the fields of a component's
+   (the two exceptions of "The timeline"; the 97 unread occurrences no list names); the fields of a component's
    list of occurrences; a `.smb` with several bodies beyond its keys; a reader for a body's
    name and for a component's name where the backward search fails (447); the occurrences
    of another design in stream versions 2 to 4 (797 occurrences not read); a `BulkStream.dat` above 512 MiB (one design:

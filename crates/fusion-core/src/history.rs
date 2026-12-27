@@ -34,6 +34,7 @@ mod shifts;
 pub mod joints;
 pub mod meshes;
 pub mod pictures;
+pub mod views;
 pub(crate) mod folders;
 pub use names::Around;
 pub(crate) use names::face_name;
@@ -1406,6 +1407,8 @@ pub struct History {
     pub holds: BTreeMap<(usize, usize), Hold>,
     /// Its construction planes by their objects in the file: the name of each one's feature.
     pub planes: BTreeMap<u64, String>,
+    /// Which of its sketches and construction items the file shows.
+    pub bulbs: Vec<views::Bulb>,
 }
 
 /// What a history has besides when its sketches follow their dimensions
@@ -3228,16 +3231,26 @@ fn named(d: &[u8], kind: &str, place: usize) -> String {
     }
 }
 
-/// The name the user gave a construction plane, axis or point, which its object `id` holds behind
-/// its own mark, `0_` and its id; empty: none, or not read.
+/// The name the user gave a construction plane, axis or point; none: it has none, or is not read.
 fn given_name(design: &Design, id: u64) -> Option<String> {
+    given(design, id).map(|g| g.0).filter(|n| !n.trim().is_empty())
+}
+
+/// The name of a construction plane, axis or point and whether its light bulb is on, which its
+/// object `id` holds behind its own mark, `0_` and its id.
+fn given(design: &Design, id: u64) -> Option<(String, Option<bool>)> {
     let d = design.bytes(id);
     let mark: Vec<u8> = format!("0_{id}").encode_utf16().flat_map(u16::to_le_bytes).collect();
     let mut c = Cursor { d, p: d.windows(mark.len()).position(|w| w == mark)? + mark.len() };
     design.reference(&mut c)?;
     c.take(9)?;
     design.reference(&mut c)?;
-    (c.take(2)? == [0, 1]).then(|| c.s16()).flatten().filter(|n| !n.trim().is_empty())
+    if c.take(2)? != [0, 1] {
+        return None;
+    }
+    let name = c.s16()?;
+    let shown = (c.take(4)? == [0; 4]).then(|| c.u8()).flatten().filter(|b| *b < 2).map(|b| b == 1);
+    Some((name, shown))
 }
 
 /// A parameter as its object says it.
@@ -18829,6 +18842,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         made.entry(object).or_default().extend(own.map(|f| f.name().to_string()));
     }
     out.groups = folders::read(design, &made);
+    out.bulbs = views::read(design, &made, &out.features);
     // a path or a section in a sketch of its own is where the file has it; a whole path of a
     // sketch or of edges is followed, and its distances say nothing more
     let own_sketch = |f: &Feature, mark: &str| matches!(f, Feature::Sketch { name, .. } if name.contains(mark));

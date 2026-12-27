@@ -432,6 +432,8 @@ pub struct Dress {
     pub material: Option<Material>,
     /// The faces with an appearance of their own: the mark each has in the body's blob.
     pub faces: Vec<(String, Worn)>,
+    /// The file hides the body.
+    pub hidden: bool,
 }
 
 /// What a design's bodies wear, by the ids of their body objects, and its placements with an
@@ -440,6 +442,8 @@ pub struct Dress {
 pub struct Clothes {
     pub bodies: BTreeMap<u64, Dress>,
     pub placed: Vec<(Vec<u64>, Worn)>,
+    /// The occurrences the file hides, each by the occurrences from the root component down.
+    pub hidden: Vec<Vec<u64>>,
 }
 
 /// What the body object `d` says its body wears: in front of the material the faces, each
@@ -476,9 +480,11 @@ pub fn of_design(data: &[u8]) -> Clothes {
     let Ok(meta) = structure::meta(&meta) else { return out };
     let Ok(objects) = structure::objects(&meta, &bulk) else { return out };
     let of = |guid: &str| -> BTreeSet<u64> { meta.classes.iter().filter(|c| c.guid.starts_with(guid)).flat_map(|c| c.objects.iter().copied()).collect() };
+    let (hidden, paths) = crate::history::views::hidden(data);
+    out.hidden = paths;
     for id in of(BODY) {
         if let Some(d) = objects.get(&id) {
-            out.bodies.insert(id, dress(d, &package));
+            out.bodies.insert(id, Dress { hidden: hidden.contains(&id), ..dress(d, &package) });
         }
     }
     let occurrences = of(OCCURRENCE);
@@ -643,7 +649,8 @@ pub fn apply(document: &mut Value, wardrobe: &Wardrobe, listed: Option<Vec<Value
     // what one body wears, by its number
     let apart: Vec<usize> = (0..wears.len()).filter(|k| looks && wears[*k].is_some() && wears[*k].as_ref() != of_component.get(&wardrobe.bodies[*k].component)).collect();
     let with_material = wardrobe.bodies.iter().filter(|b| b.dress.material.is_some()).count();
-    let asks = !apart.is_empty() || with_material > 0 || looks && faces > 0;
+    let hidden: Vec<usize> = (0..wears.len()).filter(|k| wardrobe.bodies[*k].dress.hidden).collect();
+    let asks = !apart.is_empty() || !hidden.is_empty() || with_material > 0 || looks && faces > 0;
     let listed = match (asks, listed, host.as_mut()) {
         (false, _, _) => Ok(Vec::new()),
         (_, Some(listed), _) => Ok(listed),
@@ -659,6 +666,10 @@ pub fn apply(document: &mut Value, wardrobe: &Wardrobe, listed: Option<Vec<Value
     let listed = listed.unwrap_or_default();
     let named = names(wardrobe, &listed);
     let found = |k: usize| named[k].iter().flatten().map(|n| n.0);
+    // the bodies that are not shown
+    let unseen: Vec<&str> = hidden.iter().flat_map(|k| found(*k)).collect();
+    report["hidden_missed"] = json!(hidden.iter().filter(|k| found(**k).next().is_none()).count());
+    crate::history::views::add(document, "hidden_bodies", json!(unseen));
     // the materials
     let mut materials: Vec<(String, Option<f64>, usize)> = Vec::new();
     let mut taken: BTreeMap<String, (Material, bool)> = BTreeMap::new();

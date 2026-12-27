@@ -433,6 +433,8 @@ pub struct Read {
     pub history: BTreeMap<usize, Result<History, Refusal>>,
     /// Per design (by its number) the placements with an appearance of their own.
     pub placed: BTreeMap<usize, Vec<(Vec<u64>, looks::Worn)>>,
+    /// Per design the occurrences it hides, each by the occurrences from its root component down.
+    pub hidden: BTreeMap<usize, Vec<Vec<u64>>>,
     /// Per design its canvases and decals.
     pub pictures: BTreeMap<usize, Pictures>,
     /// Per design its mesh bodies.
@@ -635,6 +637,7 @@ fn read_designs(
         }
         members.insert(d, blobs);
     }
+    out.hidden = clothes.iter_mut().map(|(d, c)| (*d, std::mem::take(&mut c.hidden))).filter(|h| !h.1.is_empty()).collect();
     out.placed = clothes.into_iter().map(|(d, c)| (d, c.placed)).filter(|p| !p.1.is_empty()).collect();
     for (done, task) in tasks.iter().enumerate() {
         if !progress(done, tasks.len()) {
@@ -863,7 +866,7 @@ impl Read {
 
     /// The design document and the report. The STEP texts move into the document.
     pub fn write(self) -> Imported {
-        let Read { root, plan, bodies, refused, mut short, history, placed: overrides, pictures: hung, meshes } = self;
+        let Read { root, plan, bodies, refused, mut short, history, placed: overrides, hidden, pictures: hung, meshes } = self;
         let mut stored: Vec<Option<Vec<Value>>> = vec![Some(Vec::new()); plan.components.len()];
         let mut kept = vec![0usize; plan.components.len()];
         // per component, its bodies joined into another: the place among its solids, and
@@ -923,7 +926,7 @@ impl Read {
         tree.occurrences = plan.occurrences;
         let top = tree.components.first().map(|c| c.name.clone()).unwrap_or_default();
         let occurrences = tree.occurrences.clone();
-        let written = design::write(tree);
+        let mut written = design::write(tree);
         for l in &written.losses {
             losses.push(Loss {
                 code: l.code,
@@ -985,13 +988,19 @@ impl Read {
         // of several separate pieces as a body for each piece
         let pieces: Vec<u64> = parts.iter().map(|(_, about)| about["solids"].as_u64().unwrap_or(1)).collect();
         let mut solids_placed = 0u64;
-        let mut stack = vec![(0usize, format!("{top}:1"), UNIT, [0.0f64; 3], Vec::<(usize, u64)>::new())];
+        let mut stack = vec![(0usize, format!("{top}:1"), UNIT, [0.0f64; 3], Vec::<(usize, u64)>::new(), written.top_occurrence.into_iter().collect::<Vec<u64>>())];
+        // what the opened design hides: the light bulbs a design inside it has are its own
+        let unseen = plan.components.first().and_then(|c| hidden.get(&c.design));
+        let mut paths: Vec<Vec<u64>> = Vec::new();
         if written.top_occurrence.is_none() {
             stack.clear();
         }
         let mut placements: Vec<Vec<([[f64; 3]; 3], [f64; 3])>> = vec![Vec::new(); plan.components.len()];
         let mut places: Vec<Vec<looks::Place>> = vec![Vec::new(); plan.components.len()];
-        while let Some((c, path, rotation, translation, chain)) = stack.pop() {
+        while let Some((c, path, rotation, translation, chain, ids)) = stack.pop() {
+            if unseen.is_some_and(|all| all.iter().any(|p| p.len() == chain.len() && chain.iter().zip(p).all(|(c, p)| *c == (plan.components[0].design, *p)))) {
+                paths.push(ids.clone());
+            }
             places[c].push(looks::Place { rotation, translation, look: looks::override_of(&chain, &overrides).cloned() });
             placements[c].push((rotation, translation));
             for &k in &by_component[c] {
@@ -1010,12 +1019,14 @@ impl Read {
                 let tt: [f64; 3] = std::array::from_fn(|i| {
                     (0..3).map(|x| rotation[i][x] * t[x]).sum::<f64>() + translation[i]
                 });
-                // the chain is only asked for by an appearance
+                // the chain is only asked for by an appearance and a light bulb
                 let mut chain = chain.clone();
-                chain.extend(plan.sources.get(k).filter(|_| !overrides.is_empty()));
-                stack.push((o.component, format!("{path}/{}", o.name), rr, tt, chain));
+                chain.extend(plan.sources.get(k).filter(|_| !overrides.is_empty() || unseen.is_some()));
+                let ids = ids.iter().copied().chain(written.occurrence_ids[k]).collect();
+                stack.push((o.component, format!("{path}/{}", o.name), rr, tt, chain, ids));
             }
         }
+        crate::history::views::add(&mut written.json, "hidden_occurrences", json!(paths));
         let mut assembly = held(&plan.components, &plan.joints, &plan.sources, &occurrences, &written);
         let id = |s: &(usize, u64)| plan.sources.iter().position(|x| x == s).and_then(|o| written.occurrence_ids.get(o).copied().flatten());
         assembly.grounded.extend(plan.tied.iter().filter_map(id));

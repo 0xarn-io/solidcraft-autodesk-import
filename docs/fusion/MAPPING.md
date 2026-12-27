@@ -236,6 +236,19 @@ check of the history.
 - SolidCraft measures each as Fusion has it: 264 triangles 3931.852 mm³, 134,680 triangles
   33646.89 mm³, moved, scaled and in inches (own samples).
 
+## Light bulbs
+
+`fusion_core::history::views` (FORMAT.md "Light bulbs"), on every route: what Fusion hides is in the
+design and hidden there (`visibility`), counted as `info` (`hidden`).
+
+- Bodies by SolidCraft's name for them, found as for their appearance; one not found is shown
+  and named (`hidden-shown`). SolidCraft has no bulb for a folder: a hidden folder hides what is in it.
+- Placements by their path. Only the opened design's own: what a design in it hides of its placements
+  is not looked at.
+- Sketches and construction items only with a history. SolidCraft hides a sketch a feature uses and
+  shows any other; only what differs is written. A construction item is hidden by its name, so not
+  one whose name another has.
+
 ## Canvases and decals
 
 `fusion_core::pictures` (what is read: `history::pictures`; FORMAT.md "Canvases and decals"), the

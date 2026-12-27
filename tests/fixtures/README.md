@@ -14,7 +14,7 @@ Inventor 2024 parts made by the project's author and published with the project 
 | `bar.ipt` | arcs, tangency, symmetry, two extrudes, fillets, a hole, a mirror (not fully imported yet) |
 
 `fusion/` holds a Fusion design its author gave for issue 18, to be published here under the
-project's licence (`MIT OR Apache-2.0`). The designs in `fusion/dimensions/`, `fusion/appearances/`, `fusion/joints/`, `fusion/meshes/` and `fusion/pictures/` were made for this
+project's licence (`MIT OR Apache-2.0`). The designs in `fusion/dimensions/`, `fusion/appearances/`, `fusion/joints/`, `fusion/meshes/`, `fusion/pictures/` and `fusion/views/` were made for this
 project, from plain shapes, to show how a sketch keeps its dimensions and constraints.
 
 | File | Contains |
@@ -52,6 +52,8 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/meshes/two.f3d` | a cylinder beside two mesh bodies, of 4 and of 264 triangles |
 | `fusion/meshes/moved.f3d` | a mesh body turned and moved |
 | `fusion/meshes/tessellated.f3d` | two cylinders, one made a mesh by a Tessellate |
+| `fusion/views/bodies.f3d` | a hidden folder of bodies, a hidden body in a component and a hidden placement of it |
+| `fusion/views/items.f3d` | hidden sketches, construction plane, axis and point, a hidden placement two levels down |
 | `fusion/pictures/decals.f3d` | a decal turned by 0.4, one over the edge of its face, one on a cylinder |
 | `fusion/features/filvarm.f3d` | a fillet of 2 to 5 mm along one edge, 4 mm at 0.4 of it |
 | `fusion/features/loft3.f3d`, `loftpt.f3d` | a loft through three circles; one from a square to a point |

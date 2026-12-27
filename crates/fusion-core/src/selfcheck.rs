@@ -13,7 +13,7 @@ use autodesk_core::measure::{self, Measure, Tolerance, Verdict, ABS, REL};
 use autodesk_core::step;
 use serde_json::{json, Value};
 
-use crate::history::{folders, rooted, sheet_rules, Around, Feature, History};
+use crate::history::{folders, rooted, sheet_rules, views, Around, Feature, History};
 use crate::import::{self, Read};
 use crate::{joints, looks, meshes, pictures, status_colors, Error};
 
@@ -490,6 +490,7 @@ pub fn import(data: Vec<u8>, name: &str, route: Route) -> Result<Given, Error> {
     hang(&mut report, &mut json, &album, &wardrobe, again);
     report["joints"] = joints::apply(&mut json, &assembly, main, host);
     report["meshes"] = meshes::apply(&mut json, nets);
+    report["hidden"] = views::counted(&json, &report["appearances"]["hidden_missed"]);
     let mut told = told(&report, &checked);
     if colors {
         let looks = status_colors::looks(&components, checked.outcome == Outcome::Checked, &report["history"]);
@@ -749,6 +750,7 @@ fn history_document(solids: &Value, kept: &[(u64, &History)], others: bool) -> O
     let features = solids["features"].as_array()?;
     let mut next = highest(solids) + 1;
     let mut out = serde_json::Map::new();
+    let mut bulbs = Value::Null;
     for (key, value) in solids.as_object()? {
         match key.as_str() {
             "features" => {
@@ -762,6 +764,8 @@ fn history_document(solids: &Value, kept: &[(u64, &History)], others: bool) -> O
                 if !grouped.is_empty() {
                     out.insert("timeline_groups".into(), Value::Array(grouped));
                 }
+                bulbs = Value::Object(serde_json::Map::new());
+                views::write(&mut bulbs, kept.iter().map(|(_, h)| (&h.bulbs[..], h.count())), &all);
                 all.extend(features.iter().filter(stays).cloned());
                 out.insert(key.clone(), Value::Array(all));
             }
@@ -778,6 +782,9 @@ fn history_document(solids: &Value, kept: &[(u64, &History)], others: bool) -> O
         out.insert("sheet".into(), sheet);
     }
     let mut out = Value::Object(out);
+    for (key, list) in bulbs["visibility"].as_object().into_iter().flatten() {
+        views::add(&mut out, key, list.clone());
+    }
     rooted(&mut out);
     Some(out)
 }
@@ -2466,7 +2473,7 @@ pub fn told(report: &Value, checked: &Checked) -> Value {
             code,
         ));
     }
-    for (severity, title, subject, message, code) in looks::items(&report["appearances"]).into_iter().chain(joints::items(&report["joints"])).chain(pictures::items(&report["pictures"])).chain(meshes::items(&report["meshes"])) {
+    for (severity, title, subject, message, code) in looks::items(&report["appearances"]).into_iter().chain(joints::items(&report["joints"])).chain(pictures::items(&report["pictures"])).chain(meshes::items(&report["meshes"])).chain(views::items(&report["hidden"])) {
         items.push(item(severity, title, &subject, &message, code));
     }
     // what the timeline removed is not in the design and no loss: said once, apart

@@ -1,6 +1,8 @@
 //! The mesh bodies of a Fusion file as SolidCraft mesh bodies (docs/fusion/MAPPING.md "Mesh
 //! bodies"): each with its points and triangles in the design, in the component that lists it.
 
+use std::collections::BTreeSet;
+
 use serde_json::{json, Value};
 
 use crate::history::meshes::Mesh;
@@ -35,7 +37,8 @@ pub fn apply(document: &mut Value, nets: Nets) -> Value {
     let mut left: Vec<Value> = left.into_iter().map(|(name, why)| json!({ "name": name, "why": why })).collect();
     let mut next = crate::selfcheck::highest(document) + 1;
     let (mut out, mut names, mut size) = (Vec::new(), Vec::new(), 0);
-    for (component, mesh) in meshes {
+    let (mut taken, mut hidden) = (BTreeSet::new(), Vec::new());
+    for (component, mut mesh) in meshes {
         let count = mesh.triangles.len() / 3;
         let bytes = mesh.points.iter().map(|v| written(*v)).sum::<usize>() + mesh.triangles.iter().map(|t| written(f64::from(*t))).sum::<usize>();
         if size + bytes > MOST {
@@ -43,6 +46,11 @@ pub fn apply(document: &mut Value, nets: Nets) -> Value {
             continue;
         }
         size += bytes;
+        // as SolidCraft tells two of one name apart
+        let called = std::iter::once(mesh.name.clone()).chain((2..).map(|n| format!("{} ({n})", mesh.name))).find(|n| !taken.contains(n));
+        mesh.name = called.unwrap_or_default();
+        taken.insert(mesh.name.clone());
+        hidden.extend((!mesh.visible).then(|| mesh.name.clone()));
         names.push(json!({ "name": mesh.name, "triangles": count }));
         out.push(json!({
             "type": "mesh_import", "id": next, "name": mesh.name, "component": component, "body_names": [mesh.name],
@@ -59,6 +67,7 @@ pub fn apply(document: &mut Value, nets: Nets) -> Value {
             document["next_id"] = json!(next);
         }
     }
+    crate::history::views::add(document, "hidden_bodies", json!(hidden));
     json!({ "written": names, "left": left })
 }
 

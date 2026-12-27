@@ -171,6 +171,7 @@ pub fn read(data: &[u8]) -> Meshes {
         return out;
     }
     let members = crate::zip::members(data).unwrap_or_default();
+    let closed = views::closed(&design);
     for list in lists {
         let component = structure::last_reference(design.bytes(list), design.version).and_then(Ref::id);
         for body in design.refs_of(list, BODY) {
@@ -209,7 +210,7 @@ pub fn read(data: &[u8]) -> Meshes {
                     if dot(cross([m[0][0], m[1][0], m[2][0]], [m[0][1], m[1][1], m[2][1]]), [m[0][2], m[1][2], m[2][2]]) < 0.0 {
                         triangles.chunks_mut(3).for_each(|t| t.swap(1, 2));
                     }
-                    out.read.push(Mesh { component, name, points, triangles, visible });
+                    out.read.push(Mesh { component, name, points, triangles, visible: visible && !closed.contains(&body) });
                 }
             }
         }
