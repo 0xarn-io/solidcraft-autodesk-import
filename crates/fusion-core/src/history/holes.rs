@@ -23,6 +23,8 @@ pub enum Steer {
     Shift([String; 3]),
     /// About the line by the angle, an expression.
     Turn(Line, String),
+    /// From a point to a point.
+    Points([Anchor; 2]),
 }
 
 /// What the Move `m` with the lengths and angles `given`, in the order of its items, is driven
@@ -63,6 +65,7 @@ impl Steer {
     /// Takes the expressions `given`; those of a shift run along `ways`.
     pub(super) fn take(&mut self, given: &[String], ways: &[[f64; 3]]) {
         match self {
+            Steer::Points(_) => {}
             Steer::Turn(_, angle) => angle.clone_from(&given[0]),
             Steer::Shift(parts) => {
                 for (k, part) in parts.iter_mut().enumerate() {
@@ -82,6 +85,7 @@ impl Steer {
         match self {
             Steer::Shift(all) => all.iter_mut().collect(),
             Steer::Turn(_, angle) => vec![angle],
+            Steer::Points(_) => Vec::new(),
         }
     }
 }
@@ -96,7 +100,7 @@ pub(super) fn point_pick(design: &Design, selection: u64) -> Option<(u64, u64)> 
 }
 
 /// The selection that says where the hole's point `point` stands.
-fn selection(design: &Design, point: u64) -> Option<u64> {
+pub(super) fn selection(design: &Design, point: u64) -> Option<u64> {
     design.refs(point).into_iter().find(|r| [FACES_PROFILE, PLANE_SELECTION].contains(&design.group(*r)))
 }
 

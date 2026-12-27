@@ -1786,7 +1786,7 @@ component stays its solids):
   feature's body (its record names the timeline's body, the import feature holds the own
   body that names it). A Move given by distances, along a line by a distance or by an angle about a line has its
   parameters in `translate` (shared among the axes by the line's direction) or `angle`, with `origin` on the line, when they
-  give the stored motion (`history::holes::steer`); one whose items say another, and one from point to point, stays
+  give the stored motion (`history::holes::steer`); one from a point to a point follows both ("Move from a point to a point"); one whose items say another stays
   as far as the file says (loss `move-fixed`, degraded, when it has parameters). A Move without a stored motion moves nothing and is written
   so. A **MoveBody** is a Move. An **Align** is written the same way under its own name, and no longer follows what it
   laid on each other (loss `align-fixed`, degraded). Refused: a record that is not read, a
@@ -2842,11 +2842,21 @@ and turned component too.
 two edges (`references` with `edge_names`); at the centre of a round edge (the same with `circle`). SolidCraft takes
 `references` without `measure_from` only. A sketch of points alone is written for the holes on it.
 
+**Move from a point to a point** (`history::shifts`) → `align` with `from_frame` and `to_frame` and `match_axes` true
+for x, y and z and false for the turns: SolidCraft's one form that shifts a body by the way between two picks and names them.
+A corner is an `edge` snap (its name, a flat face beside it, `corner` the other edge of that face there), the
+middle of an edge the same without `corner`, the centre of a round edge a `circle_center`, a sketch point a
+`sketch_point`, the component's origin a `point`. `occurrence` is the component's first one (`rooted`). A
+construction point stands for the corner, centre or sketch point it was made from; one made from lines or
+planes has no such pick. Not followed: a goal on a body that moves with it, which SolidCraft refuses. Measured
+on 11 plain designs, two of them in turned and nested components: 133 of 137 changes of one parameter give
+Fusion's boxes; three are of a point of three planes, one takes away the edge its point was made on.
+
 What is not named so stays where the file has it: loss `planes-fixed`, as for a plane.
 
 Measured on 157 plain designs with faces, planes, axes, holes and moves, those of the sketches among them, command
 line and plugin alike: 1062 of 1172 changes of one parameter give Fusion's volume and centre, 30 more its volume. The others are
-splines and other curves held as they are, sketches with open degrees of freedom, a Move from point to point,
+splines and other curves held as they are, sketches with open degrees of freedom, a Move of a body onto a point of its own,
 patterned copies that stand apart from their body (pieces of one body in SolidCraft, bodies in Fusion: such a design
 opens as its exact solids), a revolve about an axis that leaves its sketch's plane (SolidCraft
 refuses it), and a sketch on a plane at an angle, which slides in Fusion when the angle or the base changes and not here

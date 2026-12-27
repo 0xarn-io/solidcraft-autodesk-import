@@ -67,7 +67,7 @@ impl History {
             Feature::Revolve { name, origin, direction, .. } | Feature::Circular { name, origin, direction, .. } => Some((name, [*origin, *direction])),
             Feature::Move { name, .. } => match self.steers.get(name)? {
                 Steer::Turn(line, _) => Some((name, *line)),
-                Steer::Shift(_) => None,
+                Steer::Shift(_) | Steer::Points(_) => None,
             },
             _ => None,
         }

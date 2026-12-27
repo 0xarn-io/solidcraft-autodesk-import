@@ -39,6 +39,7 @@ project, from plain shapes, to show how a sketch keeps its dimensions and constr
 | `fusion/dimensions/points.f3d`, `points2.f3d` | construction points on a body and a named plane; on a sketch, an axis along an edge and the origin's axes |
 | `fusion/dimensions/hpts.f3d`, `hbore.f3d`, `hedgecb.f3d` | holes on sketch points, on the centre of a bore's edge, at distances from two edges |
 | `fusion/dimensions/mvxyz.f3d`, `mvalong.f3d`, `mvrot.f3d`, `drafts.f3d` | Moves by distances, along an edge, about an edge; a draft of class version 6 |
+| `fusion/dimensions/mvcon.f3d`, `mvsketch.f3d` | Moves from a point to a point: a corner to a construction point; between points of two sketches |
 | `fusion/appearances/kinds.f3d` | four bodies: a metal, a see-through, a wood and a carbon fibre appearance |
 | `fusion/appearances/priority.f3d` | a component placed twice, one placement with an appearance; in it a body with one of its own and a face with another, and a body with none |
 | `fusion/joints/limits.f3d` | a cylindrical joint: one freedom with two limits, one with one |

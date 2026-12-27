@@ -5783,7 +5783,13 @@ band).f3d`, Move 1844 at place 23 of the timeline.
     `F2A7590D`): 96; `EnderWire-Open-Initial.f3z` object 1154.
   - 2, point to point (placements): 760, and 8 without a matrix; `Spur Gear -
     Challenge.f3d` object 215; without: `CENTERSTAGE_Off_Season_Fusion360.f3z` object
-    17097.
+    17097. The Move refers to its two points `69EE2FA7` ("Hole"), from and to in this order, each
+    with the point where it lay (cm, in front of the Move) and one selection: `5662F619` with the copy of a
+    vertex, of a straight edge (its middle) or of a round edge (its centre), or `5A1BF548` with a
+    sketch point's pick or with a name `90055C05` of the place object `0E18EEF2` of a construction
+    point, or of the component's origin, which no `WorkPoint` holds. The motion is always to − from (`mvcon.f3d`,
+    `mvsketch.f3d` of `tests/fixtures/fusion/dimensions/`). Fusion's API takes no edge
+    as a point: the middle and the centre are read as of holes and construction points, no sample shows them here.
   - 5, a free move (no parameter): 1601, and 13 without a matrix;
     `Roof+Mounted+Solar+Panel+Array+IND.f3d` object 8470; without: `CNC-Router v34.f3z`
     object 7441.

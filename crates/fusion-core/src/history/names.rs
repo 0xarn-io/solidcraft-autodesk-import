@@ -135,6 +135,20 @@ pub(super) fn seat(plane: [[f64; 3]; 3], at: Option<([f64; 3], usize)>, either: 
     stand(f, place(&f["point"])?, own_name(f, faces)?)
 }
 
+/// Whether the face `name` is a plane, and whether it is a cylinder, its name its alone.
+pub(super) fn flat(name: &str, around: &Value) -> bool {
+    face_called(name, around).is_some_and(|f| place(&f["plane_normal"]).is_some())
+}
+
+pub(super) fn round(name: &str, around: &Value) -> bool {
+    face_called(name, around).is_some_and(|f| place(&f["cylinder"]["axis"]).is_some())
+}
+
+fn face_called<'a>(name: &str, around: &'a Value) -> Option<&'a Value> {
+    let mut found = bodies(around).flat_map(|(_, faces)| faces.iter().filter(|f| f["name"] == name));
+    found.next().filter(|_| found.next().is_none())
+}
+
 /// The cylinder of the radius `radius` about the line `axis` whose name is its alone, when all
 /// there are of one feature.
 pub(super) fn face_about(axis: &[[f64; 3]; 2], radius: f64, around: &Value) -> Option<Axle> {

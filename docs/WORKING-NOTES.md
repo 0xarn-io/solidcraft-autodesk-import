@@ -650,6 +650,11 @@ SolidCraft behaviour is that of the supported release (CLAUDE.md) unless a line 
   `Body1` unless it holds `"body_names": [name]`. The first unnamed body is `Body1` in both
   routes. `body.rename` is no timeline feature: it rewrites the name in the features that made
   the body.
+- **A body that follows two picks** (`solid.align`, 0.73.0). With points, faces or planes (`from`, `to`,
+  `from_plane`, `to_plane`) the design holds plain coordinates, or moves along a normal only. `from_frame` and
+  `to_frame` as a joint's sides keep names and follow (`edge` with `corner`, `circle`, `face`, `sketch` with `point`), but a
+  bare `point` does not. `match_axes: [true, true, true, false, false, false]` with them shifts without a turn.
+  Refused: a construction point's name as a frame, and a goal on a body that moves.
 - **Moving a body in a history** (`solid.move`). Document: `{"type": "move", "name",
   "bodies": [names], "origin": ["0 mm", ...], "rotate_axis": [x, y, z], "angle": "1.57 rad",
   "translate": ["5 mm", "0 mm", "7 mm"]}`: the rotation about the axis through `origin`

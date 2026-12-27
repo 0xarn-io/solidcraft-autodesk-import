@@ -149,17 +149,29 @@ impl History {
     }
 }
 
+/// The place object of the construction or origin point the selection `selection` names, and
+/// where it lies (mm).
+pub(super) fn point_named(design: &Design, selection: u64) -> Option<(u64, [f64; 3])> {
+    let name = *design.refs_of(selection, PLANE_NAME).first()?;
+    let d = design.bytes(name);
+    let place = Cursor { d, p: structure::header(d, name)?.1 + 2 }.u64().filter(|o| design.group(*o) == POINT_PLACE)?;
+    Some((place, lies(design, place)?))
+}
+
+/// Where the place object `place` of a point lies (mm).
+fn lies(design: &Design, place: u64) -> Option<[f64; 3]> {
+    let object = design.bytes(place);
+    let sign = b"IntrinsicMetaTypeuint64";
+    let p = object.windows(sign.len()).position(|w| w == sign)? + sign.len() + 8;
+    let at = f64s::<3>(&mut Cursor { d: object, p })?.map(|x| num(x * MM));
+    at.iter().all(|x| x.is_finite()).then_some(at)
+}
+
 /// The construction point `f` and what it follows (docs/fusion/FORMAT.md "Construction
 /// points"); `None`: where it lies is not read. `mark` finds a sketch's point by the sketch's
 /// object and its number in it.
 pub(super) fn read(design: &Design, shared: &Shared, component: u64, f: u64, (planes, axes): (&Planes, &Axes), drawn: Drawn, mark: &dyn Fn(u64, u64) -> Option<Seat>) -> Option<([f64; 3], Spot)> {
-    let object = design.bytes(*design.refs_of(f, POINT_PLACE).first()?);
-    let sign = b"IntrinsicMetaTypeuint64";
-    let p = object.windows(sign.len()).position(|w| w == sign)? + sign.len() + 8;
-    let at = f64s::<3>(&mut Cursor { d: object, p })?.map(|x| num(x * MM));
-    if !at.iter().all(|x| x.is_finite()) {
-        return None;
-    }
+    let at = lies(design, *design.refs_of(f, POINT_PLACE).first()?)?;
     let d = design.bytes(f);
     let mut c = Cursor { d, p: structure::header(d, f)?.1 };
     let kind = (c.take(3)? == [0, 0, 1]).then(|| c.u32()).flatten();
@@ -190,10 +202,7 @@ pub(super) fn read(design: &Design, shared: &Shared, component: u64, f: u64, (pl
         (3, [one]) if design.group(*one) == PLANE_SELECTION => side(*one).filter(|s| matches!(s, Reed::Curve { .. })).map(Spot::Centre),
         (3, [one]) => {
             let copy = selection_copy(design, *one, true).filter(|c| design.group(*c) == CIRCULAR_EDGE)?;
-            let (centre, radius) = axes::rim(design, copy)?;
-            let d = design.bytes(copy);
-            let across = f64s::<3>(&mut Cursor { d, p: structure::header(d, copy)?.1 + 2 + 24 })?;
-            Some(Spot::Round([centre.map(num), across.map(num)], num(radius)))
+            circle(design, copy).map(|(axis, radius)| Spot::Round(axis, radius))
         }
         (4, [line, plane]) => {
             let [base] = planes.each(design, shared, component, [*plane])?;
@@ -202,6 +211,14 @@ pub(super) fn read(design: &Design, shared: &Shared, component: u64, f: u64, (pl
         _ => None,
     };
     Some((at, told().unwrap_or(Spot::Fixed)))
+}
+
+/// The centre and the direction across, and the radius (mm), of the copy `copy` of a round edge.
+pub(super) fn circle(design: &Design, copy: u64) -> Option<([[f64; 3]; 2], f64)> {
+    let (centre, radius) = axes::rim(design, copy)?;
+    let d = design.bytes(copy);
+    let across = f64s::<3>(&mut Cursor { d, p: structure::header(d, copy)?.1 + 2 + 24 })?;
+    Some(([centre.map(num), across.map(num)], num(radius)))
 }
 
 /// The selections of construction points, for the sketch points they name.

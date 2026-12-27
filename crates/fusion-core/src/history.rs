@@ -28,11 +28,13 @@ mod planes;
 mod axes;
 mod holes;
 mod points;
+mod shifts;
 pub mod joints;
 pub use names::Around;
 pub(crate) use names::face_name;
 pub use axes::{Axle, Rod};
 pub use points::{Reed, Spot};
+pub use shifts::{Anchor, Hold};
 pub use holes::{Seat, Steer};
 pub use planes::{rooted, Base, Hang, How, Reach, Stand};
 
@@ -1269,6 +1271,9 @@ pub struct History {
     pub spots: BTreeMap<String, Spot>,
     /// By the place of such a hole or point the edges it is placed by.
     pub grips: BTreeMap<usize, Vec<Axle>>,
+    /// By the place of a Move from a point (0) to a point (1) and that number what the point is
+    /// found by.
+    pub holds: BTreeMap<(usize, usize), Hold>,
 }
 
 /// What a history has besides when its sketches follow their dimensions
@@ -1479,6 +1484,10 @@ impl History {
             if self.asks_seat(place) || self.asks_spot(place) {
                 out.entry(place).or_default().edges = true;
             }
+            if self.asks_anchors(place) {
+                let asked = out.entry(place).or_default();
+                (asked.edges, asked.faces) = (true, true);
+            }
         }
         out
     }
@@ -1538,6 +1547,12 @@ impl History {
             if let Some(grips) = grips {
                 out.grips.insert(*place, grips);
                 any = true;
+            }
+            for (k, hold) in self.holds_in(*place, told) {
+                if let Some(names) = placed(hold.names.clone()) {
+                    out.holds.insert((*place, k), Hold { names, ..hold });
+                    any = true;
+                }
             }
         }
         out.tell_rests();
@@ -2713,6 +2728,11 @@ impl History {
                     out[place]["origin"] = json!(at.map(|x| format!("{x} mm")));
                     (out[place]["rotate_axis"], out[place]["angle"]) = (json!(axis), json!(angle));
                     out[place]["translate"] = json!(["0 mm", "0 mm", "0 mm"]);
+                }
+                Some(Steer::Points(_)) => {
+                    if let Some(aligned) = self.aligned(place, &out[place], first, component) {
+                        out[place] = aligned;
+                    }
                 }
                 None => {}
             }
@@ -14046,6 +14066,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     work_planes.sort_unstable();
     let mut planes = planes::Planes::default();
     let mut axes = axes::Axes::default();
+    // the construction points written, by their place objects
+    let mut points_made: HashMap<u64, String> = HashMap::new();
     let mut plane_values: Vec<(usize, Vec<&Parameter>, bool)> = Vec::new();
     // a sketch curve by its sketch's object and its number: the sketch's name, the curve's id
     macro_rules! drawn {
@@ -14078,6 +14100,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 };
                 if let Some((at, spot)) = points::read(design, shared, component, $p, (&planes, &axes), drawn!(), &mark) {
                     let name = unique(called(points::POINT_PLACE, "Point"));
+                    points_made.extend(design.refs_of($p, points::POINT_PLACE).first().map(|o| (*o, name.clone())));
                     out.spots.insert(name.clone(), spot);
                     out.features.push(Feature::Point { name, at });
                 }
@@ -14384,6 +14407,14 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             }
             aligns += usize::from(word == "Align");
             let name = unique(named(d, word, place));
+            if m.kind == 2 && angle == 0.0 {
+                let mark = |object: u64, number: u64| {
+                    let Feature::Sketch { name, .. } = &out.features[sketches.get(&object)?.place] else { return None };
+                    let sized = &sized_sketches.iter().find(|s| s.0 == *name)?.2;
+                    sized.marks.iter().find(|m| m.0 == number).map(|(_, id, at)| Seat::Point { sketch: name.clone(), id: id.clone(), at: *at })
+                };
+                out.steers.insert(name.clone(), Steer::Points(shifts::anchors(design, f, &held, translate, (&mark, &|object| out.spots.get(points_made.get(&object)?)))));
+            }
             let given: Option<Vec<&Parameter>> = m.parameters.iter().map(|i| by_item.get(i).copied()).collect();
             let steered = given.and_then(|given| Some((holes::steer(design, &m, &given)?, given)));
             match steered {

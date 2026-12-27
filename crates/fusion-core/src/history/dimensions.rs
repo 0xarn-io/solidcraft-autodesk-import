@@ -328,7 +328,7 @@ fn named_edges(bodies: &Value) -> Vec<Named<'_>> {
 }
 
 /// The faces an edge's name joins: what stands between the bars outside of brackets.
-fn faces(name: &str) -> Vec<&str> {
+pub(super) fn faces(name: &str) -> Vec<&str> {
     let (mut out, mut deep, mut from) = (Vec::new(), 0, 0);
     for (k, c) in name.char_indices() {
         match c {

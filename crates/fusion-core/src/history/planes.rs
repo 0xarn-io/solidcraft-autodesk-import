@@ -340,6 +340,7 @@ impl History {
                 Feature::Extrude { more: Sides { onto: Some(_), .. }, .. } => !self.faces.contains_key(&k),
                 Feature::Hole { .. } => self.seat_stays(k),
                 Feature::Point { .. } => self.spot_stays(k),
+                Feature::Move { .. } => self.move_stays(k) || self.axis_stays(k),
                 _ => self.axis_stays(k),
             };
             match f {
@@ -356,13 +357,13 @@ impl History {
 
     /// Whether anything in it follows a construction plane, an axis or an object an extrude names.
     pub fn follows_planes(&self) -> bool {
-        !self.reaches.is_empty() || self.rods.values().any(|r| *r != Rod::Fixed) || !self.steers.is_empty() || self.seats.values().any(|s| *s != Seat::Fixed) || self.spots.values().any(|s| *s != Spot::Fixed) || self.hangs.values().any(|h| matches!(h, Hang::Plane(_)))
+        !self.reaches.is_empty() || self.rods.values().any(|r| *r != Rod::Fixed) || self.steers.values().any(|s| !matches!(s, Steer::Points(both) if both.contains(&Anchor::Fixed))) || self.seats.values().any(|s| *s != Seat::Fixed) || self.spots.values().any(|s| *s != Spot::Fixed) || self.hangs.values().any(|h| matches!(h, Hang::Plane(_)))
     }
 
     /// The same history with every plane, axis and end where the file has it.
     pub fn with_planes_fixed(&self) -> History {
         let mut out = self.clone();
-        (out.reaches, out.hangs, out.stands, out.axles, out.grips, out.steers) = Default::default();
+        (out.reaches, out.hangs, out.stands, out.axles, out.grips, out.steers, out.holds) = Default::default();
         out.rods.values_mut().for_each(|r| *r = Rod::Fixed);
         out.seats.values_mut().for_each(|s| *s = Seat::Fixed);
         out.spots.values_mut().for_each(|s| *s = Spot::Fixed);
@@ -413,7 +414,10 @@ pub fn rooted(design: &mut Value) {
         }
         ["plane", "neutral", "base", "def", "a", "b"].into_iter().for_each(|k| o.get_mut(k).into_iter().for_each(|v| walk(v, way)));
     }
-    design["features"].as_array_mut().into_iter().flatten().for_each(|f| walk(f, &way));
+    for f in design["features"].as_array_mut().into_iter().flatten() {
+        walk(f, &way);
+        shifts::occur(f, &|of| above.get(&of).map_or(0, |a| a.0));
+    }
 }
 
 /// The frame and the kind of the plane object `id` of a construction plane
