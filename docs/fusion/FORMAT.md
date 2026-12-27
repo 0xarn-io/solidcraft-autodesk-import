@@ -713,7 +713,7 @@ the first group; the classes are of the modules `Fusion`, `MSketch` and `Geometr
   `c548c7cd1103f0e1a0e4` (351 objects) and 13 of `43c180f4a9531a95f395`.
 - **Timeline group** `A917FE80`: `00 00`, or `00 01` and a u32 0; then u32 its number, a
   byte (0 in 191, 1 in 31: collapsed, by the look of it), u32 count and references to its
-  members, then its name. All 222 groups of 596 designs (every fourth of the corpus) read
+  members, then its name (in files of today's Fusion two zero bytes stand in front of it). All 222 groups of 596 designs (every fourth of the corpus) read
   so. The feature list holds the members too, so the list is flat: the group stands just
   in front of its first member (213 of 222; a nested group later), its members follow in
   the list's order with nothing between them (213; in the other 9 only the objects of

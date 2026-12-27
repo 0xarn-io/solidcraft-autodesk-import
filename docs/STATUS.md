@@ -257,9 +257,8 @@ a timeout there in the next full run is speed, not a wrong result. Also open:
   (`docs/TEST-FILES-WANTED.md`);
 - `Insert3` of `Case_Revision 1` builds 1 body where the file stores 2 (which lump of an
   extrude becomes which body);
-- position snapshots and timeline groups are skipped without a proof on a stored solid (the
-  self-check decides each component);
-- a thread's hand is not read (written right-handed); a modelled thread is refused (`thread-modelled`).
+- position snapshots are skipped without a proof on a stored solid (the self-check decides each
+  component).
 
 After it the milestone "Inventor parts: history that matches": the histories that differ.
 Of the parts that differ where a hole is the first feature to depart from the stored history

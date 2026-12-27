@@ -668,8 +668,7 @@ component stays its solids):
   (`component-copies`: the copies stand in their places and no longer follow), joints and
   what else holds occurrences together ("Joints", not said again for the component), canvases and decals ("Canvases and decals"), conversions to
   sheet metal (the design's loss `sheet-metal-rules`, not said again), position snapshots (loss `position-snapshots`),
-  timeline groups (`timeline-groups`: their members are read in the list's order as if
-  not grouped), the work planes, axes and points that are not read (`work-geometry`; the others are
+  timeline groups that hold no imported feature (`timeline-groups`; the others are folders, "Timeline groups"), the work planes, axes and points that are not read (`work-geometry`; the others are
   features, "Construction planes", "Axes" and "Construction points"), joint origins
   (`joint-origins`: a place for a joint, no body), what brings a mesh in or changes one
   (`meshes`; the mesh bodies are the design's loss `body-mesh`; a Convert Mesh makes a solid
@@ -1560,7 +1559,9 @@ component stays its solids):
     the direction `positive` when that way is along the sketch's normal. Of two sides each
     end at a face is such a length with its sign, `distance` along the normal and `distance2`
     against it; an end by a distance keeps its parameter, and so does a start offset. That is how
-    an end stands that is not followed ("Construction planes": loss `extrude-to-face`, degraded). The check against the stored solids
+    an end stands that is not followed ("Construction planes": loss `extrude-to-face`, degraded). Where the
+    file names a whole body, without an offset, the end follows the body's face where the first
+    point of the profile meets it. The check against the stored solids
     decides as for every history.
 - **A profile that is not read** (its face is not stored, its sketch is not in the file or was
   refused, its loop does not close, ...) is drawn from the start faces the extrude itself
@@ -2931,6 +2932,15 @@ sketches, 205 changes of one parameter, volume and centre as Fusion gives them f
 are changes of curves held as above, of sketches the file leaves with open degrees of freedom
 (each program moves those its own way) or of holes moved onto the plate's rim. **Trap:** after a change of a pattern's
 count Fusion does not come back to the same state; change one parameter of a fresh design each.
+
+#### Timeline groups
+
+A group is a folder of SolidCraft's timeline (`timeline_groups`: `id`, `name`, `features` by their
+ids, `parent`; `history::folders`), when it holds features of a component that opens with its history. It runs from
+the first feature of a member to the last, what the importer puts between them with it: SolidCraft
+refuses a whole design for a folder that is not contiguous. A group inside another is its child and
+the outer one lists its own features only. A group over several components is one folder where their features
+stand side by side, else one for each. The members that are components, joints or snapshots are no features here.
 
 #### A fillet or chamfer asked for another way
 

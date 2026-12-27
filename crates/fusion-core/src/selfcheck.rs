@@ -13,7 +13,7 @@ use autodesk_core::measure::{self, Measure, Tolerance, Verdict, ABS, REL};
 use autodesk_core::step;
 use serde_json::{json, Value};
 
-use crate::history::{rooted, sheet_rules, Around, Feature, History};
+use crate::history::{folders, rooted, sheet_rules, Around, Feature, History};
 use crate::import::{self, Read};
 use crate::{joints, looks, pictures, status_colors, Error};
 
@@ -756,6 +756,10 @@ fn history_document(solids: &Value, kept: &[(u64, &History)], others: bool) -> O
                 for (component, h) in kept {
                     all.extend(h.written(next, *component));
                     next += h.count() as u64;
+                }
+                let grouped = folders::written(kept.iter().map(|(_, h)| (&h.groups[..], h.count())), &all, &mut next);
+                if !grouped.is_empty() {
+                    out.insert("timeline_groups".into(), Value::Array(grouped));
                 }
                 all.extend(features.iter().filter(stays).cloned());
                 out.insert(key.clone(), Value::Array(all));

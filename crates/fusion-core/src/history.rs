@@ -33,6 +33,7 @@ mod rounds;
 mod shifts;
 pub mod joints;
 pub mod pictures;
+pub(crate) mod folders;
 pub use names::Around;
 pub(crate) use names::face_name;
 pub use axes::{Axle, Rod};
@@ -1148,6 +1149,19 @@ impl Feature {
         (!points.is_empty()).then_some((points, body))
     }
 
+    fn name(&self) -> &str {
+        match self {
+            Feature::Sheet { name, .. } | Feature::Flange { name, .. } | Feature::Sketch { name, .. } | Feature::Extrude { name, .. } | Feature::Primitive { name, .. } | Feature::Revolve { name, .. }
+            | Feature::Pipe { name, .. } | Feature::Rib { name, .. } | Feature::Sweep { name, .. } | Feature::Loft { name, .. } | Feature::Combine { name, .. } | Feature::Fillet { name, .. }
+            | Feature::Chamfer { name, .. } | Feature::Hole { name, .. } | Feature::Offset { name, .. } | Feature::MoveFace { name, .. } | Feature::Shell { name, .. } | Feature::Delete { name, .. }
+            | Feature::SplitFace { name, .. } | Feature::Draft { name, .. } | Feature::Thread { name, .. } | Feature::Coil { name, .. } | Feature::Base { name, .. } | Feature::Surface { name, .. }
+            | Feature::Fill { name, .. } | Feature::Grown { name, .. } | Feature::Replace { name, .. } | Feature::Patch { name, .. } | Feature::ReverseNormal { name, .. } | Feature::Unstitch { name, .. }
+            | Feature::Stitch { name, .. } | Feature::Thicken { name, .. } | Feature::Tool { name, .. } | Feature::Move { name, .. } | Feature::Split { name, .. } | Feature::Remove { name, .. }
+            | Feature::Mirror { name, .. } | Feature::Pattern { name, .. } | Feature::Circular { name, .. } | Feature::Plane { name, .. } | Feature::Axis { name, .. } | Feature::Point { name, .. }
+            | Feature::Scale { name, .. } => name,
+        }
+    }
+
     /// Its name, when it is an extrude.
     fn called(&self) -> Option<&str> {
         match self {
@@ -1342,6 +1356,8 @@ pub struct History {
     pub picks: BTreeMap<usize, Vec<String>>,
     /// The same of the faces a feature picks.
     pub faces: BTreeMap<usize, Vec<String>>,
+    /// The timeline's groups that hold features of it.
+    pub groups: Vec<folders::Grouped>,
     /// What the plane of a feature that is no construction plane follows, by the feature's name
     /// (docs/fusion/MAPPING.md "Construction planes").
     pub hangs: BTreeMap<String, Hang>,
@@ -14419,6 +14435,8 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     let mut axes = axes::Axes::default();
     // the construction points written, by their place objects
     let mut points_made: HashMap<u64, String> = HashMap::new();
+    // where each of them was looked for in the history
+    let mut loose: Vec<(u64, usize)> = Vec::new();
     let mut plane_values: Vec<(usize, Vec<&Parameter>, bool)> = Vec::new();
     // a sketch curve by its sketch's object and its number: the sketch's name, the curve's id
     macro_rules! drawn {
@@ -14435,6 +14453,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
     }
     macro_rules! write_plane {
         ($at:expr, $p:expr) => {
+            loose.push(($p, out.features.len()));
             let called = |object: &str, kind: &str| design.refs_of($p, object).first().and_then(|o| given_name(design, *o)).unwrap_or_else(|| named(design.bytes($p), kind, $at));
             if design.group($p) == axes::WORK_AXIS {
                 if let Some((line, rod)) = axes.read(design, shared, component, $p, &planes, drawn!()) {
@@ -18620,9 +18639,19 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
                 }
             }
             let reach = |k: usize, goal: (Option<Goal>, Option<Goal>), item: Option<u64>, way: f64| planes::reached((design, shared, component), &planes, &by_item, goal, (ends[k], item), (sketch.normal, way));
+            // a whole body is named: its face where the first point of the profile meets it
+            let met = |l: f64| {
+                let whole = ended[0].0.is_none() && to_shown && matches!(held_goal(design, shared, component, header.to_object), Err(("a body", _)));
+                let flush = header.to_offset.flatten().and_then(|i| by_item.get(&i)).is_none_or(|p| p.value.abs() * MM < 1e-7);
+                let Feature::Sketch { plane, .. } = &out.features[sketch.place] else { return None };
+                let [o, x, y] = plane.unwrap_or([[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+                let (p, begin) = (points.first().filter(|_| whole && flush)?, from.or(offset.map(|o| o.value * MM)).unwrap_or(0.0));
+                let at = [0, 1, 2].map(|k| num(o[k] + p[0] * x[k] + p[1] * y[k] + (begin + l) * sketch.normal[k]));
+                Some(planes::Base { plane: face_plane(at, sketch.normal.map(|c| -c * l.signum())), on: Some(planes::Hang::Face(Some(at))) })
+            };
             let reached = [
                 reach(0, started, header.offset, 1.0),
-                length.filter(|_| two || !more.two).and_then(|l| reach(1, ended[0], header.to_offset.flatten(), l.signum())),
+                length.filter(|_| two || !more.two).and_then(|l| reach(1, ended[0], header.to_offset.flatten(), l.signum()).or_else(|| Some((met(l)?, None)))),
                 second_length.filter(|_| two).and_then(|l| reach(2, ended[1], header.second_offset.filter(|_| header.measure.is_some()), -l.signum())),
             ];
             from_faces += usize::from(from.is_some() && reached[0].is_none());
@@ -18754,6 +18783,15 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             Feature::Fill { .. } | Feature::Replace { .. } | Feature::Grown { .. } | Feature::Surface { .. } | Feature::Patch { .. } | Feature::ReverseNormal { .. } | Feature::Unstitch { .. } | Feature::Stitch { .. } | Feature::Sketch { .. } | Feature::Revolve { .. } | Feature::Sweep { .. } | Feature::Pipe { .. } | Feature::Rib { .. } | Feature::Loft { .. } | Feature::Primitive { .. } | Feature::Hole { .. } | Feature::Combine { .. } | Feature::Base { .. } | Feature::Tool { .. } | Feature::Move { .. } | Feature::Scale { .. } | Feature::Split { .. } | Feature::Plane { .. } | Feature::Axis { .. } | Feature::Point { .. } | Feature::Mirror { .. } | Feature::Pattern { .. } | Feature::Circular { .. } | Feature::Offset { .. } | Feature::MoveFace { .. } | Feature::Shell { .. } | Feature::Thread { .. } | Feature::Coil { .. } | Feature::Remove { .. } | Feature::Delete { .. } | Feature::SplitFace { .. } | Feature::Draft { .. } | Feature::Thicken { .. } | Feature::Sheet { .. } | Feature::Flange { .. } => {}
         }
     }
+    let mut made: HashMap<u64, Vec<String>> = HashMap::new();
+    let ends = starts.iter().skip(1).map(|s| s.1).chain([out.features.len()]);
+    let runs = starts.iter().zip(ends).map(|(s, end)| (s.0, s.1, end)).chain(loose.iter().map(|l| (l.0, l.1, l.1 + 1)));
+    for (object, first, end) in runs {
+        let geometry = loose.iter().any(|l| l.0 == object);
+        let own = out.features.iter().take(end).skip(first).filter(|f| matches!(f, Feature::Plane { .. } | Feature::Axis { .. } | Feature::Point { .. }) == geometry);
+        made.entry(object).or_default().extend(own.map(|f| f.name().to_string()));
+    }
+    out.groups = folders::read(design, &made);
     for (k, was) in &resized {
         for feature in &mut out.features[k + 1..] {
             for point in feature.face_points() {
@@ -19124,6 +19162,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
             planes::WORK_PLANE => planes_written,
             axes::WORK_AXIS => axes_written,
             points::WORK_POINT => points_written,
+            GROUP => out.groups.len(),
             _ => 0,
         });
         if left == 0 {
@@ -19133,7 +19172,7 @@ fn component_history(design: &Design, shared: &Shared, component: u64, list: &[u
         out.neutral.push((kind, left));
         let message = match *code {
             "position-snapshots" => "the timeline's position snapshots are not imported: every occurrence stands where the file places it now",
-            "timeline-groups" => "the timeline's groups are not imported: their features come in the timeline's order, not grouped",
+            "timeline-groups" => "the timeline's groups that hold no feature that is imported are left out",
             "work-geometry" => "the timeline's construction planes, axes and points that are not read are not imported: a feature made with one has it where the file does",
             "joint-origins" => "the timeline's joint origins are not imported",
             "component-copies" => "the timeline's patterns and mirrors of components are not imported: each copy they made is placed where the file has it, and no longer follows them",
@@ -21156,6 +21195,24 @@ mod tests {
         assert_eq!(part_of_path(&path, [5.0, 5.0], 0.5), None);
         assert_eq!((one_share(0.0, 0.5), one_share(0.5, 0.5), one_share(0.5, 0.0)), (Some(0.5), Some(0.5), Some(0.5)));
         assert_eq!((one_share(0.0, 1.0), one_share(0.25, 0.5), one_share(0.0, 0.0)), (None, None, None));
+    }
+
+    #[test]
+    fn a_group_of_the_timeline_names_its_features_in_each_component() {
+        let data = std::fs::read(format!("{}/../../tests/fixtures/fusion/features/timelinegroup.f3d", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let read = crate::import::read(&data, "timelinegroup").unwrap();
+        let groups: Vec<folders::Grouped> = read.history.into_values().flatten().flat_map(|h| h.groups).collect();
+        assert_eq!(groups.iter().map(|g| (g.name.as_str(), g.features.len())).collect::<Vec<_>>(), [("Todo", 2), ("Todo", 2)]);
+        assert_eq!(groups[0].object, groups[1].object);
+    }
+
+    #[test]
+    fn an_extrude_to_a_body_ends_at_its_face() {
+        let data = std::fs::read(format!("{}/../../tests/fixtures/fusion/features/tobody.f3d", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let h = crate::import::read(&data, "tobody").unwrap().history.into_values().next().unwrap().unwrap();
+        let [_, Some(to), None] = &h.reaches["Extruir2"] else { panic!("{:?}", h.reaches) };
+        assert!(matches!(to.base.on, Some(planes::Hang::Face(Some([_, _, z]))) if z == 20.0), "{to:?}");
+        assert!(!h.losses.iter().any(|l| l.code == "extrude-to-face"));
     }
 
     #[test]
